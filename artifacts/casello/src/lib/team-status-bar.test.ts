@@ -33,6 +33,6 @@ describe("barra di stato della squadra", () => {
   });
 
   it("cinque schede con l'etichetta", () => {
-    expect(TEAM_TABS.map((t) => TEAM_TAB_LABELS[t])).toEqual(["Panoramica", "Piano", "Attività", "Messaggi", "Impostazioni"]);
+    expect(TEAM_TABS.map((t) => TEAM_TAB_LABELS[t])).toEqual(["Panoramica", "Piano", "Attività", "Messaggi", "Relazioni", "Impostazioni"]);
   });
 });

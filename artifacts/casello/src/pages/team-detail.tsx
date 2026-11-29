@@ -380,6 +380,11 @@ function TeamEditor({
           <LeadMessageCard team={team} text={session.leadText} onTextChange={session.setLeadText} onSent={work.kick} />
         </TabsContent>
 
+        {/* Le relazioni stanno nello stato della pagina: cambiando scheda le modifiche non salvate restano */}
+        <TabsContent value="links" className="mt-0 space-y-3">
+          <RoleLinksEditor roles={roles} links={pruneDraftLinks(roles, links)} onChange={setLinks} readOnly={closed} />
+        </TabsContent>
+
         {/* forceMount: le modifiche non salvate (ruoli, skill, campi) restano anche cambiando scheda */}
         <TabsContent value="settings" forceMount className="mt-0 space-y-6 data-[state=inactive]:hidden">
           <Card>
@@ -471,11 +476,6 @@ function TeamEditor({
           <section className="space-y-3">
             <h3 className="text-lg font-medium">Ruoli</h3>
             <RolesEditor roles={roles} onChange={setRoles} mode="instance" localSkills={localOptions} readOnly={closed} teamId={team.id} codeEnabled={codeEnabled} />
-          </section>
-
-          <section className="space-y-3">
-            <h3 className="text-lg font-medium">Relazioni</h3>
-            <RoleLinksEditor roles={roles} links={pruneDraftLinks(roles, links)} onChange={setLinks} readOnly={closed} />
           </section>
 
           <section className="space-y-3">

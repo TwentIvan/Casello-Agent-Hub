@@ -1,4 +1,4 @@
-import { GithubError, githubCall, installationToken } from "../github/app";
+import { GithubBodyTooLarge, GithubError, githubCall, installationToken } from "../github/app";
 import type { GithubConfig } from "../github/config";
 import { CODE_WRITE_MESSAGES, CodeWriteError } from "./messages";
 
@@ -73,6 +73,8 @@ interface Call {
   method: "GET" | "POST" | "PATCH" | "PUT";
   path: string;
   body?: unknown;
+  /** Limite del corpo della risposta (default del client: 1 MiB). */
+  maxBytes?: number;
 }
 
 /** Chiamata col token dato; 403 → permesso mancante, 401/404 → accesso perso; GitHub non raggiungibile → messaggio fisso. */
@@ -87,7 +89,7 @@ async function call(
   try {
     res = await githubCall(r.cfg, { base: "api", token, ...c });
   } catch (err) {
-    if (err instanceof GithubError) throw new CodeWriteError(CODE_WRITE_MESSAGES.unavailable, err.status);
+    if (err instanceof GithubError) throw new CodeWriteError(CODE_WRITE_MESSAGES.unavailable, err.status, { cause: err });
     throw err;
   }
   if (res.status < 400 || tolerate.includes(res.status)) return res;
@@ -187,17 +189,30 @@ export interface CommitComparison {
 /** Commit e file letti al più da un confronto (il resto si scarta e `truncated` lo segnala). */
 export const COMPARE_MAX_COMMITS = 30;
 export const COMPARE_MAX_FILES = 200;
+/**
+ * Il confronto porta anche le differenze dei file (`patch`), che non si possono escludere: con molti commit supera
+ * facilmente 1 MiB. Oltre questo limite il confronto vale «non disponibile» (null) e la sintesi si rifà da capo.
+ */
+export const COMPARE_MAX_BYTES = 8 * 1024 * 1024;
 
-/** Confronta `base...head`; null se uno dei due riferimenti non esiste (404 o 422 di GitHub). */
+/** Confronta `base...head`; null se uno dei due riferimenti non esiste (404 o 422 di GitHub) o se il confronto supera `COMPARE_MAX_BYTES`. */
 export async function compareCommits(r: RepoRef, base: string, head: string): Promise<CommitComparison | null> {
   const token = await tokenFor(r, READ);
-  const { status, json } = await call(
-    r,
-    token,
-    "contents: read",
-    { method: "GET", path: repoPath(r, `/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`) },
-    [404, 422],
-  );
+  let res: { status: number; json: unknown };
+  try {
+    res = await call(
+      r,
+      token,
+      "contents: read",
+      { method: "GET", path: repoPath(r, `/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`), maxBytes: COMPARE_MAX_BYTES },
+      [404, 422],
+    );
+  } catch (err) {
+    // Confronto troppo grande: come un base sconosciuto, il chiamante riparte da capo
+    if (err instanceof CodeWriteError && err.cause instanceof GithubBodyTooLarge) return null;
+    throw err;
+  }
+  const { status, json } = res;
   if (status === 404 || status === 422) return null;
   if (!isObj(json) || !Array.isArray(json["commits"]) || !Array.isArray(json["files"])) throw badShape(status);
   const allCommits: string[] = [];

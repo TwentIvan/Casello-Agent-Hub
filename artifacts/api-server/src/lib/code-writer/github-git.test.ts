@@ -311,6 +311,13 @@ describe("client GitHub dei compiti", () => {
     expect(await compareCommits(r, "zzz", "bbb")).toBeNull();
   });
 
+  it("compareCommits: confronto oltre COMPARE_MAX_BYTES (differenze dei file) → null, non «GitHub non raggiungibile»", async () => {
+    const patch = "+".repeat(1024 * 1024);
+    const files = Array.from({ length: 9 }, (_, i) => ({ filename: `f${i}.ts`, status: "modified", patch }));
+    gh.comparisons.set(`${REPO}:aaa...grande`, { commits: ["uno"], files });
+    expect(await compareCommits(r, "aaa", "grande")).toBeNull();
+  });
+
   it("compareCommits: accesso perso → messaggio fisso", async () => {
     gh.revoked.add(INST);
     try {

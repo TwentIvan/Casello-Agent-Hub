@@ -1,6 +1,6 @@
 import { createPrivateKey, sign } from "node:crypto";
 import { isValidGithubRepo } from "../architect/sources";
-import { readBytesLimited } from "../http-read";
+import { BodyTooLarge, readBytesLimited } from "../http-read";
 import { logger } from "../logger";
 import type { GithubConfig } from "./config";
 
@@ -24,6 +24,14 @@ export class GithubError extends Error {
     super(message);
     this.name = "GithubError";
     this.status = status;
+  }
+}
+
+/** Corpo della risposta oltre il limite di byte: GitHub è raggiungibile, la risposta è solo troppo grande. */
+export class GithubBodyTooLarge extends GithubError {
+  constructor(status: number) {
+    super(GITHUB_MESSAGES.unavailable, status);
+    this.name = "GithubBodyTooLarge";
   }
 }
 
@@ -75,7 +83,7 @@ export interface CallResult {
  */
 export async function githubCall(
   cfg: GithubConfig,
-  input: { base: "api" | "web"; method: "GET" | "POST" | "PATCH" | "PUT"; path: string; token?: string; body?: unknown; accept?: string },
+  input: { base: "api" | "web"; method: "GET" | "POST" | "PATCH" | "PUT"; path: string; token?: string; body?: unknown; accept?: string; maxBytes?: number },
 ): Promise<CallResult> {
   const url = `${input.base === "api" ? cfg.apiBase : cfg.webBase}${input.path}`;
   const headers: Record<string, string> = {
@@ -117,9 +125,10 @@ export async function githubCall(
     return { status: 204, json: null };
   }
   try {
-    const bytes = await readBytesLimited(res, MAX_JSON_BYTES);
+    const bytes = await readBytesLimited(res, input.maxBytes ?? MAX_JSON_BYTES);
     return { status: res.status, json: JSON.parse(new TextDecoder("utf-8").decode(bytes)) as unknown };
-  } catch {
+  } catch (err) {
+    if (err instanceof BodyTooLarge) throw new GithubBodyTooLarge(res.status);
     throw new GithubError(GITHUB_MESSAGES.unavailable, res.status);
   }
 }

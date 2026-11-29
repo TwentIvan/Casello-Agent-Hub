@@ -177,7 +177,7 @@ export interface FakeGithub {
   /** Repository (`proprietario/nome`) i cui alberi ricorsivi rispondono con `truncated: true`. */
   truncatedTrees: Set<string>;
   /** `proprietario/nome:base...head` → confronto (`GET /repos/{repo}/compare/{base}...{head}`; commit dal più vecchio, senza voce: 404). */
-  comparisons: Map<string, { commits: string[]; files: { filename: string; status: string }[] }>;
+  comparisons: Map<string, { commits: string[]; files: { filename: string; status: string; patch?: string }[] }>;
   /** sha → check run. */
   checkRuns: Map<string, FakeCheckRun[]>;
   /** Repository (`proprietario/nome`) in cui `POST /merges` risponde 409 (conflitto). */

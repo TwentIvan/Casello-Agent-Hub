@@ -12265,6 +12265,17 @@ components:
           type: ["string", "null"]
           maxLength: 50
 
+    NodeTaskTools:
+      type: object
+      required: [mcpUrl, token]
+      properties:
+        mcpUrl:
+          type: string
+          description: Indirizzo del server MCP del compito (`/mcp/task`)
+        token:
+          type: string
+          description: Token del compito (`ctt_…`), valido finché il compito è in corso con la sua lease
+
     NodeTaskGit:
       type: object
       required: [repo, baseBranch, branch, issue]
@@ -12606,6 +12617,13 @@ components:
           description: Repository, base e branch per i compiti con codice in scrittura; null altrimenti
           oneOf:
             - $ref: "#/components/schemas/NodeTaskGit"
+            - type: "null"
+        tools:
+          description: >-
+            Strumenti delle relazioni tra i ruoli (consulta_ruolo, scrivi_a_ruolo) da dare a Claude Code come server MCP
+            `botcave`: solo per i ruoli con relazioni in uscita e un nodo ≥ 0.5.0; null o assente altrimenti
+          oneOf:
+            - $ref: "#/components/schemas/NodeTaskTools"
             - type: "null"
         attachments:
           type: array

@@ -48,6 +48,33 @@ function ctx(mode: string, calls: SpawnCall[] = [], over: Partial<RunContext> = 
 const sha = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
 
 describe("runTask", () => {
+  it("strumenti delle relazioni: mcp.json con il token fuori dallo spazio di lavoro, argomenti prima di --output-format, file tolto alla fine", async () => {
+    const calls: SpawnCall[] = [];
+    const toolsDir = path.join(base, "task-tools");
+    let seen: string | null = null;
+    const report = await runTask(
+      taskPackage({ tools: { mcpUrl: "https://botcave.example.com/mcp/task", token: "ctt_7_impronta" } }),
+      ctx("esito", calls, {
+        taskToolsDir: toolsDir,
+        spawn: (command, args, options) => {
+          const cfg = args[args.indexOf("--mcp-config") + 1]!;
+          seen = readFileSync(cfg, "utf8");
+          return fakeSpawn("esito", calls)(command, args, options);
+        },
+      }),
+    );
+    expect(report.status).toBe("done");
+    const args = calls[0]!.args;
+    expect(args.slice(0, 5)).toEqual(["-p", "--mcp-config", path.join(toolsDir, "compito-42.json"), "--allowedTools", "mcp__botcave__consulta_ruolo,mcp__botcave__scrivi_a_ruolo"]);
+    expect(args[5]).toBe("--output-format");
+    expect(args.at(-1)).toBe("Leggi casello-compito.md in questa cartella ed eseguilo.");
+    expect(JSON.parse(seen!)).toEqual({
+      mcpServers: { botcave: { type: "http", url: "https://botcave.example.com/mcp/task", headers: { Authorization: "Bearer ctt_7_impronta" } } },
+    });
+    expect(existsSync(path.join(toolsDir, "compito-42.json"))).toBe(false);
+    expect(Object.values(calls[0]!.options.env ?? {})).not.toContain("ctt_7_impronta");
+  });
+
   it("esito dal file casello-esito.json, costo e token dalla CLI", async () => {
     const calls: SpawnCall[] = [];
     process.env.CASELLO_TOKEN = FAKE_TOKEN;

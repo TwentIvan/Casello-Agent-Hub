@@ -1158,6 +1158,10 @@ export const NodeClaimResponse = zod.object({
   "branch": zod.string().describe('botcave\/<idSquadra>-<idCompito>'),
   "issue": zod.number().nullable()
 }),zod.null()]).describe('Repository, base e branch per i compiti con codice in scrittura; null altrimenti'),
+  "tools": zod.union([zod.object({
+  "mcpUrl": zod.string().describe('Indirizzo del server MCP del compito (`\/mcp\/task`)'),
+  "token": zod.string().describe('Token del compito (`ctt_…`), valido finché il compito è in corso con la sua lease')
+}),zod.null()]).optional().describe('Strumenti delle relazioni tra i ruoli (consulta_ruolo, scrivi_a_ruolo) da dare a Claude Code come server MCP `botcave`: solo per i ruoli con relazioni in uscita e un nodo ≥ 0.5.0; null o assente altrimenti'),
   "attachments": zod.array(zod.object({
   "id": zod.number(),
   "name": zod.string(),

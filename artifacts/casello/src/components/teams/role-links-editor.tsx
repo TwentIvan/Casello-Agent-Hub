@@ -44,7 +44,7 @@ function RoleNode({ data }: NodeProps<Node<RoleNodeData>>) {
       {!data.isLead && <Handle type="target" position={Position.Top} className="!h-3 !w-3 !bg-ink-muted !border-0" />}
       <div className="font-medium truncate max-w-[180px]">{data.name || "(senza nome)"}</div>
       <div className="text-label text-ink-muted">{data.isLead ? "capo" : data.onNode ? "sul Mac" : "cloud"}</div>
-      {!data.isLead && !data.onNode && <Handle type="source" position={Position.Bottom} className="!h-3 !w-3 !bg-brand !border-0" />}
+      {!data.isLead && <Handle type="source" position={Position.Bottom} className="!h-3 !w-3 !bg-brand !border-0" />}
     </div>
   );
 }
@@ -78,8 +78,7 @@ function layout(roles: LinkRole[], picked: string | null, readOnly: boolean): No
         isLead: false,
         onNode: r.runsOn === "node",
         picked: r.uid === picked,
-        // Selezionabile come primo clic solo un ruolo che può contattare; come secondo clic ogni altro ruolo
-        pickable: !readOnly && (picked ? r.uid !== picked : r.runsOn !== "node"),
+        pickable: !readOnly && r.uid !== picked,
       },
     });
   });
@@ -145,10 +144,6 @@ export function RoleLinksEditor({
       return;
     }
     if (!picked) {
-      if (role.runsOn === "node") {
-        setProblem("un ruolo sul nodo non può ancora contattare i colleghi: scegli prima un ruolo cloud");
-        return;
-      }
       setProblem(null);
       setSelected(null);
       setPicked(uid);
@@ -194,6 +189,12 @@ export function RoleLinksEditor({
         Una freccia da un ruolo a un altro gli permette di contattarlo durante un compito: consultazione (domanda con risposta subito) e
         messaggio (letto al prossimo compito del collega). Il capo raggiunge già tutti. Tratteggiata = solo messaggi.
       </p>
+      {others.some((r) => r.runsOn === "node") && (
+        <p className="text-sm text-ink-muted">
+          I ruoli sul Mac possono contattare i colleghi con Botcave Nodo 0.5.0 o più recente; verso un ruolo sul Mac si lasciano solo
+          messaggi, perché una consultazione vuole una risposta subito e quel ruolo esiste solo mentre esegue un suo compito.
+        </p>
+      )}
       {!readOnly && (
         <ol className="hidden sm:block list-decimal space-y-0.5 pl-5 text-sm text-ink-muted">
           <li>Clicca il ruolo che deve poter contattare un collega.</li>
@@ -306,7 +307,7 @@ function LinkList({
   nameOf: Map<string, string>;
 }) {
   const others = roles.filter((r) => !r.isLead);
-  const senders = others.filter((r) => r.runsOn !== "node");
+  const senders = others;
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [mode, setMode] = useState<LinkMode>("full");

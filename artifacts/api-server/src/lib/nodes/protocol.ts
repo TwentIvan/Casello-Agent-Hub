@@ -31,6 +31,7 @@ import { ATTACHMENT_MESSAGES, taskAttachmentViews, validateNodeWorkspace } from 
 import { InstanceRoleSchema, type InstanceRole } from "../teams/manifest";
 import { getPlan, patchPlan } from "../teams/plan";
 import { takePendingNotes } from "../teams/role-links-runtime";
+import { nodeSupportsTaskTools, nodeTaskLinks, taskToolsToken, taskToolsUrl } from "../teams/node-task-tools";
 import { errName, finishTaskExecution, skillTexts, MAX_TASK_DETAIL, MAX_TASK_OUTCOME } from "../teams/task-runner";
 import { TEAM_BUDGET_REACHED, teamCapBlock } from "../teams/team-budget";
 
@@ -141,6 +142,8 @@ export interface TaskPackage {
   attachments: { id: number; name: string; contentType: string; sizeBytes: number; sha256: string }[];
   /** Repository, base e branch dei compiti con codice in scrittura (null negli altri). */
   git: { repo: string; baseBranch: string; branch: string; issue: number | null } | null;
+  /** Strumenti delle relazioni tra i ruoli (`/mcp/task`), solo per i ruoli con relazioni in uscita e un nodo ≥ 0.5.0. */
+  tools: { mcpUrl: string; token: string } | null;
 }
 
 // ─── Skill dei ruoli ────────────────────────────────────────────────────────
@@ -353,7 +356,7 @@ async function roleModel(role: InstanceRole): Promise<{ preferred: string | null
   return { preferred: row.name || row.modelId, model: row.nodeId !== null ? row.modelId : null };
 }
 
-async function buildPackage(candidate: Candidate, task: TeamTaskRow): Promise<TaskPackage> {
+async function buildPackage(node: Node, candidate: Candidate, task: TeamTaskRow): Promise<TaskPackage> {
   const { instance, role } = candidate;
   const [plan, skills, model, attachments] = await Promise.all([
     getPlan(instance.id),
@@ -365,7 +368,10 @@ async function buildPackage(candidate: Candidate, task: TeamTaskRow): Promise<Ta
   const gitCtx = role.code === "write" ? await nodeGitContext(instance, task, planTask?.issue ?? null) : null;
   // Messaggi dei colleghi (scrivi_a_ruolo): presi per ultimi, quando il pacchetto non può più fallire, e messi in coda alle istruzioni
   const notes = await takePendingNotes(instance.id, role.key, task.id, InstanceRoleSchema.array().parse(instance.roles));
-  const baseInstructions = gitCtx?.instructions ?? task.instructions;
+  const gitInstructions = gitCtx?.instructions ?? task.instructions;
+  // Relazioni in uscita: strumenti su /mcp/task e istruzioni in coda, solo se il nodo sa passarli a Claude Code
+  const linkInfo = nodeSupportsTaskTools(node.version) ? nodeTaskLinks(instance, role) : null;
+  const baseInstructions = linkInfo ? `${gitInstructions}\n\n${linkInfo.instruction}` : gitInstructions;
   return {
     taskId: task.id,
     leaseToken: task.leaseToken!,
@@ -389,6 +395,7 @@ async function buildPackage(candidate: Candidate, task: TeamTaskRow): Promise<Ta
     nodeSkills: candidate.nodeSkills,
     attachments: attachments.map((a) => ({ id: a.id, name: a.name, contentType: a.contentType, sizeBytes: a.sizeBytes, sha256: a.sha256 })),
     git: gitCtx?.git ?? null,
+    tools: linkInfo ? { mcpUrl: taskToolsUrl(), token: taskToolsToken(task.id, task.leaseToken!) } : null,
   };
 }
 
@@ -455,7 +462,7 @@ export async function claimTask(nodeId: number): Promise<TaskPackage | null> {
     try {
       // Dopo il commit: la transazione non blocca la riga del PLAN
       await patchPlan(task.instanceId, { tasks: [{ id: task.planTaskId, status: "running", outcome: null }] });
-      return await buildPackage(candidate, task);
+      return await buildPackage(node, candidate, task);
     } catch (err) {
       if (err instanceof NodeGitAccessError) {
         logger.warn({ teamTaskId: task.id }, "Repository del compito del nodo non accessibile: compito bloccato");

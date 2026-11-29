@@ -9,11 +9,12 @@ const roles: LinkRole[] = [
 ];
 
 describe("relazioni nell'editor", () => {
-  it("regole: capo, sé stesso, mittente sul nodo; verso il nodo solo messaggi", () => {
+  it("regole: capo e sé stesso; il nodo può contattare; verso il nodo solo messaggi", () => {
     expect(linkProblem(roles, "u1", "u2")).toBeNull();
     expect(linkProblem(roles, "u0", "u1")).toContain("capo");
     expect(linkProblem(roles, "u1", "u1")).toContain("sé stesso");
-    expect(linkProblem(roles, "u3", "u1")).toContain("nodo");
+    expect(linkProblem(roles, "u3", "u1")).toBeNull();
+    expect(addLink(roles, [], { from: "u3", to: "u1", mode: "full" })).toEqual([{ from: "u3", to: "u1", mode: "full" }]);
     expect(addLink(roles, [], { from: "u1", to: "u3", mode: "full" })).toEqual([{ from: "u1", to: "u3", mode: "notes" }]);
     expect(addLink(roles, [], { from: "u0", to: "u1", mode: "full" })).toBeNull();
   });
@@ -22,9 +23,9 @@ describe("relazioni nell'editor", () => {
     const one = [{ from: "u1", to: "u2", mode: "full" as const }];
     expect(reverseLink(roles, one, one[0]!)).toEqual([{ from: "u2", to: "u1", mode: "full" }]);
     expect(makeDouble(roles, one, one[0]!)).toEqual([...one, { from: "u2", to: "u1", mode: "full" }]);
-    // Verso il nodo non si inverte (il nodo non può mandare)
+    // Invertita, la freccia parte dal nodo e conserva la modalità ammessa verso il cloud
     const toMac = [{ from: "u1", to: "u3", mode: "notes" as const }];
-    expect(reverseLink(roles, toMac, toMac[0]!)).toEqual(toMac);
+    expect(reverseLink(roles, toMac, toMac[0]!)).toEqual([{ from: "u3", to: "u1", mode: "notes" }]);
     expect(pruneDraftLinks(roles.slice(0, 2), one)).toEqual([]);
   });
 

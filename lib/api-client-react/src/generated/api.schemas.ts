@@ -4377,6 +4377,13 @@ export interface NodeCapabilities {
   git?: NodeCapabilitiesGit;
 }
 
+export interface NodeTaskTools {
+  /** Indirizzo del server MCP del compito (`/mcp/task`) */
+  mcpUrl: string;
+  /** Token del compito (`ctt_…`), valido finché il compito è in corso con la sua lease */
+  token: string;
+}
+
 export interface NodeTaskGit {
   /** proprietario/nome */
   repo: string;
@@ -4674,6 +4681,8 @@ export interface NodeTaskPackage {
   nodeSkills: string[];
   /** Repository, base e branch per i compiti con codice in scrittura; null altrimenti */
   git: NodeTaskGit | null;
+  /** Strumenti delle relazioni tra i ruoli (consulta_ruolo, scrivi_a_ruolo) da dare a Claude Code come server MCP `botcave`: solo per i ruoli con relazioni in uscita e un nodo ≥ 0.5.0; null o assente altrimenti */
+  tools?: NodeTaskTools | null;
   attachments: NodeTaskPackageAttachmentsItem[];
 }
 

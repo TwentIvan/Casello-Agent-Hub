@@ -34,11 +34,14 @@ export function linkProblem(roles: LinkRole[], fromUid: string, toUid: string): 
   if (!from || !to) return "ruolo inesistente";
   if (from.uid === to.uid) return "una relazione non può collegare un ruolo a sé stesso";
   if (from.isLead || to.isLead) return "il capo non entra nelle relazioni: raggiunge già tutti i ruoli";
-  if (from.runsOn === "node") return "un ruolo sul nodo non può ancora contattare i colleghi";
   return null;
 }
 
-/** Modalità ammessa per una freccia verso `to`: verso un ruolo sul nodo solo messaggi. */
+/**
+ * Modalità ammessa per una freccia verso `to`: verso un ruolo sul nodo solo messaggi (una consultazione vuole una risposta
+ * subito, e un ruolo sul Mac esiste solo mentre esegue un suo compito). Un ruolo sul nodo può invece contattare i colleghi
+ * (Botcave Nodo 0.5.0 o più recente).
+ */
 export function allowedMode(roles: LinkRole[], toUid: string, wanted: LinkMode): LinkMode {
   return roles.find((r) => r.uid === toUid)?.runsOn === "node" ? "notes" : wanted;
 }

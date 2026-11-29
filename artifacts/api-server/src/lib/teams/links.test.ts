@@ -13,8 +13,9 @@ const roles = [
 const link = (from: string, to: string, mode: RoleLink["mode"] = "full"): RoleLink => ({ from, to, mode });
 
 describe("linksError", () => {
-  it("accetta relazioni valide, anche doppie e «solo messaggi» verso un ruolo sul nodo", () => {
+  it("accetta relazioni valide, anche doppie, «solo messaggi» verso un ruolo sul nodo e da un ruolo sul nodo", () => {
     expect(linksError(roles, [link("dev", "rev"), link("rev", "dev"), link("dev", "mac", "notes")])).toBeNull();
+    expect(linksError(roles, [link("mac", "dev"), link("mac", "rev", "notes")])).toBeNull();
     expect(linksError(roles, [])).toBeNull();
   });
 
@@ -26,7 +27,6 @@ describe("linksError", () => {
     expect(linksError(roles, [link("capo", "dev")])).toBe(LINK_MESSAGES.lead);
     expect(linksError(roles, [link("dev", "capo")])).toBe(LINK_MESSAGES.lead);
     expect(linksError(roles, [link("dev", "rev"), link("dev", "rev", "notes")])).toBe(LINK_MESSAGES.duplicate);
-    expect(linksError(roles, [link("mac", "dev", "notes")])).toBe(LINK_MESSAGES.nodeSender);
     expect(linksError(roles, [link("dev", "mac")])).toBe(LINK_MESSAGES.nodeTargetFull);
   });
 
@@ -39,7 +39,7 @@ describe("linksError", () => {
 describe("pruneLinks e letture", () => {
   it("toglie le frecce dei ruoli spariti o non ammessi e riduce a notes quelle verso il nodo", () => {
     const pruned = pruneLinks(roles, [link("dev", "rev"), link("dev", "sparito"), link("capo", "dev"), link("mac", "dev"), link("rev", "mac"), link("dev", "rev")]);
-    expect(pruned).toEqual([link("dev", "rev"), link("rev", "mac", "notes")]);
+    expect(pruned).toEqual([link("dev", "rev"), link("mac", "dev"), link("rev", "mac", "notes")]);
   });
 
   it("outgoingLinks e readLinks", () => {

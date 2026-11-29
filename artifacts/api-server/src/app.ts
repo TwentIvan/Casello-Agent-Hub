@@ -9,6 +9,7 @@ import { sessionMiddleware } from "./lib/auth";
 import { oauthErrorHandler, oauthRouter } from "./routes/oauth";
 import { mcpRouter } from "./lib/mcp/server";
 import { mcpTurnRouter } from "./lib/mcp/turn-server";
+import { mcpTaskRouter } from "./lib/mcp/task-server";
 import { hooksRouter } from "./routes/hooks";
 import { redactHookPath } from "./lib/triggers/secrets";
 import { redactPairingPath } from "./lib/nodes/pairing";
@@ -69,6 +70,8 @@ app.use(
 // personale (Bearer), niente cookie; nessuna origine CORS ammessa: non è chiamato dai browser.
 // /mcp/turn (token del turno `cat_…`) va prima di /mcp, che altrimenti lo catturerebbe
 app.use("/mcp/turn", mcpTurnRouter());
+// /mcp/task (token del compito sul nodo `ctt_…`): strumenti delle relazioni tra i ruoli per Claude Code sul Mac
+app.use("/mcp/task", mcpTaskRouter());
 app.use("/mcp", mcpRouter());
 // Webhook in entrata degli inneschi: pubblici (il segreto è nel percorso), prima di CORS, dei parser globali e
 // della sessione; parser grezzo proprio da 256 KB. Non sono chiamati dai browser.

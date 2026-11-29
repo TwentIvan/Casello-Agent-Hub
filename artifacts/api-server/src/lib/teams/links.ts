@@ -14,7 +14,6 @@ export const LINK_MESSAGES = {
   unknownRole: (key: string) => `relazione con un ruolo inesistente: ${key}`,
   lead: "il capo non entra nelle relazioni: raggiunge già tutti i ruoli",
   duplicate: "relazioni ripetute",
-  nodeSender: "un ruolo sul nodo non può ancora contattare i colleghi",
   nodeTargetFull: "verso un ruolo sul nodo si possono mandare solo messaggi: scegli «solo messaggi»",
 } as const;
 
@@ -46,14 +45,13 @@ export function linksError(roles: LinkRole[], links: unknown): string | null {
     const id = `${link.from}\u0000${link.to}`;
     if (seen.has(id)) return LINK_MESSAGES.duplicate;
     seen.add(id);
-    if (from.runsOn === "node") return LINK_MESSAGES.nodeSender;
     if (to.runsOn === "node" && link.mode === "full") return LINK_MESSAGES.nodeTargetFull;
   }
   return null;
 }
 
 /**
- * Toglie le relazioni non più valide per i ruoli dati (ruolo sparito, diventato capo o sul nodo come mittente) e riduce a
+ * Toglie le relazioni non più valide per i ruoli dati (ruolo sparito o diventato capo) e riduce a
  * «solo messaggi» quelle verso un ruolo passato sul nodo. Serve quando cambiano i ruoli senza toccare le frecce.
  */
 export function pruneLinks(roles: LinkRole[], links: RoleLink[]): RoleLink[] {
@@ -63,7 +61,7 @@ export function pruneLinks(roles: LinkRole[], links: RoleLink[]): RoleLink[] {
   for (const link of links) {
     const from = byKey.get(link.from);
     const to = byKey.get(link.to);
-    if (!from || !to || link.from === link.to || from.isLead || to.isLead || from.runsOn === "node") continue;
+    if (!from || !to || link.from === link.to || from.isLead || to.isLead) continue;
     const id = `${link.from}\u0000${link.to}`;
     if (seen.has(id)) continue;
     seen.add(id);

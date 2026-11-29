@@ -13,7 +13,7 @@ import {
   type TaskPackage,
   type TaskReport,
 } from "./client";
-import type { Config } from "./config";
+import { defaultPaths, type Config } from "./config";
 import { GIT_MESSAGES, GitWorkspaceError } from "./git-errors";
 import { locateGit } from "./git-check";
 import { finishTaskRepo, prepareTaskRepo } from "./git-workspace";
@@ -49,6 +49,28 @@ export interface RunContext {
   gitWorkspace?: GitWorkspace;
   /** Percorso di Git sul Mac, o null se manca (default: `locateGit`). */
   locateGit?: () => Promise<string | null>;
+  /** Cartella dei file `mcp.json` degli strumenti dei compiti (default `~/.casello-nodo/task-tools`). */
+  taskToolsDir?: string;
+}
+
+/** Strumenti di Botcave (relazioni tra i ruoli) dati a Claude Code nel compito: server MCP `botcave`. */
+export const TASK_TOOL_NAMES = ["mcp__botcave__consulta_ruolo", "mcp__botcave__scrivi_a_ruolo"] as const;
+
+/**
+ * Argomenti di `claude` per gli strumenti del compito. Vanno subito dopo `-p`: `--mcp-config` e `--allowedTools` accettano più
+ * valori e, messi in fondo, si prenderebbero anche il prompt.
+ */
+export function taskToolArgs(mcpConfigPath: string | null): string[] {
+  return mcpConfigPath ? ["--mcp-config", mcpConfigPath, "--allowedTools", TASK_TOOL_NAMES.join(",")] : [];
+}
+
+/** Configurazione MCP del compito (scritta con permessi 600 fuori dallo spazio di lavoro, tolta a fine compito). */
+export function taskMcpConfig(tools: { mcpUrl: string; token: string }): string {
+  return JSON.stringify({ mcpServers: { botcave: { type: "http", url: tools.mcpUrl, headers: { Authorization: `Bearer ${tools.token}` } } } });
+}
+
+function defaultTaskToolsDir(): string {
+  return path.join(path.dirname(defaultPaths().turnsDir), "task-tools");
 }
 
 export interface GitWorkspace {
@@ -342,10 +364,11 @@ async function runClaude(
   model: string | null | undefined,
   ctx: RunContext,
   signal: AbortSignal,
+  mcpConfigPath: string | null = null,
 ): Promise<ChildResult> {
   return spawnGroup({
     command: ctx.config.claudeBin,
-    args: ["-p", "--output-format", "json", "--session-id", sessionId, ...modelArgs(model), ...permissionArgs(ctx.config.permissionMode), PROMPT],
+    args: ["-p", ...taskToolArgs(mcpConfigPath), "--output-format", "json", "--session-id", sessionId, ...modelArgs(model), ...permissionArgs(ctx.config.permissionMode), PROMPT],
     cwd: workspace,
     timeoutMs: ctx.config.taskTimeoutMinutes * 60_000,
     killGraceMs: ctx.killGraceMs,
@@ -580,6 +603,7 @@ export async function runTask(pkg: TaskPackage, ctx: RunContext): Promise<TaskRe
         }
       : null;
   const notes: string[] = [];
+  let mcpConfigPath: string | null = null;
 
   let release: (() => void) | null = null;
   try {
@@ -625,7 +649,13 @@ export async function runTask(pkg: TaskPackage, ctx: RunContext): Promise<TaskRe
 
     const model = modelArgs(pkg.role.model)[1] ?? "predefinito";
     ctx.logger?.info(`compito ${pkg.taskId}: avvio Claude Code (sessione ${sessionId}, modello ${model})`);
-    const child = await runClaude(ws, sessionId, pkg.role.model, ctx, control.signal);
+    if (pkg.tools) {
+      const dir = ctx.taskToolsDir ?? defaultTaskToolsDir();
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      mcpConfigPath = path.join(dir, `compito-${pkg.taskId}.json`);
+      await writeFile(mcpConfigPath, taskMcpConfig(pkg.tools), { mode: 0o600 });
+    }
+    const child = await runClaude(ws, sessionId, pkg.role.model, ctx, control.signal, mcpConfigPath);
     const cli = parseCli(child.stdout);
     const usage = usageFields(cli);
     ctx.logger?.info(
@@ -657,6 +687,7 @@ export async function runTask(pkg: TaskPackage, ctx: RunContext): Promise<TaskRe
     });
   } finally {
     clearInterval(pinger);
+    if (mcpConfigPath) await rm(mcpConfigPath, { force: true });
     ctx.signal?.removeEventListener("abort", onStop);
     if (release && workspace !== null) {
       await rm(path.join(workspace, TASK_FILE), { force: true });

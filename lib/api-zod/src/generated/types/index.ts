@@ -389,6 +389,7 @@ export * from './nodeTaskPackagePlanTasksItemStatus';
 export * from './nodeTaskPackageRole';
 export * from './nodeTaskPackageTask';
 export * from './nodeTaskPackageTeam';
+export * from './nodeTaskTools';
 export * from './nodeToken';
 export * from './nodeTurnPackage';
 export * from './nodeTurnReport';

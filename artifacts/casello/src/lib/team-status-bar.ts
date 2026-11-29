@@ -1,7 +1,7 @@
 import type { TeamInstanceStatus, TeamTask, TeamTurn } from "@workspace/api-client-react";
 
 /** Schede della pagina squadra, nell'ordine in cui compaiono. */
-export const TEAM_TABS = ["overview", "plan", "activity", "messages", "settings"] as const;
+export const TEAM_TABS = ["overview", "plan", "activity", "messages", "links", "settings"] as const;
 export type TeamTab = (typeof TEAM_TABS)[number];
 
 export const TEAM_TAB_LABELS: Record<TeamTab, string> = {
@@ -9,6 +9,7 @@ export const TEAM_TAB_LABELS: Record<TeamTab, string> = {
   plan: "Piano",
   activity: "Attività",
   messages: "Messaggi",
+  links: "Relazioni",
   settings: "Impostazioni",
 };
 

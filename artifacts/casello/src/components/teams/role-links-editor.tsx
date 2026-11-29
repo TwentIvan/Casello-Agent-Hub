@@ -27,22 +27,24 @@ import {
   type LinkRole,
 } from "@/lib/role-links";
 
-// Relazioni tra i ruoli (spec 2026-11-28-botcave-relazioni-ruoli §8): canvas con i ruoli come nodi (capo in alto, gli altri sotto),
-// frecce trascinate dal bordo inferiore di un ruolo al bordo superiore di un altro, clic su una freccia per le azioni. Sotto la
-// stessa informazione come elenco, usabile da tastiera e unica vista sotto i 640 px. Colori solo dai token.
+// Relazioni tra i ruoli (spec 2026-11-28-botcave-relazioni-ruoli §8): canvas con i ruoli come nodi (capo in alto, gli altri sotto).
+// Una relazione si crea con due clic (il ruolo che contatta, poi quello da contattare) o trascinando dal pallino inferiore di un ruolo
+// a un altro; clic su una freccia per le azioni. Sotto la stessa informazione come elenco, usabile da tastiera e unica vista sotto i
+// 640 px. Colori solo dai token.
 
-type RoleNodeData = { name: string; isLead: boolean; onNode: boolean };
+type RoleNodeData = { name: string; isLead: boolean; onNode: boolean; picked: boolean; pickable: boolean };
 
 function RoleNode({ data }: NodeProps<Node<RoleNodeData>>) {
+  const border = data.picked ? "border-brand ring-2 ring-brand" : data.isLead ? "border-border-strong" : "border-border";
   return (
     <div
-      className={`rounded-md border px-3 py-2 text-sm bg-surface-2 text-ink ${data.isLead ? "border-border-strong" : "border-border"}`}
+      className={`rounded-md border px-3 py-2 text-sm bg-surface-2 text-ink ${border} ${data.pickable ? "cursor-pointer" : ""}`}
       style={{ minWidth: 120 }}
     >
-      {!data.isLead && <Handle type="target" position={Position.Top} className="!bg-ink-muted !border-0" />}
+      {!data.isLead && <Handle type="target" position={Position.Top} className="!h-3 !w-3 !bg-ink-muted !border-0" />}
       <div className="font-medium truncate max-w-[180px]">{data.name || "(senza nome)"}</div>
       <div className="text-label text-ink-muted">{data.isLead ? "capo" : data.onNode ? "sul Mac" : "cloud"}</div>
-      {!data.isLead && !data.onNode && <Handle type="source" position={Position.Bottom} className="!bg-brand !border-0" />}
+      {!data.isLead && !data.onNode && <Handle type="source" position={Position.Bottom} className="!h-3 !w-3 !bg-brand !border-0" />}
     </div>
   );
 }
@@ -53,7 +55,7 @@ const COLUMN = 200;
 const ROW = 110;
 
 /** Posizioni: il capo in alto al centro, gli altri ruoli sotto su righe da 4. */
-function layout(roles: LinkRole[]): Node<RoleNodeData>[] {
+function layout(roles: LinkRole[], picked: string | null, readOnly: boolean): Node<RoleNodeData>[] {
   const lead = roles.filter((r) => r.isLead);
   const others = roles.filter((r) => !r.isLead);
   const perRow = Math.min(4, Math.max(1, others.length));
@@ -62,7 +64,7 @@ function layout(roles: LinkRole[]): Node<RoleNodeData>[] {
     id: r.uid,
     type: "role",
     position: { x: width / 2 - COLUMN / 2, y: 0 },
-    data: { name: r.name, isLead: true, onNode: r.runsOn === "node" },
+    data: { name: r.name, isLead: true, onNode: r.runsOn === "node", picked: false, pickable: false },
     draggable: false,
     connectable: false,
   }));
@@ -71,7 +73,14 @@ function layout(roles: LinkRole[]): Node<RoleNodeData>[] {
       id: r.uid,
       type: "role",
       position: { x: (i % perRow) * COLUMN, y: ROW * (1 + Math.floor(i / perRow)) },
-      data: { name: r.name, isLead: false, onNode: r.runsOn === "node" },
+      data: {
+        name: r.name,
+        isLead: false,
+        onNode: r.runsOn === "node",
+        picked: r.uid === picked,
+        // Selezionabile come primo clic solo un ruolo che può contattare; come secondo clic ogni altro ruolo
+        pickable: !readOnly && (picked ? r.uid !== picked : r.runsOn !== "node"),
+      },
     });
   });
   return nodes;
@@ -92,10 +101,12 @@ export function RoleLinksEditor({
 }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  /** Primo clic: il ruolo che contatterà; il secondo clic sceglie quello da contattare */
+  const [picked, setPicked] = useState<string | null>(null);
   const nameOf = useMemo(() => new Map(roles.map((r) => [r.uid, r.name || "(senza nome)"])), [roles]);
   const leadUid = roles.find((r) => r.isLead)?.uid;
 
-  const nodes = useMemo(() => layout(roles), [roles]);
+  const nodes = useMemo(() => layout(roles, picked, readOnly), [roles, picked, readOnly]);
   const edges = useMemo<Edge[]>(() => {
     // Stella del capo sullo sfondo, non modificabile
     const star: Edge[] = leadUid
@@ -126,6 +137,31 @@ export function RoleLinksEditor({
 
   const current = links.find((l) => edgeId(l) === selected) ?? null;
 
+  const clickRole = (uid: string) => {
+    if (readOnly) return;
+    const role = roles.find((r) => r.uid === uid);
+    if (!role || role.isLead) {
+      setProblem(role?.isLead ? "il capo non entra nelle relazioni: raggiunge già tutti i ruoli" : null);
+      return;
+    }
+    if (!picked) {
+      if (role.runsOn === "node") {
+        setProblem("un ruolo sul nodo non può ancora contattare i colleghi: scegli prima un ruolo cloud");
+        return;
+      }
+      setProblem(null);
+      setSelected(null);
+      setPicked(uid);
+      return;
+    }
+    if (picked === uid) {
+      setPicked(null);
+      return;
+    }
+    setPicked(null);
+    connect({ source: picked, target: uid, sourceHandle: null, targetHandle: null });
+  };
+
   const connect = (c: Connection) => {
     if (readOnly || !c.source || !c.target) return;
     const why = linkProblem(roles, c.source, c.target);
@@ -148,21 +184,40 @@ export function RoleLinksEditor({
     return <p className="text-sm text-ink-muted">Servono almeno due ruoli oltre al capo per disegnare una relazione.</p>;
   }
 
+  const hint = picked
+    ? `Ora clicca il ruolo che «${nameOf.get(picked)}» potrà contattare (clic di nuovo su «${nameOf.get(picked)}» per annullare).`
+    : null;
+
   return (
     <div className="space-y-3">
       <p className="text-sm text-ink-muted">
         Una freccia da un ruolo a un altro gli permette di contattarlo durante un compito: consultazione (domanda con risposta subito) e
         messaggio (letto al prossimo compito del collega). Il capo raggiunge già tutti. Tratteggiata = solo messaggi.
       </p>
-      <div className="hidden sm:block h-80 w-full rounded-md border border-border bg-surface-1" aria-hidden="true">
+      {!readOnly && (
+        <ol className="hidden sm:block list-decimal space-y-0.5 pl-5 text-sm text-ink-muted">
+          <li>Clicca il ruolo che deve poter contattare un collega.</li>
+          <li>Clicca il ruolo da contattare: compare la freccia. In alternativa trascina dal pallino ambra in basso al ruolo di destinazione.</li>
+          <li>Clicca una freccia per invertirla, renderla doppia, passarla a «solo messaggi» o eliminarla. Poi «Salva».</li>
+        </ol>
+      )}
+      {hint && <p className="hidden sm:block text-sm font-medium text-accent-text">{hint}</p>}
+      <div className="hidden sm:block h-[28rem] w-full rounded-md border border-border bg-surface-1" aria-hidden="true">
         <ReactFlow
           nodes={nodes}
           edges={edges}
           nodeTypes={nodeTypes}
           onConnect={connect}
           isValidConnection={(c) => !readOnly && !!c.source && !!c.target && linkProblem(roles, c.source, c.target) === null}
-          onEdgeClick={(_, edge) => setSelected(edge.id.startsWith("lead-") ? null : edge.id)}
-          onPaneClick={() => setSelected(null)}
+          onNodeClick={(_, node) => clickRole(node.id)}
+          onEdgeClick={(_, edge) => {
+            setPicked(null);
+            setSelected(edge.id.startsWith("lead-") ? null : edge.id);
+          }}
+          onPaneClick={() => {
+            setSelected(null);
+            setPicked(null);
+          }}
           nodesConnectable={!readOnly}
           nodesDraggable={!readOnly}
           elementsSelectable={!readOnly}

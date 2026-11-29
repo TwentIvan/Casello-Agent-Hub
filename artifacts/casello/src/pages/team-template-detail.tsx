@@ -22,6 +22,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { NewTeamDialog } from "@/components/teams/new-team-dialog";
@@ -170,15 +171,19 @@ function TemplateEditor({ template, dirtyRef }: { template?: TeamTemplate; dirty
         </CardContent>
       </Card>
 
-      <section className="space-y-3">
-        <h3 className="text-lg font-medium">Ruoli</h3>
-        <RolesEditor roles={roles} onChange={setRoles} mode="template" readOnly={readOnly} />
-      </section>
-
-      <section className="space-y-3">
-        <h3 className="text-lg font-medium">Relazioni</h3>
-        <RoleLinksEditor roles={roles} links={pruneDraftLinks(roles, links)} onChange={setLinks} readOnly={readOnly} />
-      </section>
+      {/* Ruoli e relazioni in due schede: il canvas ha tutto lo spazio senza allungare la pagina */}
+      <Tabs defaultValue="roles" className="space-y-3">
+        <TabsList>
+          <TabsTrigger value="roles">Ruoli</TabsTrigger>
+          <TabsTrigger value="links">Relazioni{links.length > 0 ? ` (${links.length})` : ""}</TabsTrigger>
+        </TabsList>
+        <TabsContent value="roles" className="mt-0">
+          <RolesEditor roles={roles} onChange={setRoles} mode="template" readOnly={readOnly} />
+        </TabsContent>
+        <TabsContent value="links" className="mt-0">
+          <RoleLinksEditor roles={roles} links={pruneDraftLinks(roles, links)} onChange={setLinks} readOnly={readOnly} />
+        </TabsContent>
+      </Tabs>
 
       {template && (
         <>

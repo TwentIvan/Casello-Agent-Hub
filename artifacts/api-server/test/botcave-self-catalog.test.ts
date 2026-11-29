@@ -54,6 +54,9 @@ const READS = [
   "list_team_events", "get_team_updates",
   "list_pending_actions", "get_pending_action",
   "list_ai_models", "search_model_catalog", "get_catalog_status",
+  // Aggiornamento del 29 novembre 2026 (configurazione §10)
+  "get_evolution_cycle", "list_evolution_rounds", "list_team_works", "get_team_readiness", "list_team_role_messages", "get_fleet",
+  "list_release_tests", "get_test_recipe",
 ];
 const WRITES: Record<string, string> = {
   create_area_agent: "L2", update_agent: "L2", set_agent_tools: "L2", trigger_run: "L2", cancel_run: "L1",
@@ -192,6 +195,18 @@ describe("catalogo dei tool di Botcave come App di sé stesso", () => {
     expect(Object.keys(roleProps).sort()).toEqual(Object.keys(api.properties).sort());
     expect(roleProps.code.enum).toEqual(["none", "read", "write", "merge"]);
   });
+
+  it.each(["create_team_template", "update_team_template", "create_team_instance", "update_team_instance"])(
+    "%s accetta le relazioni tra i ruoli come TeamRoleLink",
+    (name) => {
+      const tool = catalog.find((t) => t.name === name)!;
+      const links = (tool.paramsSchema as { properties: Record<string, { items: { properties: Record<string, unknown> } }> }).properties.links;
+      const api = (openapi as unknown as { components: { schemas: Record<string, { properties: Record<string, unknown> }> } }).components.schemas
+        .TeamRoleLink;
+      expect(Object.keys(links.items.properties).sort()).toEqual(Object.keys(api.properties).sort());
+      expect(tool.definition.paramLocations?.["links"]).toBe("body");
+    },
+  );
 
   it("create_plan_issues chiede poche voci per chiamata, così la creazione sta nel timeout dei tool", () => {
     // Il server crea le issue una alla volta con 1 s di pausa: 12 voci superano i 15 s di TOOL_TIMEOUT_MS

@@ -2274,7 +2274,7 @@
   },
   {
     "name": "create_team_template",
-    "description": "Crea un modello di squadra (versione 1) con i suoi ruoli. Regole: un solo capo, sempre runsOn cloud con un modello cloud; ogni ruolo node ha aiModelId null; i ruoli cloud hanno un modello.",
+    "description": "Crea un modello di squadra (versione 1) con i suoi ruoli. Regole: un solo capo, sempre runsOn cloud con un modello dei tuoi account (anche un modello Claude Code (nodo): i suoi turni girano sul Mac); i ruoli cloud non capo hanno un modello cloud; un ruolo node ha aiModelId null (modello predefinito di Claude Code) o un modello di un account Claude Code (nodo). links = relazioni tra i ruoli (chi può contattare chi durante un compito); se lo ometti restano quelle attuali.",
     "kind": "http",
     "identity": "service",
     "level": "L2",
@@ -2334,14 +2334,14 @@
                   "cloud",
                   "node"
                 ],
-                "description": "cloud = eseguito da Botcave con aiModelId; node = dal nodo locale con Claude Code, aiModelId null. Il capo è sempre cloud"
+                "description": "cloud = eseguito da Botcave con il modello del ruolo; node = dal nodo locale sul Mac con Claude Code. Il capo è sempre cloud"
               },
               "aiModelId": {
                 "type": [
                   "integer",
                   "null"
                 ],
-                "description": "Modello del ruolo: obbligatorio per cloud (id di un modello cloud dei tuoi account), sempre null per node (anche se vuoi lo stesso modello degli altri ruoli)"
+                "description": "Modello del ruolo. cloud: obbligatorio, id di un modello cloud dei tuoi account (solo il capo può avere anche un modello Claude Code (nodo)). node: null = modello predefinito di Claude Code, oppure id di un modello di un account Claude Code (nodo); mai un modello cloud"
               },
               "code": {
                 "type": "string",
@@ -2370,6 +2370,39 @@
             }
           },
           "description": "Ruoli (1..20, un solo capo)"
+        },
+        "links": {
+          "type": "array",
+          "maxItems": 60,
+          "description": "Relazioni tra i ruoli: {from, to, mode} con le chiavi dei ruoli. from può contattare to durante un compito: full = consultazioni (domanda con risposta subito, solo verso ruoli cloud) e messaggi; notes = solo messaggi letti al prossimo compito del collega. Mai con il capo né verso sé stessi; verso un ruolo node solo notes. Un ruolo node può essere from. Omesso = relazioni attuali invariate; [] le toglie tutte.",
+          "items": {
+            "type": "object",
+            "required": [
+              "from",
+              "to",
+              "mode"
+            ],
+            "properties": {
+              "from": {
+                "type": "string",
+                "pattern": "^[a-z0-9_-]{1,40}$",
+                "description": "Chiave del ruolo che contatta"
+              },
+              "to": {
+                "type": "string",
+                "pattern": "^[a-z0-9_-]{1,40}$",
+                "description": "Chiave del ruolo contattato"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "full",
+                  "notes"
+                ],
+                "description": "full = consultazioni e messaggi; notes = solo messaggi"
+              }
+            }
+          }
         }
       },
       "required": [
@@ -2383,13 +2416,14 @@
       "paramLocations": {
         "name": "body",
         "description": "body",
-        "roles": "body"
+        "roles": "body",
+        "links": "body"
       }
     }
   },
   {
     "name": "update_team_template",
-    "description": "Salva un modello di squadra: nome, descrizione e ruoli insieme creano la versione successiva. Regole: un solo capo, sempre runsOn cloud con un modello cloud; ogni ruolo node ha aiModelId null; i ruoli cloud hanno un modello.",
+    "description": "Salva un modello di squadra: nome, descrizione e ruoli insieme creano la versione successiva. Regole: un solo capo, sempre runsOn cloud con un modello dei tuoi account (anche un modello Claude Code (nodo): i suoi turni girano sul Mac); i ruoli cloud non capo hanno un modello cloud; un ruolo node ha aiModelId null (modello predefinito di Claude Code) o un modello di un account Claude Code (nodo). links = relazioni tra i ruoli (chi può contattare chi durante un compito); se lo ometti restano quelle attuali.",
     "kind": "http",
     "identity": "service",
     "level": "L2",
@@ -2453,14 +2487,14 @@
                   "cloud",
                   "node"
                 ],
-                "description": "cloud = eseguito da Botcave con aiModelId; node = dal nodo locale con Claude Code, aiModelId null. Il capo è sempre cloud"
+                "description": "cloud = eseguito da Botcave con il modello del ruolo; node = dal nodo locale sul Mac con Claude Code. Il capo è sempre cloud"
               },
               "aiModelId": {
                 "type": [
                   "integer",
                   "null"
                 ],
-                "description": "Modello del ruolo: obbligatorio per cloud (id di un modello cloud dei tuoi account), sempre null per node (anche se vuoi lo stesso modello degli altri ruoli)"
+                "description": "Modello del ruolo. cloud: obbligatorio, id di un modello cloud dei tuoi account (solo il capo può avere anche un modello Claude Code (nodo)). node: null = modello predefinito di Claude Code, oppure id di un modello di un account Claude Code (nodo); mai un modello cloud"
               },
               "code": {
                 "type": "string",
@@ -2489,6 +2523,39 @@
             }
           },
           "description": "Tutti i ruoli (1..20, un solo capo)"
+        },
+        "links": {
+          "type": "array",
+          "maxItems": 60,
+          "description": "Relazioni tra i ruoli: {from, to, mode} con le chiavi dei ruoli. from può contattare to durante un compito: full = consultazioni (domanda con risposta subito, solo verso ruoli cloud) e messaggi; notes = solo messaggi letti al prossimo compito del collega. Mai con il capo né verso sé stessi; verso un ruolo node solo notes. Un ruolo node può essere from. Omesso = relazioni attuali invariate; [] le toglie tutte.",
+          "items": {
+            "type": "object",
+            "required": [
+              "from",
+              "to",
+              "mode"
+            ],
+            "properties": {
+              "from": {
+                "type": "string",
+                "pattern": "^[a-z0-9_-]{1,40}$",
+                "description": "Chiave del ruolo che contatta"
+              },
+              "to": {
+                "type": "string",
+                "pattern": "^[a-z0-9_-]{1,40}$",
+                "description": "Chiave del ruolo contattato"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "full",
+                  "notes"
+                ],
+                "description": "full = consultazioni e messaggi; notes = solo messaggi"
+              }
+            }
+          }
         }
       },
       "required": [
@@ -2504,13 +2571,14 @@
         "id": "path",
         "name": "body",
         "description": "body",
-        "roles": "body"
+        "roles": "body",
+        "links": "body"
       }
     }
   },
   {
     "name": "create_team_instance",
-    "description": "Crea una squadra in bozza per un lavoro, da un modello o da zero; non lavora finché non si attiva. Regole: un solo capo, sempre runsOn cloud con un modello cloud; ogni ruolo node ha aiModelId null; i ruoli cloud hanno un modello.",
+    "description": "Crea una squadra in bozza per un lavoro, da un modello o da zero; non lavora finché non si attiva. Regole: un solo capo, sempre runsOn cloud con un modello dei tuoi account (anche un modello Claude Code (nodo): i suoi turni girano sul Mac); i ruoli cloud non capo hanno un modello cloud; un ruolo node ha aiModelId null (modello predefinito di Claude Code) o un modello di un account Claude Code (nodo). links = relazioni tra i ruoli (chi può contattare chi durante un compito); se lo ometti restano quelle attuali.",
     "kind": "http",
     "identity": "service",
     "level": "L2",
@@ -2600,14 +2668,14 @@
                   "cloud",
                   "node"
                 ],
-                "description": "cloud = eseguito da Botcave con aiModelId; node = dal nodo locale con Claude Code, aiModelId null. Il capo è sempre cloud"
+                "description": "cloud = eseguito da Botcave con il modello del ruolo; node = dal nodo locale sul Mac con Claude Code. Il capo è sempre cloud"
               },
               "aiModelId": {
                 "type": [
                   "integer",
                   "null"
                 ],
-                "description": "Modello del ruolo: obbligatorio per cloud (id di un modello cloud dei tuoi account), sempre null per node (anche se vuoi lo stesso modello degli altri ruoli)"
+                "description": "Modello del ruolo. cloud: obbligatorio, id di un modello cloud dei tuoi account (solo il capo può avere anche un modello Claude Code (nodo)). node: null = modello predefinito di Claude Code, oppure id di un modello di un account Claude Code (nodo); mai un modello cloud"
               },
               "code": {
                 "type": "string",
@@ -2656,6 +2724,39 @@
             }
           },
           "description": "Obbligatori senza modello, ignorati con il modello"
+        },
+        "links": {
+          "type": "array",
+          "maxItems": 60,
+          "description": "Relazioni tra i ruoli: {from, to, mode} con le chiavi dei ruoli. from può contattare to durante un compito: full = consultazioni (domanda con risposta subito, solo verso ruoli cloud) e messaggi; notes = solo messaggi letti al prossimo compito del collega. Mai con il capo né verso sé stessi; verso un ruolo node solo notes. Un ruolo node può essere from. Omesso = relazioni attuali invariate; [] le toglie tutte.",
+          "items": {
+            "type": "object",
+            "required": [
+              "from",
+              "to",
+              "mode"
+            ],
+            "properties": {
+              "from": {
+                "type": "string",
+                "pattern": "^[a-z0-9_-]{1,40}$",
+                "description": "Chiave del ruolo che contatta"
+              },
+              "to": {
+                "type": "string",
+                "pattern": "^[a-z0-9_-]{1,40}$",
+                "description": "Chiave del ruolo contattato"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "full",
+                  "notes"
+                ],
+                "description": "full = consultazioni e messaggi; notes = solo messaggi"
+              }
+            }
+          }
         }
       },
       "required": [
@@ -2670,13 +2771,14 @@
         "templateId": "body",
         "name": "body",
         "ref": "body",
-        "roles": "body"
+        "roles": "body",
+        "links": "body"
       }
     }
   },
   {
     "name": "update_team_instance",
-    "description": "Salva una squadra: ruoli e skill specializzate si sostituiscono insieme. Non attiva la squadra. Regole: un solo capo, sempre runsOn cloud con un modello cloud; ogni ruolo node ha aiModelId null; i ruoli cloud hanno un modello.",
+    "description": "Salva una squadra: ruoli e skill specializzate si sostituiscono insieme. Non attiva la squadra. Regole: un solo capo, sempre runsOn cloud con un modello dei tuoi account (anche un modello Claude Code (nodo): i suoi turni girano sul Mac); i ruoli cloud non capo hanno un modello cloud; un ruolo node ha aiModelId null (modello predefinito di Claude Code) o un modello di un account Claude Code (nodo). links = relazioni tra i ruoli (chi può contattare chi durante un compito); se lo ometti restano quelle attuali.",
     "kind": "http",
     "identity": "service",
     "level": "L2",
@@ -2741,14 +2843,14 @@
                   "cloud",
                   "node"
                 ],
-                "description": "cloud = eseguito da Botcave con aiModelId; node = dal nodo locale con Claude Code, aiModelId null. Il capo è sempre cloud"
+                "description": "cloud = eseguito da Botcave con il modello del ruolo; node = dal nodo locale sul Mac con Claude Code. Il capo è sempre cloud"
               },
               "aiModelId": {
                 "type": [
                   "integer",
                   "null"
                 ],
-                "description": "Modello del ruolo: obbligatorio per cloud (id di un modello cloud dei tuoi account), sempre null per node (anche se vuoi lo stesso modello degli altri ruoli)"
+                "description": "Modello del ruolo. cloud: obbligatorio, id di un modello cloud dei tuoi account (solo il capo può avere anche un modello Claude Code (nodo)). node: null = modello predefinito di Claude Code, oppure id di un modello di un account Claude Code (nodo); mai un modello cloud"
               },
               "code": {
                 "type": "string",
@@ -2846,6 +2948,39 @@
           ],
           "description": "Spazio di lavoro sul nodo, percorso relativo; null = tolto",
           "maxLength": 300
+        },
+        "links": {
+          "type": "array",
+          "maxItems": 60,
+          "description": "Relazioni tra i ruoli: {from, to, mode} con le chiavi dei ruoli. from può contattare to durante un compito: full = consultazioni (domanda con risposta subito, solo verso ruoli cloud) e messaggi; notes = solo messaggi letti al prossimo compito del collega. Mai con il capo né verso sé stessi; verso un ruolo node solo notes. Un ruolo node può essere from. Omesso = relazioni attuali invariate; [] le toglie tutte.",
+          "items": {
+            "type": "object",
+            "required": [
+              "from",
+              "to",
+              "mode"
+            ],
+            "properties": {
+              "from": {
+                "type": "string",
+                "pattern": "^[a-z0-9_-]{1,40}$",
+                "description": "Chiave del ruolo che contatta"
+              },
+              "to": {
+                "type": "string",
+                "pattern": "^[a-z0-9_-]{1,40}$",
+                "description": "Chiave del ruolo contattato"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "full",
+                  "notes"
+                ],
+                "description": "full = consultazioni e messaggi; notes = solo messaggi"
+              }
+            }
+          }
         }
       },
       "required": [
@@ -2864,7 +2999,8 @@
         "refTitle": "body",
         "roles": "body",
         "localSkills": "body",
-        "nodeWorkspace": "body"
+        "nodeWorkspace": "body",
+        "links": "body"
       }
     }
   },
@@ -3133,5 +3269,213 @@
       }
     },
     "replaces": "review_analysis_item"
+  },
+  {
+    "name": "get_evolution_cycle",
+    "description": "Ciclo di evoluzione automatica di un'App: stato (attivo o in pausa e motivo), frequenza, voci per giro, modello, modello di squadra e squadra del ciclo, tetto e spesa del mese, prossimo giro, giro aperto. null se l'App non ha un ciclo. Il ciclo lo attiva solo l'utente, con il consenso, dalla scheda App.",
+    "kind": "http",
+    "identity": "service",
+    "level": "L0",
+    "status": "active",
+    "paramsSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "description": "Id dell'App"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "definition": {
+      "method": "GET",
+      "path": "/api/apps/{id}/evolution",
+      "paramLocations": {
+        "id": "path"
+      }
+    }
+  },
+  {
+    "name": "list_evolution_rounds",
+    "description": "Ultimi 20 giri del ciclo di evoluzione di un'App: stato, voci approvate dal ciclo, esito, squadra e lavoro seguiti, voce «Porta in produzione» e nota dell'utente sull'ultimo rifiuto.",
+    "kind": "http",
+    "identity": "service",
+    "level": "L0",
+    "status": "active",
+    "paramsSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "description": "Id dell'App"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "definition": {
+      "method": "GET",
+      "path": "/api/apps/{id}/evolution/rounds",
+      "paramLocations": {
+        "id": "path"
+      }
+    }
+  },
+  {
+    "name": "list_team_works",
+    "description": "Lavori su branch unico di una squadra che scrive codice (ultimi 20): numero, stato (open, awaiting_release, releasing, released, abandoned), branch, PR unite, versione di prova e voce «Porta in produzione».",
+    "kind": "http",
+    "identity": "service",
+    "level": "L0",
+    "status": "active",
+    "paramsSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "description": "Id della squadra"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "definition": {
+      "method": "GET",
+      "path": "/api/team-instances/{id}/works",
+      "paramLocations": {
+        "id": "path"
+      }
+    }
+  },
+  {
+    "name": "get_team_readiness",
+    "description": "Prontezza dei ruoli di una squadra: per ogni ruolo sul nodo i problemi che gli impediscono di lavorare (nessun nodo, nodo spento o vecchio, spazio di lavoro, repository non collegato, Git, CI assente), con livello errore o avviso.",
+    "kind": "http",
+    "identity": "service",
+    "level": "L0",
+    "status": "active",
+    "paramsSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "description": "Id della squadra"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "definition": {
+      "method": "GET",
+      "path": "/api/team-instances/{id}/readiness",
+      "paramLocations": {
+        "id": "path"
+      }
+    }
+  },
+  {
+    "name": "list_team_role_messages",
+    "description": "Ultimi 200 scambi diretti tra i ruoli di una squadra (consultazioni e messaggi lungo le relazioni): mittente, destinatario, domanda o messaggio, risposta, stato e costo.",
+    "kind": "http",
+    "identity": "service",
+    "level": "L0",
+    "status": "active",
+    "paramsSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "description": "Id della squadra"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "definition": {
+      "method": "GET",
+      "path": "/api/team-instances/{id}/role-messages",
+      "paramLocations": {
+        "id": "path"
+      }
+    }
+  },
+  {
+    "name": "get_fleet",
+    "description": "Flotta degli agenti: per ogni agente salute (sano, rallentato, fallisce, spento) con i problemi, run in corso e in coda, run e successo delle ultime 24 ore, durata, costo, ultimo errore; riepilogo e politica comune (pausa e limiti di concorrenza).",
+    "kind": "http",
+    "identity": "service",
+    "level": "L0",
+    "status": "active",
+    "paramsSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "definition": {
+      "method": "GET",
+      "path": "/api/fleet",
+      "paramLocations": {}
+    }
+  },
+  {
+    "name": "list_release_tests",
+    "description": "Ultimi 20 collaudi del lavoro di un'App o di un lavoro: stato, esito (ok, problemi, non avviabile), resoconto, problemi trovati, correzioni automatiche già fatte. Indica appId oppure workId.",
+    "kind": "http",
+    "identity": "service",
+    "level": "L0",
+    "status": "active",
+    "paramsSchema": {
+      "type": "object",
+      "properties": {
+        "appId": {
+          "type": "integer",
+          "description": "Id dell'App"
+        },
+        "workId": {
+          "type": "integer",
+          "description": "Id del lavoro"
+        }
+      }
+    },
+    "definition": {
+      "method": "GET",
+      "path": "/api/release-tests",
+      "paramLocations": {
+        "appId": "query",
+        "workId": "query"
+      }
+    }
+  },
+  {
+    "name": "get_test_recipe",
+    "description": "Ricetta di avvio del collaudo di un'App (come si installa, si avvia e si prova la versione sul runner), con la versione e chi l'ha scritta.",
+    "kind": "http",
+    "identity": "service",
+    "level": "L0",
+    "status": "active",
+    "paramsSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "description": "Id dell'App"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "definition": {
+      "method": "GET",
+      "path": "/api/apps/{id}/test-recipe",
+      "paramLocations": {
+        "id": "path"
+      }
+    }
   }
 ]

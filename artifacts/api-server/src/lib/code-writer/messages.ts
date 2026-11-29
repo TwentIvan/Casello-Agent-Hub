@@ -37,8 +37,8 @@ export const CODE_WRITE_MESSAGES = {
 
 export class CodeWriteError extends Error {
   readonly status: number | null;
-  constructor(message: string, status: number | null = null) {
-    super(message);
+  constructor(message: string, status: number | null = null, options?: { cause?: unknown }) {
+    super(message, options);
     this.name = "CodeWriteError";
     this.status = status;
   }

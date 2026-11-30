@@ -19,3 +19,16 @@ describe("characterInstructions", () => {
     expect(characterInstructions("lucius", { displayName: "Edison" }).split("\n")[1]).toBe("In questa app ti chiami Edison.");
   });
 });
+
+describe("Alfred conosce l'utente, il Responsabile il prodotto", () => {
+  it("la regola è nelle istruzioni scritte e in quelle a voce, prima di quelle sul Responsabile", async () => {
+    const { ALFRED_KNOWS_USER } = await import("./instructions");
+    const { alfredInstructions } = await import("../alfred/instructions");
+    for (const text of [characterInstructions("alfred"), alfredInstructions("Ivan")]) {
+      const at = text.indexOf(ALFRED_KNOWS_USER);
+      expect(at).toBeGreaterThan(0);
+      expect(at).toBeLessThan(text.indexOf("Ogni App ha un Responsabile di prodotto"));
+    }
+    expect(characterInstructions("lucius")).not.toContain(ALFRED_KNOWS_USER);
+  });
+});

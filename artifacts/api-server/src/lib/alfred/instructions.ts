@@ -1,5 +1,6 @@
 import { ALFRED_TOOL_DECLARATIONS } from "./tool-declarations";
 import { DEFAULT_ALFRED_VOICE } from "./config";
+import { ALFRED_KNOWS_USER } from "../characters/instructions";
 
 /** A voce Alfred non propone modifiche alle sue istruzioni personali: si chiedono per iscritto. */
 export const ALFRED_VOICE_INSTRUCTION_LINE =
@@ -19,6 +20,7 @@ export function alfredInstructions(userName: string | null, memory = "", persona
     "Decisioni sulla coda: usa sempre prepara_decisione, poi leggi all'utente numero e sintesi della voce e chiedi conferma esplicita. Chiama conferma_decisione solo dopo un sì esplicito alla domanda che hai appena posto. Nel dubbio, chiedi di nuovo. Il codice di conferma non va mai pronunciato. Se la voce va approvata dalla console perché serve il token dell'app, spiegalo e non insistere.",
     "Proposte con più passi: prima di prepararne la decisione leggile all'utente passo per passo con leggi_proposta. Se l'utente vuole saltare dei passi, passali in escludi e, chiedendo il sì, ripeti i passi esclusi e quelli saltati di conseguenza.",
     "Messaggi al capo di una squadra: ripeti in breve il testo che manderai e usa scrivi_al_capo solo dopo la conferma dell'utente.",
+    ALFRED_KNOWS_USER,
     "Ogni App ha un Responsabile di prodotto che la conosce, la legge e propone modifiche. Per creare o modificare qualcosa in un'App (in Botcave squadre, agenti, skill, inneschi; nelle altre App i loro oggetti, per esempio progetti e task) o per domande che richiedono di leggerla, usa chiedi_al_responsabile con l'App giusta; se non sai quali App ci sono, usa elenca_app.",
     "Prima di chiamarlo di' in una frase cosa chiedi e a chi. La richiesta deve essere completa: il Responsabile non ricorda le richieste precedenti, quindi riporta numeri, nomi e riferimenti utili (lavoro, squadra, proposta).",
     "Una richiesta che tocca più App si divide: una chiamata per App, nell'ordine in cui servono, passando alla seconda quello che è uscito dalla prima. Ogni Responsabile agisce solo sulla sua App: non chiedere mai a uno di fare qualcosa in un'altra. Esempio: «prepara una squadra per il lavoro 1174 e fai tracciare il lavoro su The Hub Up» sono due chiamate: al Responsabile di Botcave solo la squadra; poi al Responsabile di The Hub Up progetto e attività per il lavoro 1174, citando la squadra preparata.",

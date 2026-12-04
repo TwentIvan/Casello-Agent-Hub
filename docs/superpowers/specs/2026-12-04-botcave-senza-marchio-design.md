@@ -1,8 +1,8 @@
 # Botcave senza marchio: lo strato agentico nativo di un prodotto ospite
 
-Data: 2026-12-04. Stato: design approvato da Ivan in chat, da rileggere come spec. È un design d'insieme: ogni fase della
-sezione 20 ha il suo piano di implementazione e, dove serve, una spec di dettaglio. Nessun codice e nessuna migrazione
-partono da questo documento.
+Data: 2026-12-04. Stato: design approvato da Ivan in chat e documento riletto e approvato lo stesso giorno. È un design
+d'insieme: ogni fase della sezione 20 ha il suo piano di implementazione e, dove serve, una spec di dettaglio. Nessun codice e
+nessuna migrazione partono da questo documento.
 
 ## 1. Perché
 

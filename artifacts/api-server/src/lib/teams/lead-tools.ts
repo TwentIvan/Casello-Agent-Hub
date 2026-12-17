@@ -131,8 +131,31 @@ function zodDetail(error: z.ZodError): string {
     .join("; ");
 }
 
+/** PR e CI di un compito con codice, come le vede il capo. */
+export interface TaskPull {
+  numero: number;
+  stato: "open" | "merged" | "closed" | null;
+  ci: string;
+}
+
+const CI_LABEL = { pending: "in corso", success: "verde", failure: "rossa", none: "assente" } as const;
+
+/** PR e CI dei compiti della squadra, per id del compito (solo quelli con una PR). */
+export async function taskPulls(instanceId: number): Promise<Map<string, TaskPull>> {
+  const t = teamCodeTasksTable;
+  const rows = await db.select().from(t).where(and(eq(t.instanceId, instanceId), isNotNull(t.prNumber)));
+  return new Map(
+    rows.map((r) => {
+      const retried = r.ciRetriedSha !== null && r.ciRetriedSha === r.headSha && r.ciRetriedAt !== null;
+      const label = r.ciState ? CI_LABEL[r.ciState] : "non nota";
+      const ci = [label, ...(r.ciState === "failure" && r.ciSummary ? [r.ciSummary] : []), ...(retried ? ["rilanciata da Botcave per un problema di rete"] : [])].join(" · ");
+      return [r.planTaskId, { numero: r.prNumber!, stato: r.prState, ci }];
+    }),
+  );
+}
+
 /** PLAN in forma compatta per il modello (senza timestamp). */
-export function planForModel(plan: PlanView, lavoro: WorkSummary | null = null): string {
+export function planForModel(plan: PlanView, lavoro: WorkSummary | null = null, pulls: Map<string, TaskPull> = new Map()): string {
   return JSON.stringify({
     version: plan.version,
     status: plan.status,
@@ -140,7 +163,7 @@ export function planForModel(plan: PlanView, lavoro: WorkSummary | null = null):
     objective: plan.objective,
     constraints: plan.constraints,
     openPoints: plan.openPoints,
-    tasks: plan.tasks.map((t) => ({ id: t.id, title: t.title, roleKey: t.roleKey, instructions: t.instructions, status: t.status, outcome: t.outcome, ...(t.issue ? { issue: t.issue } : {}) })),
+    tasks: plan.tasks.map((t) => ({ id: t.id, title: t.title, roleKey: t.roleKey, instructions: t.instructions, status: t.status, outcome: t.outcome, ...(t.issue ? { issue: t.issue } : {}), ...(pulls.has(t.id) ? { pr: pulls.get(t.id) } : {}) })),
     manualActions: plan.manualActions.map((a) => ({ id: a.id, text: a.text, done: a.done })),
     ...(lavoro ? { lavoro } : {}),
   });
@@ -151,7 +174,7 @@ export function planForModel(plan: PlanView, lavoro: WorkSummary | null = null):
 const STRING_LIST = (description: string) => ({ type: "array", maxItems: 30, items: { type: "string", maxLength: 500 }, description });
 
 const LEAD_TOOL_DEFS = [
-  internalTool("leggi_piano", "Legge il PLAN corrente della squadra (JSON).", { type: "object", properties: {} }),
+  internalTool("leggi_piano", "Legge il PLAN corrente della squadra (JSON), con PR e stato della CI (`pr`) dei compiti con codice.", { type: "object", properties: {} }),
   internalTool(
     "proponi_piano",
     "Propone il PLAN completo (obiettivo, vincoli, punti aperti, compiti). Senza un piano approvato diventa una voce da approvare; dopo, una modifica di obiettivo, vincoli o compiti va riapprovata, mentre i soli punti aperti si aggiornano subito. I compiti esistenti si indicano con il loro id; i nuovi senza id.",
@@ -326,7 +349,7 @@ const BUSY = new Set<PlanTask["status"]>(["running", "waiting_node"]);
 
 async function readPlan(ctx: LeadContext): Promise<ToolResult> {
   // Con il lavoro su branch unico: numero, stato, branch, PR unite e compito con codice in fila
-  return done(planForModel(await getPlan(ctx.instanceId), await workSummary(ctx.instanceId)));
+  return done(planForModel(await getPlan(ctx.instanceId), await workSummary(ctx.instanceId), await taskPulls(ctx.instanceId)));
 }
 
 /**

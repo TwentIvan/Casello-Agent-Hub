@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ciState, ciSummary } from "./ci-state";
 import type { CiSnapshot } from "./github-git";
 
-const chk = (name: string, status: string, conclusion: string | null) => ({ id: 1, name, status, conclusion, jobId: null });
+const chk = (name: string, status: string, conclusion: string | null) => ({ id: 1, name, status, conclusion, jobId: null, runId: null, startedAt: null });
 const snap = (checks: CiSnapshot["checks"] = [], statuses: CiSnapshot["statuses"] = []): CiSnapshot => ({ checks, statuses });
 
 describe("ciState", () => {

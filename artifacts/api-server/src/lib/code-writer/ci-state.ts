@@ -38,3 +38,17 @@ export function ciSummary(s: CiSnapshot): string {
   const text = `CI non superata: ${failed.join(", ")}`;
   return text.length > 300 ? `${text.slice(0, 299)}…` : text;
 }
+
+/** Check falliti (esclusi gli stati, che non si possono rilanciare). */
+export function failedChecks(s: CiSnapshot): CiSnapshot["checks"] {
+  return s.checks.filter((c) => c.conclusion !== null && FAILED_CONCLUSIONS.has(c.conclusion));
+}
+
+/** Da quando la CI è in attesa: l'ultimo tra commit, rilancio e avvio dei check ancora in corso (anche rilanciati a mano). */
+export function pendingSince(s: CiSnapshot, lastCommitAt: Date, retriedAt: Date | null): Date {
+  const started = s.checks
+    .filter((c) => c.status !== "completed" && c.startedAt !== null)
+    .map((c) => Date.parse(c.startedAt!))
+    .filter((ms) => Number.isFinite(ms));
+  return new Date(Math.max(lastCommitAt.getTime(), retriedAt?.getTime() ?? 0, ...started));
+}

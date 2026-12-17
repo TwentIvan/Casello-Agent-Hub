@@ -9,8 +9,10 @@ import { closeBugsForMergedPull } from "../bugs/closure";
 import { emitEvent } from "../teams/events";
 import { patchPlan } from "../teams/plan";
 import { enqueueTurnReason, notifyTurnQueued } from "../teams/turn-queue";
-import { ciState, ciSummary } from "./ci-state";
-import { getPull, readCi, type RepoRef } from "./github-git";
+import { retryableRuns } from "./ci-retry";
+import { ciState, ciSummary, pendingSince } from "./ci-state";
+import { getPull, readCi, rerunFailedJobs, type CiSnapshot, type RepoRef } from "./github-git";
+import { CodeWriteError } from "./messages";
 
 /**
  * Sorveglianza della CI delle PR dei compiti con codice (spec §6): un giro ogni minuto, un'unica volta per esito
@@ -19,8 +21,11 @@ import { getPull, readCi, type RepoRef } from "./github-git";
 
 export const CODE_WATCH_INTERVAL_MS = 60_000;
 export const CODE_WATCH_BATCH = 20;
-/** CI ancora in corso dopo tanto tempo dall'ultimo commit: avviso una volta sola. */
+/** CI ancora in corso dopo tanto tempo dall'ultimo commit o rilancio: avviso una volta sola. */
 export const CI_PENDING_ALERT_MS = 2 * 3_600_000;
+
+/** Dopo un rilancio GitHub può riportare ancora per poco l'esito vecchio: fino ad allora la CI vale «in corso». */
+export const CI_RETRY_GRACE_MS = 2 * 60_000;
 
 const errName = (err: unknown) => (err instanceof Error ? err.name : typeof err);
 
@@ -48,6 +53,46 @@ async function hasActiveExecution(instanceId: number, planTaskId: string): Promi
     )
     .limit(1);
   return row !== undefined;
+}
+
+/**
+ * CI rossa per la rete o il runner: si rilanciano i job falliti, una volta per testa. La prenotazione (`ci_retried_sha`) precede la
+ * chiamata: se il rilancio non riesce, al giro dopo la CI si riferisce come rossa. Restituisce true se il giro finisce qui.
+ */
+async function retryCi(code: TeamCodeTaskRow, r: RepoRef, s: CiSnapshot, headSha: string, taskId: number | undefined, now: Date): Promise<boolean> {
+  const t = teamCodeTasksTable;
+  let runs: number[] | null;
+  try {
+    runs = await retryableRuns(r, s);
+  } catch (err) {
+    // Motivo del fallimento non leggibile: vale come una CI rossa qualsiasi
+    logger.warn({ codeTaskId: code.id, errName: errName(err) }, "Motivo della CI rossa non leggibile");
+    return false;
+  }
+  if (!runs) return false;
+  const [won] = await db
+    .update(t)
+    .set({ headSha, ciRetriedSha: headSha, ciRetriedAt: now, ciState: "pending", ciSummary: null, ciPendingNotified: false, ciCheckedAt: now, updatedAt: now })
+    .where(and(eq(t.id, code.id), eq(t.prState, "open"), sql`${t.ciRetriedSha} is distinct from ${headSha}`, sql`${t.headSha} is not distinct from ${code.headSha}`))
+    .returning({ id: t.id });
+  if (!won) return true;
+  try {
+    for (const runId of runs) await rerunFailedJobs(r, runId);
+    logger.info({ codeTaskId: code.id, sha: headSha.slice(0, 7), runs: runs.length }, "CI fallita per la rete o il runner: rilanciata");
+  } catch (err) {
+    logger.warn({ codeTaskId: code.id, errName: errName(err) }, "Rilancio della CI non riuscito");
+    await db.update(t).set({ ciRetriedAt: null }).where(and(eq(t.id, code.id), eq(t.ciRetriedSha, headSha)));
+    if (err instanceof CodeWriteError && (err.status === 403 || err.status === 422)) {
+      await emitEvent({
+        instanceId: code.instanceId,
+        type: "bloccato",
+        taskId,
+        bulletin: `Compito ${code.planTaskId}: CI della PR #${code.prNumber} fallita per la rete, non ho potuto rilanciarla`,
+        detail: err.message,
+      });
+    }
+  }
+  return true;
 }
 
 async function watchRow(code: TeamCodeTaskRow, r: RepoRef, now: Date): Promise<void> {
@@ -94,13 +139,18 @@ async function watchRow(code: TeamCodeTaskRow, r: RepoRef, now: Date): Promise<v
   }
 
   const snapshot = await readCi(r, pull.headSha);
-  const state = ciState(snapshot, now.getTime() - lastCommitAt.getTime());
+  const retried = pull.headSha === code.ciRetriedSha;
+  const retriedAt = retried ? code.ciRetriedAt : null;
+  const read = ciState(snapshot, now.getTime() - lastCommitAt.getTime());
+  const state = read === "failure" && retriedAt && now.getTime() - retriedAt.getTime() < CI_RETRY_GRACE_MS ? "pending" : read;
   const summary = ciSummary(snapshot);
   const finished = state !== "pending";
   // Compito del PLAN ancora in esecuzione: l'esito si notifica al giro dopo la sua fine (il PLAN non va sovrascritto)
   const deferred = finished && pull.headSha !== code.ciNotifiedSha && (await hasActiveExecution(code.instanceId, code.planTaskId));
   const notify = finished && pull.headSha !== code.ciNotifiedSha && !deferred;
-  const alertPending = state === "pending" && !pendingNotified && now.getTime() - lastCommitAt.getTime() >= CI_PENDING_ALERT_MS;
+  if (notify && state === "failure" && !retried && (await retryCi(code, r, snapshot, pull.headSha, taskId, now))) return;
+  const alertPending =
+    state === "pending" && !pendingNotified && now.getTime() - pendingSince(snapshot, lastCommitAt, retriedAt).getTime() >= CI_PENDING_ALERT_MS;
 
   const won = await db.transaction(async (tx) => {
     // Prenotazione condizionata allo stato letto (anche lo sha): due giri o un commit concorrente non la sovrascrivono

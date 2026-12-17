@@ -30,6 +30,9 @@ export const teamCodeTasksTable = pgTable(
     ciPendingNotified: boolean("ci_pending_notified").notNull().default(false),
     // CI rosse notificate di fila (azzerate da un esito verde o senza CI): freno ai giri «CI rossa → riassegna»
     ciFailures: integer("ci_failures").notNull().default(0),
+    // Rilancio automatico della CI fallita per la rete o il runner: una volta per testa; `ci_retried_at` null = rilancio non accettato
+    ciRetriedSha: text("ci_retried_sha"),
+    ciRetriedAt: timestamp("ci_retried_at"),
     lastCommitAt: timestamp("last_commit_at"),
     // Merge fatto (o prenotato) da Botcave con `unisci_pr`: limite orario per squadra e niente merge doppi
     botcaveMergedAt: timestamp("botcave_merged_at"),

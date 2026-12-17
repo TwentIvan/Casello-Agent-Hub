@@ -106,6 +106,9 @@ export interface FakeCheckRun {
   conclusion: string | null;
   annotations: { path: string; start_line: number; message: string }[];
   jobId?: number;
+  /** Passi falliti del job (`GET /actions/jobs/{id}`). */
+  failedSteps?: string[];
+  startedAt?: string;
 }
 
 export interface FakeGithubRequest {
@@ -186,6 +189,8 @@ export interface FakeGithub {
   statuses: Map<string, { context: string; state: string }[]>;
   /** id del job → log di testo. */
   jobLogs: Map<number, string>;
+  /** Esecuzioni rilanciate (`POST /repos/{repo}/actions/runs/{id}/rerun-failed-jobs`, 201). */
+  reruns: number[];
   /** Lanci di workflow ricevuti (`POST /repos/{repo}/actions/workflows/{file}/dispatches`, 204). */
   dispatches: { repo: string; workflow: string; ref: string; inputs: Record<string, string> }[];
   /** Crea un repo Git con un commit iniziale sul branch dato; risponde con lo sha del commit. */
@@ -390,6 +395,7 @@ export async function startFakeGithub(opts: { appId?: string; slug?: string } = 
     statuses: new Map(),
     jobLogs: new Map(),
     dispatches: [],
+    reruns: [],
     seedRepo(fullName, branch, files) {
       const repo: FakeGitRepo = { blobs: new Map(), trees: new Map(), commits: new Map(), refs: new Map(), defaultBranch: branch };
       const entries: FakeGitTreeEntry[] = Object.entries(files).map(([path, spec]) => {
@@ -615,6 +621,12 @@ export async function startFakeGithub(opts: { appId?: string; slug?: string } = 
       fake.dispatches.push({ repo: fullName, workflow: decodeURIComponent(dm[1]!), ref: b.ref ?? "", inputs: b.inputs ?? {} });
       res.writeHead(204).end();
       return;
+    }
+
+    if (repoMatch && method === "POST" && (dm = /^\/actions\/runs\/(\d+)\/rerun-failed-jobs$/.exec(rest))) {
+      if (!access("actions", "write")) return;
+      fake.reruns.push(Number(dm[1]));
+      return send(res, 201, {});
     }
 
     // Merge di un branch in un altro (`POST /repos/{repo}/merges`): 204 se il base contiene già la testa, 409 con un conflitto
@@ -898,6 +910,7 @@ export async function startFakeGithub(opts: { appId?: string; slug?: string } = 
             status: r.status,
             conclusion: r.conclusion,
             details_url: r.jobId !== undefined ? `https://github.com/${fullName}/actions/runs/1/job/${r.jobId}` : `https://github.com/${fullName}/runs/${r.id}`,
+            ...(r.startedAt ? { started_at: r.startedAt } : {}),
           })),
         });
       }
@@ -918,6 +931,12 @@ export async function startFakeGithub(opts: { appId?: string; slug?: string } = 
             ? "pending"
             : "success";
         return send(res, 200, { state, total_count: statuses.length, statuses: statuses.map((s) => ({ context: s.context, state: s.state })) });
+      }
+      if ((c = /^\/actions\/jobs\/(\d+)$/.exec(rest))) {
+        if (!access("actions", "read")) return;
+        const run = [...fake.checkRuns.values()].flat().find((x) => x.jobId === Number(c![1]));
+        if (!run) return send(res, 404, NOT_FOUND);
+        return send(res, 200, { id: run.jobId, steps: (run.failedSteps ?? []).map((name) => ({ name, conclusion: "failure" })) });
       }
       if ((c = /^\/actions\/jobs\/(\d+)\/logs$/.exec(rest))) {
         if (!access("actions", "read")) return;

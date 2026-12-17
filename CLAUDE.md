@@ -1026,6 +1026,12 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   `pr_closed`; esito finale della CI su uno sha nuovo → verde o senza CI: evento «CI verde» (`compito_finito`), rossa: compito del PLAN `blocked` «CI non superata: <check>» e evento `bloccato`, sempre turno `ci_finished`; `pending` da oltre
   2 ore: evento una volta. **Con un'esecuzione del compito ancora attiva (`queued|running|waiting_node`) la notifica si rimanda al giro dopo la sua fine** (niente turni spuri né PLAN sovrascritto). Errori di GitHub: riga saltata, si riprova.
   Una CI rilanciata sullo stesso sha non si riferisce di nuovo (una volta per sha). Nessuna chiamata a modelli.
+  **Rilancio automatico** (`ci-retry.ts`, `retryCi`): una CI rossa caduta per la rete o il runner prima dei test (ogni check fallito è un job di Actions con solo passi di preparazione falliti, checkout, `setup-*`, installazione dei
+  pacchetti, e un errore di rete nel log, oppure runner perso nelle annotazioni; mai test, build, check annullati o stati esterni) si rilancia una volta per testa (`rerun-failed-jobs`, token `actions: write`), senza evento né turno del capo:
+  `team_code_tasks.ci_retried_sha` si prenota prima della chiamata, `ci_retried_at` null = rilancio non riuscito, e per 2 minuti l'esito vecchio vale «in corso». Se ricade, o il rilancio non riesce, la CI si riferisce come rossa; permesso mancante → anche un
+  evento `bloccato` col permesso. L'avviso delle 2 ore conta dall'ultimo tra commit, rilancio e avvio dei check in corso (`pendingSince`: vale anche per i rilanci a mano). Migrazione `docs/migrations/2026-12-17-rilancio-ci.sql` (additiva, la applica il deploy).
+  Fuori ambito: la CI della PR di «Porta in produzione».
+- **PR e CI viste dal capo** (`taskPulls` in `lead-tools.ts`): nel PLAN del contesto e di `leggi_piano` ogni compito con una PR ha `pr {numero, stato, ci}`, così il capo dice il motivo vero di un blocco; se un compito riassegnato finisce senza commit nuovi e la CI resta rossa lo segnala all'utente.
 - **Capo**: strumento `leggi_piano_app` (e `unisci_pr` con `code: merge`) (voci `approved` di endpoint, completion ed evolution del piano dell'App senza issue chiusa, con `key` per risolvere le dipendenze (le chiavi delle voci con l'issue chiusa escono da `dependsOn`), issue e stato; ≤ 100 voci), motivi di turno `ci_finished` e `pr_closed`, prompt: un
   compito con codice è finito con la CI verde, con la CI rossa si riassegna (riparte dallo stesso branch), ogni compito parte dal base. Freno ai giri: `assegna_compito` rifiuta con «compito fallito 3 volte: segnala
   all'utente» (`MAX_TASK_FAILURES` = 3) sia dopo 3 esecuzioni di fila `failed|blocked` sia quando la PR del compito ha 3 CI rosse di fila (`team_code_tasks.ci_failures`: la sorveglianza lo incrementa nella stessa
@@ -1511,7 +1517,7 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   `${PUBLIC_APP_URL}/api/auth/github/callback`.
 - Permessi nuovi per gli strumenti GitHub delle squadre (vedi "Strumenti GitHub delle squadre"): Contents read & write, Pull requests read & write, Checks read, Commit statuses read, Actions read. Vanno chiesti sull'App
   «Casello» e **ogni installazione deve accettarli**; senza, il 403 diventa «l'App GitHub non ha il permesso <nome> su questo repository: accetta i nuovi permessi nell'installazione». Ogni operazione chiede un token di
-  installazione ristretto al repository e ai soli permessi che le servono (lettura `contents: read`, commit `contents: write`, PR `pull_requests: write`, CI `checks`/`statuses`/`actions: read`).
+  installazione ristretto al repository e ai soli permessi che le servono (lettura `contents: read`, commit `contents: write`, PR `pull_requests: write`, CI `checks`/`statuses`/`actions: read`, rilancio della CI `actions: write`).
 
 ## Token personali su `/api`
 

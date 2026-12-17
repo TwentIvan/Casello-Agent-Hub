@@ -12,7 +12,7 @@ import { listAttachments, type AttachmentView } from "./attachments";
 import { MAX_BULLETIN, emitEvent } from "./events";
 import { BUDGET_RESUME_REQUEST, INSTANCE_MESSAGES, InstanceError, getInstance, type InstanceView } from "./instances";
 import { MERGE_TOOL } from "../code-writer/merge";
-import { LEAD_TOOLS, leadToolHandler, planForModel } from "./lead-tools";
+import { LEAD_TOOLS, leadToolHandler, planForModel, taskPulls, type TaskPull } from "./lead-tools";
 import { InstanceRoleSchema, codeWrites, type InstanceRole } from "./manifest";
 import { getPlan, type PlanView } from "./plan";
 import { readinessText, teamReadiness } from "./readiness";
@@ -94,6 +94,7 @@ export function mergeInstruction(roles: InstanceRole[]): string {
 export const WORK_INSTRUCTION = [
   "- Lavoro su branch unico: i compiti con codice lavorano sul branch del lavoro (botcave/lavoro-…); ogni compito parte dalla sua testa e la sua PR la unisce Botcave su quel branch quando la CI è verde (motivo pr_closed). Un compito con codice alla volta: assegna il successivo solo dopo il pr_closed del precedente.",
   "- Un compito con codice è finito solo con la PR unita sul branch del lavoro. Con la CI rossa riassegnalo: riparte dallo stesso branch. Senza CI il compito resta bloccato: segnala all'utente con `segnala` di aggiungere un workflow che giri sui branch botcave/**, e non dichiararlo mai pronto.",
+  "- Nel PLAN ogni compito con codice ha `pr` con numero, stato e CI: leggilo prima di dire all'utente perché un compito è fermo. Una CI caduta per la rete o il runner la rilancia Botcave una volta: aspetta l'esito. Se un compito riassegnato finisce senza commit nuovi e la sua CI resta rossa, la CI non riparte da sola: segnala all'utente con `segnala` la PR e il motivo, non aspettare in silenzio.",
   "- Se c'è un ruolo con il codice in lettura, prima di chiudere assegnagli la revisione del branch del lavoro.",
   "- Quando i compiti con codice sono finiti e le loro PR sono unite nel lavoro (evento «PR #n unita», non basta «CI verde») chiama `chiudi_lavoro` una volta sola: Botcave mette il lavoro sulla versione di prova e chiede all'utente «Porta in produzione». Il merge sul branch base lo decide solo l'utente.",
   "- Se l'utente rifiuta «Porta in produzione» con una nota o il rilascio non riesce, il lavoro torna aperto: correggi con compiti nuovi sul branch del lavoro (proponi_piano se servono compiti nuovi), poi `chiudi_lavoro` di nuovo.",
@@ -224,8 +225,8 @@ function systemPrompt(
  * PLAN corrente e allegati della squadra, nel messaggio `user` del contesto: i nomi degli allegati li sceglie chi li
  * carica, quindi non entrano nel prompt di sistema.
  */
-function planMessage(plan: PlanView, attachments: AttachmentView[]): string {
-  const parts = [`PLAN corrente (JSON):\n${planForModel(plan)}`];
+function planMessage(plan: PlanView, attachments: AttachmentView[], pulls: Map<string, TaskPull>): string {
+  const parts = [`PLAN corrente (JSON):\n${planForModel(plan, null, pulls)}`];
   if (attachments.length > 0) {
     parts.push(
       "",
@@ -436,7 +437,7 @@ async function executeTurn(turn: TeamTurnRow, usage: LoopUsage): Promise<TurnRes
   const readiness = await readinessBlock(instance);
   const messages: ChatCompletionMessageParam[] = [
     { role: "system", content: systemPrompt(instance, lead, roles, skills) },
-    { role: "user", content: planMessage(plan, attachments) },
+    { role: "user", content: planMessage(plan, attachments, await taskPulls(instance.id)) },
     ...(readiness ? [{ role: "user" as const, content: readiness }] : []),
     ...reasons.map((content) => ({ role: "user" as const, content })),
   ];

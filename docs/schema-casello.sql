@@ -2132,3 +2132,7 @@ CREATE TABLE IF NOT EXISTS "team_role_messages" (
 
 CREATE INDEX IF NOT EXISTS "team_role_messages_instance_idx" ON "team_role_messages" USING btree ("instance_id", "created_at");
 CREATE INDEX IF NOT EXISTS "team_role_messages_pending_notes_idx" ON "team_role_messages" USING btree ("instance_id", "to_role") WHERE "kind" = 'note' AND "status" = 'pending';
+
+-- Rilancio automatico della CI (docs/migrations/2026-12-17-rilancio-ci.sql)
+ALTER TABLE "team_code_tasks" ADD COLUMN IF NOT EXISTS "ci_retried_sha" text;
+ALTER TABLE "team_code_tasks" ADD COLUMN IF NOT EXISTS "ci_retried_at" timestamp;

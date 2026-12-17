@@ -4,7 +4,9 @@ import { appsTable, bugReportsTable, db, pool, teamCodeTasksTable, teamEventsTab
 import { startFakeGithub, type FakeGithub } from "../../../test/fake-github";
 import { clearInstallationTokenCache } from "../github/app";
 import { resetGithubConfigForTests } from "../github/config";
+import { planForModel, taskPulls } from "../teams/lead-tools";
 import { getPlan, writePlanVersion } from "../teams/plan";
+import { setLogHostsForTests } from "./github-git";
 import { watchCodeTasksOnce } from "./watcher";
 
 // Sorveglianza della CI: PGlite + finto GitHub, configurazione GitHub dall'ambiente
@@ -24,6 +26,7 @@ let codeId: number;
 beforeAll(async () => {
   for (const k of ENV_KEYS) saved[k] = process.env[k];
   gh = await startFakeGithub();
+  setLogHostsForTests([new URL(gh.apiBase).host]);
   Object.assign(process.env, {
     GITHUB_APP_ID: gh.appId,
     GITHUB_APP_SLUG: gh.slug,
@@ -37,6 +40,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  setLogHostsForTests(null);
   await gh.close();
   for (const k of ENV_KEYS) {
     if (saved[k] === undefined) delete process.env[k];
@@ -50,6 +54,8 @@ beforeEach(async () => {
   clearInstallationTokenCache();
   gh.pulls.clear();
   gh.checkRuns.clear();
+  gh.jobLogs.clear();
+  gh.reruns.length = 0;
   gh.statuses.clear();
   gh.installations.clear();
   gh.repos.clear();
@@ -105,6 +111,74 @@ describe("sorveglianza della CI", () => {
     const plan = await getPlan(instanceId);
     expect(plan.tasks[0]).toMatchObject({ status: "blocked", outcome: "CI non superata: test" });
     expect(await row()).toMatchObject({ ciState: "failure", ciSummary: "CI non superata: test", ciNotifiedSha: SHA1 });
+  });
+
+  const networkFailure = (step = "Run npm ci", log = "npm error code EIDLETIMEOUT") => {
+    gh.checkRuns.set(SHA1, [
+      { id: 1, name: "Test", status: "completed", conclusion: "failure", annotations: [], jobId: 55, failedSteps: [step] },
+      { id: 2, name: "Test", status: "completed", conclusion: "success", annotations: [], jobId: 56 },
+    ]);
+    gh.jobLogs.set(55, log);
+  };
+  const allowRerun = () => gh.installationPermissions.set(7, { ...gh.installationPermissions.get(7)!, actions: "write" });
+
+  it("CI caduta per la rete: rilanciata una volta, poi verde; il capo vede PR e CI", async () => {
+    allowRerun();
+    networkFailure();
+    await watchCodeTasksOnce(at(60_000));
+    expect(gh.reruns).toEqual([1]);
+    expect(await events()).toHaveLength(0);
+    expect(await reasons()).toEqual([]);
+    expect(await row()).toMatchObject({ ciState: "pending", ciRetriedSha: SHA1, ciNotifiedSha: null, ciFailures: 0 });
+    const plan = JSON.parse(planForModel(await getPlan(instanceId), null, await taskPulls(instanceId)));
+    expect(plan.tasks[0].pr).toEqual({ numero: 5, stato: "open", ci: "in corso · rilanciata da Botcave per un problema di rete" });
+    // GitHub riporta ancora l'esito vecchio: si aspetta
+    await watchCodeTasksOnce(at(120_000));
+    expect(await events()).toHaveLength(0);
+    gh.checkRuns.get(SHA1)![0]!.conclusion = "success";
+    await watchCodeTasksOnce(at(300_000));
+    expect(await reasons()).toEqual([{ type: "ci_finished", taskCodeId: codeId, outcome: "success" }]);
+  });
+
+  it("CI ancora caduta dopo il rilancio: si riferisce come rossa, senza un secondo rilancio", async () => {
+    allowRerun();
+    networkFailure();
+    await watchCodeTasksOnce(at(60_000));
+    await watchCodeTasksOnce(at(300_000));
+    await watchCodeTasksOnce(at(360_000));
+    expect(gh.reruns).toEqual([1]);
+    expect(await reasons()).toEqual([{ type: "ci_finished", taskCodeId: codeId, outcome: "failure" }]);
+    expect((await taskPulls(instanceId)).get("t1")!.ci).toContain("rossa · CI non superata: Test");
+  });
+
+  it("test rossi, anche con un errore di rete nel log: nessun rilancio", async () => {
+    allowRerun();
+    networkFailure("Run npx vitest run", "Error: connect ECONNREFUSED 127.0.0.1:5432");
+    await watchCodeTasksOnce(at(60_000));
+    expect(gh.reruns).toEqual([]);
+    expect(await reasons()).toEqual([{ type: "ci_finished", taskCodeId: codeId, outcome: "failure" }]);
+  });
+
+  it("permesso di rilancio mancante: lo dice una volta, poi riferisce la CI rossa", async () => {
+    networkFailure();
+    await watchCodeTasksOnce(at(60_000));
+    await watchCodeTasksOnce(at(120_000));
+    await watchCodeTasksOnce(at(180_000));
+    expect(gh.reruns).toEqual([]);
+    const ev = await events();
+    expect(ev.map((e) => e.bulletin)).toEqual([
+      "Compito t1: CI della PR #5 fallita per la rete, non ho potuto rilanciarla",
+      "Compito t1: CI non superata sulla PR #5",
+    ]);
+    expect(ev[0]!.detail).toContain("actions");
+  });
+
+  it("CI rilanciata a mano giorni dopo: niente avviso delle 2 ore", async () => {
+    gh.checkRuns.set(SHA1, [{ id: 1, name: "Test", status: "in_progress", conclusion: null, annotations: [], startedAt: at(86_400_000).toISOString() }]);
+    await watchCodeTasksOnce(at(86_400_000 + 60_000));
+    expect(await events()).toHaveLength(0);
+    await watchCodeTasksOnce(at(86_400_000 + 2 * 3_600_000 + 1000));
+    expect(await events()).toHaveLength(1);
   });
 
   it("CI verde", async () => {

@@ -210,8 +210,8 @@ describe("client GitHub dei compiti", () => {
     gh.statuses.set(base, [{ context: "ci/x", state: "success" }]);
     const ci = await readCi(r, base);
     expect(ci.checks).toEqual([
-      { id: 1, name: "build", status: "completed", conclusion: "failure", jobId: 55 },
-      { id: 2, name: "lint", status: "in_progress", conclusion: null, jobId: null },
+      { id: 1, name: "build", status: "completed", conclusion: "failure", jobId: 55, runId: 1, startedAt: null },
+      { id: 2, name: "lint", status: "in_progress", conclusion: null, jobId: null, runId: null, startedAt: null },
     ]);
     expect(ci.statuses).toEqual([{ context: "ci/x", state: "success" }]);
   });

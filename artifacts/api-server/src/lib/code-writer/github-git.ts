@@ -21,7 +21,7 @@ export interface PullInfo {
 }
 
 export interface CiSnapshot {
-  checks: { id: number; name: string; status: string; conclusion: string | null; jobId: number | null }[];
+  checks: { id: number; name: string; status: string; conclusion: string | null; jobId: number | null; runId: number | null; startedAt: string | null }[];
   statuses: { context: string; state: string }[];
 }
 
@@ -645,12 +645,15 @@ export async function readCi(r: RepoRef, sha: string): Promise<CiSnapshot> {
     for (const c of runs) {
       if (!isObj(c) || typeof c["id"] !== "number" || typeof c["name"] !== "string") continue;
       const m = typeof c["details_url"] === "string" ? /\/job\/(\d+)(?:$|[/?#])/.exec(c["details_url"]) : null;
+      const w = typeof c["details_url"] === "string" ? /\/actions\/runs\/(\d+)\/job\//.exec(c["details_url"]) : null;
       checks.push({
         id: c["id"],
         name: c["name"],
         status: typeof c["status"] === "string" ? c["status"] : "unknown",
         conclusion: typeof c["conclusion"] === "string" ? c["conclusion"] : null,
         jobId: m ? Number(m[1]) : null,
+        runId: w ? Number(w[1]) : null,
+        startedAt: typeof c["started_at"] === "string" ? c["started_at"] : null,
       });
     }
     if (runs.length < PER_PAGE) break;
@@ -661,6 +664,21 @@ export async function readCi(r: RepoRef, sha: string): Promise<CiSnapshot> {
     isObj(x) && typeof x["context"] === "string" && typeof x["state"] === "string" ? [{ context: x["context"], state: x["state"] }] : [],
   );
   return { checks, statuses };
+}
+
+/** Nomi dei passi falliti di un job di GitHub Actions. */
+export async function failedJobSteps(r: RepoRef, jobId: number): Promise<string[]> {
+  const token = await tokenFor(r, CI);
+  const { status, json } = await call(r, token, "actions: read", { method: "GET", path: repoPath(r, `/actions/jobs/${jobId}`) });
+  if (!isObj(json)) throw badShape(status);
+  const steps = Array.isArray(json["steps"]) ? (json["steps"] as unknown[]) : [];
+  return steps.flatMap((s) => (isObj(s) && s["conclusion"] === "failure" && typeof s["name"] === "string" ? [s["name"]] : []));
+}
+
+/** Rilancia i soli job falliti di un'esecuzione di GitHub Actions (stesso commit). */
+export async function rerunFailedJobs(r: RepoRef, runId: number): Promise<void> {
+  const token = await tokenFor(r, { actions: "write" });
+  await call(r, token, "actions: write", { method: "POST", path: repoPath(r, `/actions/runs/${runId}/rerun-failed-jobs`) });
 }
 
 /** Annotazioni di un check run (percorso, riga, messaggio), al più `max` (≤ 100): una sola pagina. */

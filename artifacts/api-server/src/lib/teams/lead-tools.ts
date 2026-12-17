@@ -1,4 +1,5 @@
 import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
+import { hasMissingPull } from "../code-writer/missing-pulls";
 import { WORK_MESSAGES, WorkError, closeWorkIfDone, codeQueueBlock, ensureWorkForCodeTask, getOpenWork, isLegacyCodeTask, roleWritesCode, workPullPending, workSummary, writerTaskActive, type WorkSummary } from "./works";
 import { codeErrorMessage } from "../code-writer/session";
 import { z } from "zod";
@@ -788,6 +789,7 @@ async function closeWork(ctx: LeadContext, args: Record<string, unknown>): Promi
     if (instance && (await writerTaskActive(instance))) return fail(WORK_MESSAGES.closeBusy);
     // Una PR con la CI in corso o verde sta per entrare nel lavoro: chiuderlo ora la lascerebbe fuori dal rilascio
     if (await workPullPending(work.id)) return fail(WORK_MESSAGES.closePullPending);
+    if (hasMissingPull(ctx.instanceId)) return fail(WORK_MESSAGES.closePullMissing);
     await lockActiveInstanceOnce(ctx.instanceId);
     const result = await closeWorkIfDone(ctx.instanceId, { fromLead: true, bulletin: parsed.data.bulletin });
     if (result === "already") return fail(WORK_MESSAGES.alreadyClosed);

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { appsTable, db, githubInstallationsTable, pool, teamTasksTable } from "@workspace/db";
+import { appsTable, db, githubInstallationsTable, pool, teamEventsTable, teamTasksTable } from "@workspace/db";
 import { catalogSkill, ensureUser, nodeRole, seedNodeTeam } from "../../../test/team-node-fixture";
 import { startFakeGithub, type FakeGithub } from "../../../test/fake-github";
 import { clearInstallationTokenCache } from "../github/app";
@@ -8,6 +8,8 @@ import { createNode } from "../nodes/nodes";
 import { claimTask, heartbeat, reportTask } from "../nodes/protocol";
 import { startTask } from "../teams/task-runner";
 import { getCodeTask } from "./code-tasks";
+import { hasMissingPull } from "./missing-pulls";
+import { recoverMissingPulls, resetPullRecoveryForTests } from "./pull-recovery";
 import { getApprovedPlan, getPlan, writePlanVersion } from "../teams/plan";
 import { nodeGitSection, nodePullBody } from "./node-git";
 
@@ -45,6 +47,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await pool.query("TRUNCATE users, apps, skills, team_instances RESTART IDENTITY CASCADE");
   clearInstallationTokenCache();
+  resetPullRecoveryForTests();
   gh.pulls.clear();
   gh.installationPermissions.clear();
   gh.requests.length = 0;
@@ -249,6 +252,81 @@ describe("report done", () => {
     const head = seedBranch(`botcave/${instanceId}-t1`);
     await reportTask(nodeId, taskId, { leaseToken: pkg.leaseToken, status: "done", outcome: "token ghp_abcdefghijklmnopqrstuvwx", git: pushedGit(head) });
     expect(gh.pulls.get(REPO)![0]!.body).toBe("Botcave · squadra Squadra WI · compito t1");
+  });
+
+  const PERMS = { contents: "write", pull_requests: "write", checks: "read", statuses: "read", actions: "read", issues: "write", metadata: "read" };
+  const { pull_requests: _, ...NO_PULLS } = PERMS;
+  const setPerms = (p: Record<string, string>) => {
+    gh.installationPermissions.set(7, p);
+    clearInstallationTokenCache();
+  };
+  const minutes = (n: number) => new Date(Date.now() + n * 60_000);
+  const alerts = async () => (await db.select().from(teamEventsTable)).filter((e) => e.bulletin.includes("non riesco ad aprire la sua PR"));
+
+  it("PR non aperta al report: la sorveglianza la recupera, una sola volta", async () => {
+    const { instanceId, nodeId, taskId, pkg } = await setup({ sourceBranch: "main" });
+    const head = seedBranch(`botcave/${instanceId}-t1`);
+    setPerms(NO_PULLS);
+    await report(nodeId, taskId, pkg, "done", pushedGit(head));
+    expect(await getCodeTask(instanceId, "t1")).toBeNull();
+    expect(hasMissingPull(instanceId)).toBe(true);
+    setPerms(PERMS);
+    await recoverMissingPulls(minutes(1));
+    await recoverMissingPulls(minutes(2));
+    expect(gh.pulls.get(REPO)).toHaveLength(1);
+    expect(gh.pulls.get(REPO)![0]!.body).toContain("fatto");
+    expect(await getCodeTask(instanceId, "t1")).toMatchObject({ prState: "open", ciState: "pending", headSha: head });
+    expect(hasMissingPull(instanceId)).toBe(false);
+    expect(await alerts()).toHaveLength(0);
+  });
+
+  it("PR aperta a mano dopo il fallimento: si prende in carico, anche dopo un riavvio", async () => {
+    const { instanceId, nodeId, taskId, pkg } = await setup({ sourceBranch: "main" });
+    const branch = `botcave/${instanceId}-t1`;
+    const head = seedBranch(branch);
+    setPerms(NO_PULLS);
+    await report(nodeId, taskId, pkg, "done", pushedGit(head));
+    setPerms(PERMS);
+    resetPullRecoveryForTests();
+    gh.pulls.set(REPO, [{ number: 9, head: branch, base: "main", title: "t", body: "", draft: true, state: "open", merged: false, headSha: head }]);
+    await recoverMissingPulls(minutes(1));
+    expect(gh.pulls.get(REPO)).toHaveLength(1);
+    expect(await getCodeTask(instanceId, "t1")).toMatchObject({ prNumber: 9, prState: "open" });
+  });
+
+  it("errore che dura: avviso una volta col motivo, tentativi sempre più radi", async () => {
+    const { instanceId, nodeId, taskId, pkg } = await setup({ sourceBranch: "main" });
+    const head = seedBranch(`botcave/${instanceId}-t1`);
+    setPerms(NO_PULLS);
+    await report(nodeId, taskId, pkg, "done", pushedGit(head));
+    await recoverMissingPulls(minutes(1));
+    expect(await alerts()).toHaveLength(0);
+    await recoverMissingPulls(minutes(6));
+    const calls = gh.requests.length;
+    await recoverMissingPulls(minutes(7));
+    expect(gh.requests.length).toBe(calls);
+    await recoverMissingPulls(minutes(60));
+    const sent = await alerts();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.detail).toContain("pull_requests: write");
+    expect(hasMissingPull(instanceId)).toBe(true);
+  });
+
+  it("PR già unita a mano o compito senza codice: nessuna PR nuova", async () => {
+    const { instanceId, nodeId, taskId, pkg } = await setup({ sourceBranch: "main" });
+    const branch = `botcave/${instanceId}-t1`;
+    const head = seedBranch(branch);
+    setPerms(NO_PULLS);
+    await report(nodeId, taskId, pkg, "done", pushedGit(head));
+    setPerms(PERMS);
+    gh.pulls.set(REPO, [{ number: 9, head: branch, base: "main", title: "t", body: "", draft: false, state: "closed", merged: true, headSha: head }]);
+    await recoverMissingPulls(minutes(11));
+    expect(gh.pulls.get(REPO)).toHaveLength(1);
+    expect(hasMissingPull(instanceId)).toBe(false);
+    const calls = gh.requests.length;
+    await recoverMissingPulls(minutes(20));
+    expect(gh.requests.length).toBe(calls);
+    expect(await alerts()).toHaveLength(0);
   });
 
   it("report failed con branch pubblicato: nessuna PR", async () => {

@@ -10,7 +10,8 @@ import { upsertCodeTask } from "./code-tasks";
 import { GithubError } from "../github/app";
 import { userHasInstallation } from "../github/installations";
 import { CODE_WRITE_MESSAGES, CodeWriteError } from "./messages";
-import { createDraftPull, findOpenPull, getBranchHead, getDefaultBranch, type PullInfo, type RepoRef } from "./github-git";
+import { markMissingPull } from "./missing-pulls";
+import { createDraftPull, findOpenPull, hasClosedPull, getBranchHead, getDefaultBranch, type PullInfo, type RepoRef } from "./github-git";
 import { findCredential } from "./secrets-check";
 import { codeBranch } from "./session";
 
@@ -130,42 +131,64 @@ async function activatorOwns(instance: TeamInstanceRow, ref: RepoRef): Promise<b
  * Compito `node` riferito `done` con ruolo `code = write`: adotta la PR aperta sul branch del compito oppure, se il
  * branch esiste su GitHub ed è avanti rispetto al base (testa diversa, anche se pubblicato da un'esecuzione precedente
  * non `done`) e chi ha attivato la squadra possiede l'installazione, la apre in bozza; poi crea o aggiorna la riga di
- * `team_code_tasks` (CI in attesa), così la sorveglianza la segue. Con errori di GitHub: niente, solo il log. Non solleva mai.
+ * `team_code_tasks` (CI in attesa), così la sorveglianza la segue. Con errori di GitHub: solo il log, la sorveglianza
+ * riprova (`pull-recovery.ts`). Non solleva mai.
  */
 export async function adoptNodePull(task: TeamTaskRow, report: { outcome: string }): Promise<void> {
   try {
-    const [instance] = await db.select().from(teamInstancesTable).where(eq(teamInstancesTable.id, task.instanceId)).limit(1);
-    if (!instance) return;
-    const role = InstanceRoleSchema.array().parse(instance.roles).find((r) => r.key === task.roleKey);
-    if (!role || role.code !== "write") return;
-    const ctx = await gitContext(instance);
-    if (!ctx?.ref) return;
-    const branch = codeBranch(instance.id, task.planTaskId);
-    let pull: PullInfo | null = await findOpenPull(ctx.ref, branch);
-    const baseBranch = (await workBaseFor(instance.id, task.planTaskId)) ?? ctx.sourceBranch ?? (await getDefaultBranch(ctx.ref));
-    if (!pull && (await branchAhead(ctx.ref, branch, baseBranch)) && (await activatorOwns(instance, ctx.ref))) {
-      const planTask = (await getPlan(instance.id)).tasks.find((t) => t.id === task.planTaskId);
-      const title = (planTask?.title ?? "").trim().slice(0, 200);
-      const issue = planTask?.issue ?? null;
-      pull = await createDraftPull(ctx.ref, {
-        head: branch,
-        base: baseBranch,
-        title: title && !findCredential(title) ? title : `Compito ${task.planTaskId}`,
-        body: nodePullBody({ issue, outcome: report.outcome, teamName: instance.name, planTaskId: task.planTaskId }),
-      });
-    }
-    if (!pull) return;
-    await upsertCodeTask({
-      instanceId: instance.id,
-      planTaskId: task.planTaskId,
-      repo: ctx.sourceRepo,
-      branch,
-      baseBranch,
-      headSha: pull.headSha,
-      pr: { number: pull.number, url: pull.url },
-      committedAt: new Date(),
-    });
+    await adoptPull(task, report);
   } catch (err) {
-    logger.warn({ instanceId: task.instanceId, taskId: task.id, errName: errName(err) }, "PR del compito node non aperta né adottata");
+    markMissingPull(task.id, task.instanceId);
+    const status = err instanceof CodeWriteError || err instanceof GithubError ? err.status : null;
+    logger.warn({ instanceId: task.instanceId, taskId: task.id, errName: errName(err), status }, "PR del compito node non aperta né adottata: si riprova");
   }
+}
+
+/** Chi ha attivato la squadra non possiede l'installazione: Botcave non apre PR a suo nome. */
+export class PullAccessError extends Error {
+  constructor() {
+    super("accesso al repository non disponibile");
+    this.name = "PullAccessError";
+  }
+}
+
+/**
+ * Corpo di `adoptNodePull`, che solleva gli errori. `recovery`: giri successivi della sorveglianza, dove una PR del branch già
+ * unita o chiusa a mano vale come conclusa (non se ne apre un'altra).
+ */
+export async function adoptPull(task: TeamTaskRow, report: { outcome: string }, opts: { recovery?: boolean } = {}): Promise<"adopted" | "none"> {
+  const [instance] = await db.select().from(teamInstancesTable).where(eq(teamInstancesTable.id, task.instanceId)).limit(1);
+  if (!instance) return "none";
+  const role = InstanceRoleSchema.array().parse(instance.roles).find((r) => r.key === task.roleKey);
+  if (!role || role.code !== "write") return "none";
+  const ctx = await gitContext(instance);
+  if (!ctx?.ref) return "none";
+  const branch = codeBranch(instance.id, task.planTaskId);
+  let pull: PullInfo | null = await findOpenPull(ctx.ref, branch);
+  const baseBranch = (await workBaseFor(instance.id, task.planTaskId)) ?? ctx.sourceBranch ?? (await getDefaultBranch(ctx.ref));
+  if (!pull && (await branchAhead(ctx.ref, branch, baseBranch))) {
+    if (opts.recovery && (await hasClosedPull(ctx.ref, branch))) return "none";
+    if (!(await activatorOwns(instance, ctx.ref))) throw new PullAccessError();
+    const planTask = (await getPlan(instance.id)).tasks.find((t) => t.id === task.planTaskId);
+    const title = (planTask?.title ?? "").trim().slice(0, 200);
+    const issue = planTask?.issue ?? null;
+    pull = await createDraftPull(ctx.ref, {
+      head: branch,
+      base: baseBranch,
+      title: title && !findCredential(title) ? title : `Compito ${task.planTaskId}`,
+      body: nodePullBody({ issue, outcome: report.outcome, teamName: instance.name, planTaskId: task.planTaskId }),
+    });
+  }
+  if (!pull) return "none";
+  await upsertCodeTask({
+    instanceId: instance.id,
+    planTaskId: task.planTaskId,
+    repo: ctx.sourceRepo,
+    branch,
+    baseBranch,
+    headSha: pull.headSha,
+    pr: { number: pull.number, url: pull.url },
+    committedAt: new Date(),
+  });
+  return "adopted";
 }

@@ -386,6 +386,18 @@ function pullInfo(json: unknown, status: number): PullInfo {
   return { number: json["number"], url: str(json["html_url"], status), headSha: str(json["head"]["sha"], status) };
 }
 
+/** Il branch ha già avuto una PR, ora unita o chiusa. */
+export async function hasClosedPull(r: RepoRef, branch: string): Promise<boolean> {
+  const token = await tokenFor(r, PULLS);
+  const owner = r.repo.split("/")[0]!;
+  const { status, json } = await call(r, token, "pull_requests: write", {
+    method: "GET",
+    path: repoPath(r, `/pulls?state=closed&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=1`),
+  });
+  if (!Array.isArray(json)) throw badShape(status);
+  return json.length > 0;
+}
+
 export async function findOpenPull(r: RepoRef, branch: string): Promise<PullInfo | null> {
   const token = await tokenFor(r, PULLS);
   const owner = r.repo.split("/")[0]!;

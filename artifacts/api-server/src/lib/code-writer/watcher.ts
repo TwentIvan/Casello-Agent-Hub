@@ -13,6 +13,7 @@ import { retryableRuns } from "./ci-retry";
 import { ciState, ciSummary, pendingSince } from "./ci-state";
 import { getPull, readCi, rerunFailedJobs, type CiSnapshot, type RepoRef } from "./github-git";
 import { CodeWriteError } from "./messages";
+import { recoverMissingPulls } from "./pull-recovery";
 
 /**
  * Sorveglianza della CI delle PR dei compiti con codice (spec §6): un giro ogni minuto, un'unica volta per esito
@@ -220,6 +221,8 @@ async function mergeWorkPull(code: TeamCodeTaskRow, taskId: number | undefined, 
 export async function watchCodeTasksOnce(now: Date = new Date()): Promise<void> {
   const cfg = githubConfig();
   if (!cfg) return;
+  // PR di compiti node mai aperte o adottate: prima del controllo dei lavori, che altrimenti si chiuderebbero senza
+  await recoverMissingPulls(now).catch((err: unknown) => logger.error({ errName: errName(err) }, "Recupero delle PR non riuscito"));
   const t = teamCodeTasksTable;
   const rows = await db
     .select({ code: t, installationId: appsTable.sourceInstallationId })

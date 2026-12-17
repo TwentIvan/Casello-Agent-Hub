@@ -17,6 +17,7 @@ import {
 import { logger } from "../logger";
 import { githubConfig } from "../github/config";
 import { createBranch, forceUpdateRef, getBranchHead, getDefaultBranch, type RepoRef } from "../code-writer/github-git";
+import { hasMissingPull } from "../code-writer/missing-pulls";
 import { enqueueReleaseItem } from "../actions/queue";
 import { emitEvent } from "./events";
 import { getApprovedPlan, getPlan } from "./plan";
@@ -38,6 +39,7 @@ export const WORK_MESSAGES = {
   stagingFailed: "versione di prova non aggiornata: GitHub ha rifiutato la scrittura del branch di prova",
   closeBusy: "un compito con codice è ancora in corso: aspetta il suo esito prima di chiudere il lavoro",
   closePullPending: "una PR del lavoro ha la CI in corso o verde e Botcave la sta per unire: aspetta il merge prima di chiudere il lavoro",
+  closePullMissing: "la PR di un compito finito non è ancora stata aperta e Botcave sta riprovando: aspetta prima di chiudere il lavoro",
 } as const;
 
 /** Stati di un lavoro non ancora chiuso (indice unico parziale `team_works_one_open`). */
@@ -227,6 +229,8 @@ export async function closeWorkIfDone(instanceId: number, opts: { fromLead?: boo
   const work = await getOpenWork(instanceId);
   if (!work) return "none";
   if (work.status !== "open") return "already";
+  // Una PR da recuperare resterebbe fuori dal rilascio
+  if (hasMissingPull(instanceId)) return "not_done";
   const [instance] = await db.select().from(teamInstancesTable).where(eq(teamInstancesTable.id, instanceId)).limit(1);
   if (!instance) return "none";
   // Un lavoro rimandato indietro (rifiuto o rilascio non riuscito) lo richiude solo il capo, dopo le correzioni

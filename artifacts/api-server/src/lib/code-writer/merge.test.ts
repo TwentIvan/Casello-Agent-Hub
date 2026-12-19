@@ -12,6 +12,21 @@ describe("classificazione della PR", () => {
     expect(classifyPull([f(".github/workflows/ci.yml", "modified"), f("docs/migrations/2026-11-x.sql")], {})).toEqual({ kind: "refuse", message: MERGE_MESSAGES.workflows });
     // anche come nome precedente di un rinominato
     expect(classifyPull([f("ci.yml", "renamed", ".github/workflows/ci.yml")], {})).toEqual({ kind: "refuse", message: MERGE_MESSAGES.workflows });
+    // Azioni composite: le eseguono i workflow
+    expect(classifyPull([f(".github/actions/setup/action.yml", "added")], {})).toEqual({ kind: "refuse", message: MERGE_MESSAGES.workflows });
+  });
+
+  it("configurazione di Claude Code (.claude/, .mcp.json), anche annidata o rinominata: rifiuto, la unisce l'utente", () => {
+    for (const file of [
+      f(".claude/settings.json", "added"),
+      f("pacchetto/.claude/commands/x.md", "modified"),
+      f(".mcp.json", "added"),
+      f("pacchetto/.mcp.json", "removed"),
+      f("vecchio.json", "renamed", ".mcp.json"),
+    ]) {
+      expect(classifyPull([f("src/a.ts", "modified"), file], {}), file.filename).toEqual({ kind: "refuse", message: MERGE_MESSAGES.agentConfig });
+    }
+    expect(classifyPull([f("CLAUDE.md", "modified"), f("src/claude/a.ts", "added")], {})).toEqual({ kind: "merge" });
   });
 
   it("migrazione esistente modificata, tolta o rinominata: rifiuto", () => {

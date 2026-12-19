@@ -25,6 +25,7 @@ export function testConfig(over: Partial<Config> = {}): Config {
     maxConcurrent: 1,
     maxConcurrentTurns: 2,
     taskTimeoutMinutes: 60,
+    taskMcpServers: "botcave",
     ...over,
   };
 }

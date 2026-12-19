@@ -29,6 +29,8 @@ export interface ToolCall {
   id: string;
   name: string;
   arguments: string;
+  /** La risposta del modello che l'ha prodotta si è fermata al limite di token di uscita: gli argomenti possono essere spezzati */
+  truncated?: boolean;
 }
 
 export interface LoopState {
@@ -376,6 +378,6 @@ export async function runAgentLoop(initial: LoopState, deps: LoopDeps): Promise<
       return finish({ type: "failed", error: exceeded, state });
     }
 
-    state.queue = reply.toolCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments }));
+    state.queue = reply.toolCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments, ...(reply.truncated ? { truncated: true } : {}) }));
   }
 }

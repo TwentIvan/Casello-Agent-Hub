@@ -169,6 +169,27 @@ describe("runAgentLoop", () => {
     expect(executeTool).toHaveBeenCalledTimes(1);
   });
 
+  it("risposta troncata con una tool call spezzata → il modello riceve che gli argomenti sono stati troncati, nessuna esecuzione", async () => {
+    const { deps, steps, executeTool, seen } = makeDeps([
+      { ...callTools([{ id: "c1", name: "leggi_rosa", args: '{"squadra": "Ro' }]), truncated: true },
+      reply("Riprovo in parti"),
+    ]);
+    const out = await runAgentLoop(initialState(), deps);
+    expect(out).toMatchObject({ type: "finished", content: "Riprovo in parti" });
+    expect(executeTool).not.toHaveBeenCalled();
+    expect(String(seen[1][2].content)).toMatch(/troncati dal limite di risposta/);
+    expect(String(seen[1][2].content)).toMatch(/più corti/);
+    expect(steps[1]).toMatchObject({ type: "tool", ok: false });
+    expectValidHistory(out.state.messages);
+  });
+
+  it("argomenti JSON non validi in una risposta non troncata: resta il messaggio sul JSON", async () => {
+    const { deps, seen } = makeDeps([callTools([{ id: "c1", name: "leggi_rosa", args: '{"squadra": "Ro' }]), reply("ok")]);
+    await runAgentLoop(initialState(), deps);
+    expect(String(seen[1][2].content)).toMatch(/non sono JSON valido/);
+    expect(String(seen[1][2].content)).not.toMatch(/troncati/);
+  });
+
   it("un giro di tool", async () => {
     const { deps, steps, executeTool, seen } = makeDeps([
       callTools([{ id: "c1", name: "leggi_rosa", args: '{"squadra":"Roma"}' }]),

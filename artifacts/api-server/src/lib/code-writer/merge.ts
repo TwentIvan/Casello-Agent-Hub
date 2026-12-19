@@ -16,6 +16,7 @@ import { requestReanalysisCheck } from "../reanalysis/service";
 import { containsCommit, getBranchHead, getPullDetail, listPullFiles, markReadyForReview, mergeCommit, readCi, readFileAt, squashMerge, type PullDetail, type PullFile, type RepoRef } from "./github-git";
 import { classifyMigration, isPostMigration, MIGRATION_NAME_RE } from "../migrations/classify";
 import { codeBranch, codeErrorMessage } from "./session";
+import { protectedPath } from "./protected-paths";
 import { WORK_MESSAGES } from "../teams/works";
 
 /**
@@ -48,6 +49,7 @@ export const MERGE_MESSAGES = {
   ciFailure: "CI non superata: correggi prima di unire",
   ciNone: "nessuna CI sulla PR: senza CI verde Botcave non unisce",
   workflows: "la PR modifica i workflow della CI: Botcave non la unisce, la unisce l'utente su GitHub",
+  agentConfig: "la PR modifica la configurazione di Claude Code (.claude/, .mcp.json): Botcave non la unisce, la unisce l'utente su GitHub",
   migrationMachinery: "la PR modifica il meccanismo delle migrazioni: Botcave non la unisce, la unisce l'utente su GitHub",
   tooManyFiles: "la PR tocca troppi file per un merge automatico: la unisce l'utente su GitHub",
   tooManyMerges: `limite di merge raggiunto (al massimo ${MAX_MERGES_PER_HOUR} all'ora per squadra): riprova più tardi`,
@@ -69,8 +71,7 @@ export const MERGE_MESSAGES = {
   summary: (pr: number, task: string) => `Unisci la PR #${pr} (compito ${task}): dopo il deploy applica su Neon lo script -post`,
 } as const;
 
-/** Percorsi che un merge automatico non tocca mai (workflow), migrazioni e schema del DB. */
-const WORKFLOW_PREFIX = ".github/workflows/";
+/** Oltre ai percorsi protetti (`protectedPath`: workflow e configurazione di Claude Code), migrazioni e schema del DB. */
 /** Meccanismo che applica le migrazioni al deploy: come i workflow, lo unisce solo l'utente. */
 const MACHINERY_PREFIX = "artifacts/api-server/src/lib/migrations/";
 const MACHINERY_FILE = "docker/api.Dockerfile";
@@ -100,7 +101,9 @@ export type PullClass =
  */
 export function classifyPull(files: PullFile[], contents: Record<string, string>): PullClass {
   const all = files.flatMap(pathsOf);
-  if (all.some((p) => p.startsWith(WORKFLOW_PREFIX))) return { kind: "refuse", message: MERGE_MESSAGES.workflows };
+  const kinds = new Set(all.map(protectedPath));
+  if (kinds.has("workflows")) return { kind: "refuse", message: MERGE_MESSAGES.workflows };
+  if (kinds.has("agentConfig")) return { kind: "refuse", message: MERGE_MESSAGES.agentConfig };
   if (all.some((p) => p === MACHINERY_FILE || p.startsWith(MACHINERY_PREFIX))) return { kind: "refuse", message: MERGE_MESSAGES.migrationMachinery };
   if (files.some((f) => f.status !== "added" && pathsOf(f).some(isMigration))) return { kind: "refuse", message: MERGE_MESSAGES.migrationModified };
   const added = migrationsToRead(files);

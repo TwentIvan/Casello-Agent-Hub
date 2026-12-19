@@ -16,6 +16,7 @@ import { recordAudit } from "./audit/record";
 import { originOfEmbedClient } from "./embed/origins";
 import { verifyAccessToken } from "./oauth/tokens";
 import { tokenRateLimit } from "../middlewares/rate-limit";
+import { FOREIGN_ORIGIN_MESSAGE, isForeignWrite } from "./request-origin";
 import { TOKEN_MESSAGES, authenticateApiToken, bearerToken, type TokenScope } from "./api-tokens";
 import { IdentityConflictError, ensureUserByEmail, isAllowed, listIdentities, resolveLogin } from "./users";
 
@@ -277,7 +278,7 @@ export function hasScopeFor(method: string, path: string, scopes: TokenScope[]):
  * - `Bearer cas_…` (token personale): sconosciuto, revocato o scaduto → 401, token di nodo → 403; poi il limite per
  *   token e l'ambito richiesto dal metodo (`agent`: tutto tranne AGENT_DENIED_ROUTES);
  * - qualunque altro header → 401.
- * Senza header vale la sessione.
+ * Senza header vale la sessione; una scrittura con la sessione partita da un'altra origine → 403 (`isForeignWrite`).
  */
 export const requireAuth: RequestHandler = async (req, res, next) => {
   try {
@@ -338,6 +339,11 @@ export const requireAuth: RequestHandler = async (req, res, next) => {
         }
         next();
       });
+      return;
+    }
+    // Sessione (cookie): le scritture valgono solo dalla console, mai da un'altra origine (difesa CSRF)
+    if (isForeignWrite(req)) {
+      res.status(403).json({ error: FOREIGN_ORIGIN_MESSAGE });
       return;
     }
     const userId = await sessionUserId(req);
@@ -406,6 +412,10 @@ export function authRouter(): IRouter {
   });
 
   router.post("/auth/logout", (req, res, next) => {
+    if (isForeignWrite(req)) {
+      res.status(403).json({ error: FOREIGN_ORIGIN_MESSAGE });
+      return;
+    }
     req.session.destroy((err) => {
       if (err) {
         next(err);

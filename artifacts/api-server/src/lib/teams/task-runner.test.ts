@@ -276,6 +276,16 @@ describe("compiti dei ruoli cloud", () => {
     expect(first.tools.map((t: { function: { name: string } }) => t.function.name)).toEqual(["leggi_wi", "riferisci"]);
   });
 
+  it("risposta del modello: fino a 4000 token (il dettaglio di riferisci non si tronca a 2000)", async () => {
+    const tool = await insertTool(READ_WI(appAId));
+    const instanceId = await seedTeam([cloudRole([tool])]);
+    script = [report("fatto")];
+
+    await runOne(instanceId);
+
+    expect(chatRequests()[0].max_tokens).toBe(4000);
+  });
+
   it("due leggi_wi di app diverse: nomi distinti, ciascuno chiama la sua app", async () => {
     const httpTool = await insertTool(READ_WI(appAId));
     const mcpTool = await insertTool({
@@ -670,6 +680,16 @@ describe("compiti dei ruoli cloud con codice", () => {
     expect((await getPlan(instanceId)).tasks[0]).toMatchObject({ status: "blocked", outcome: TASK_MESSAGES.codeAccess });
     expect((await listEvents(instanceId))[0]).toMatchObject({ type: "bloccato", taskId: task.id });
     expect(await turns(instanceId)).toHaveLength(1);
+  });
+
+  it("ruolo con codice: risposta fino a 8000 token, così scrivi_file regge un file di media grandezza", async () => {
+    await owned();
+    const instanceId = await seedTeam([coder()]);
+    script = [report("niente da fare")];
+
+    await runOne(instanceId);
+
+    expect(chatRequests()[0].max_tokens).toBe(8000);
   });
 
   it("limiti CODE_TASK_LIMITS per i ruoli con codice", async () => {

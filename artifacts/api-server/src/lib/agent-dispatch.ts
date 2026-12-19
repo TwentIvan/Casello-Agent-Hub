@@ -49,7 +49,10 @@ export function prepareCall(call: ToolCall, tools: CatalogTool[]): PreparedCall 
       kind: "error",
       call,
       args: call.arguments,
-      message: `Errore: gli argomenti di "${call.name}" non sono JSON valido`,
+      // Risposta fermata dal limite di token di uscita: ripetere la stessa chiamata la troncherebbe di nuovo
+      message: call.truncated
+        ? `Errore: gli argomenti di "${call.name}" sono stati troncati dal limite di risposta del modello. Riprova con argomenti più corti: un testo lungo va diviso in più chiamate, e di un file si modificano solo le righe che cambiano`
+        : `Errore: gli argomenti di "${call.name}" non sono JSON valido`,
     };
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {

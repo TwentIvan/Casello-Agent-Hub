@@ -33,6 +33,7 @@ describe("loadConfig", () => {
       maxConcurrent: 1,
       maxConcurrentTurns: 2,
       taskTimeoutMinutes: 60,
+      taskMcpServers: "botcave",
     });
   });
 

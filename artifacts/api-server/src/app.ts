@@ -14,6 +14,7 @@ import { hooksRouter } from "./routes/hooks";
 import { redactHookPath } from "./lib/triggers/secrets";
 import { redactPairingPath } from "./lib/nodes/pairing";
 import { errorHandler } from "./middlewares/error-handler";
+import { isAllowedOrigin, publicAppOrigin } from "./lib/request-origin";
 
 const app: Express = express();
 
@@ -25,23 +26,16 @@ const isProduction = process.env.NODE_ENV === "production";
 // Un numero di hop e non `true`: con `true` l'IP arriverebbe da X-Forwarded-For, falsificabile.
 if (isProduction) app.set("trust proxy", 2);
 
-// CORS: in produzione solo l'origine pubblica della UI (PUBLIC_APP_URL), in dev qualsiasi localhost.
-// La UI chiama /api sullo stesso dominio, quindi CORS serve solo a non aprire l'API ad altri siti.
-const publicAppOrigin = process.env["PUBLIC_APP_URL"]
-  ? new URL(process.env["PUBLIC_APP_URL"]).origin
-  : undefined;
-if (isProduction && !publicAppOrigin) {
+// CORS: in produzione solo l'origine pubblica della UI (PUBLIC_APP_URL), in dev qualsiasi localhost (`isAllowedOrigin`).
+// La UI chiama /api sullo stesso dominio, quindi CORS serve solo a non far leggere le risposte ad altri siti: non ferma
+// le richieste senza preflight, che per le scritture con il cookie rifiuta `requireAuth` (`isForeignWrite`).
+if (isProduction && !publicAppOrigin()) {
   logger.warn("PUBLIC_APP_URL non impostata: CORS rifiuta ogni origine esterna");
 }
-const localhostOrigin = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
 const corsOptions: CorsOptions = {
   origin: (origin, callback) => {
-    if (!origin) return callback(null, true);
-    const allowed = isProduction
-      ? origin === publicAppOrigin
-      : localhostOrigin.test(origin) || origin === publicAppOrigin;
-    callback(null, allowed);
+    callback(null, !origin || isAllowedOrigin(origin));
   },
 };
 
@@ -97,7 +91,10 @@ app.use((req, res, next) => {
   const parser = NODE_PROTOCOL_PATH.test(path) ? nodeJsonParser : EMBED_BUGS_PATH.test(path) ? bugJsonParser : jsonParser;
   return parser(req, res, next);
 });
-app.use((req, res, next) => (skipGlobalParsers(req) ? next() : formParser(req, res, next)));
+// I corpi form servono solo al connettore OAuth (consenso e token endpoint). Su /api non si leggono: un form è una
+// richiesta senza preflight che un'altra pagina può far partire dal browser dell'utente.
+const OAUTH_PATH = /^\/oauth(?:\/|$)/i;
+app.use((req, res, next) => (OAUTH_PATH.test(req.originalUrl.split("?")[0]!) ? formParser(req, res, next) : next()));
 app.use(sessionMiddleware());
 // Connettore OAuth (well-known e /oauth/*), alla radice: fuori da /api.
 app.use(oauthRouter());

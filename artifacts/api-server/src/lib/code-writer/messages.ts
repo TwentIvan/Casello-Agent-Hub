@@ -8,6 +8,7 @@ export const CODE_WRITE_MESSAGES = {
   credential: (path: string) => `il file ${path} sembra contenere una credenziale: non lo committo`,
   credentialText: "il testo sembra contenere una credenziale: non lo mando a GitHub",
   workflows: "i workflow della CI non si modificano da Botcave",
+  agentConfig: "la configurazione di Claude Code (.claude/, .mcp.json) non si modifica da Botcave",
   badPath: "percorso non valido",
   binary: (path: string) => `il file ${path} non è testo UTF-8 valido: i binari non si committano`,
   tooLarge: (path: string) => `il file ${path} è troppo grande`,

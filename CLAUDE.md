@@ -767,7 +767,8 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   (`app_tools` di più app, ognuno con la connessione della sua app, solo `active`, `http`/`mcp`, livello effettivo ≠ L3,
   identità solo di servizio: un tool `user` risponde «token utente mancante»; nome ripetuto o uguale a uno interno →
   `<nome>_<appId>`) più `riferisci` (`status` `done|blocked`, `outcome` ≤ 300, `detail` ≤ 20 000). Limiti come una run: 8 giri,
-  120 s, 60 000 token. Fine: con `riferisci` l'esito è quello riferito; senza, l'ultimo messaggio (troncato a 300) con stato
+  120 s, 60 000 token. Una risposta fermata dal limite di token di uscita con una chiamata dagli argomenti spezzati non si esegue: il modello riceve «gli argomenti di "<nome>" sono stati
+  troncati dal limite di risposta del modello…» con l'invito a dividere il testo (`ToolCall.truncated` in `agent-loop.ts`, `prepareCall` in `agent-dispatch.ts`; vale per run, compiti, turni del capo e collaudo). Fine: con `riferisci` l'esito è quello riferito; senza, l'ultimo messaggio (troncato a 300) con stato
   `done`; errore o limite → `failed`. Poi, in ogni caso: stato ed esito nel PLAN, evento (`compito_finito` se `done`, altrimenti
   `bloccato`) e turno del capo con motivo `task_finished`. Le azioni L2 di un ruolo vanno in coda all'utente che ha attivato la
   squadra (voce `action` con `team_instance_id`, la run non si ferma).
@@ -922,7 +923,7 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
 - **Config e servizio**: config `~/.casello-nodo/config.json` con permessi 600 (altrimenti il nodo non parte), scritta in modo atomico; campi
   `caselloUrl` (https, http solo verso localhost/127.0.0.1/[::1]), `token`, `workspaceRoot`, `claudeBin` (default `claude`),
   `permissionMode` (default `bypassPermissions` = `--dangerously-skip-permissions`), `skillsDirs`, `maxConcurrent` (1..3, default 1),
-  `taskTimeoutMinutes` (default 60). Stato in `~/.casello-nodo/state.json`, log in `~/.casello-nodo/logs/` (senza token, allegati né
+  `taskTimeoutMinutes` (default 60), `taskMcpServers` (`botcave` default | `all`). Stato in `~/.casello-nodo/state.json`, log in `~/.casello-nodo/logs/` (senza token, allegati né
   istruzioni). Comandi: `casello-nodo install` (richiede la build: `corepack pnpm --filter @workspace/casello-nodo run build`, poi
   `node artifacts/casello-nodo/dist/index.mjs install`; chiede indirizzo, token (non mostrato) e radice, oppure `--url`, `--workspace-root`,
   `--token-file`; `--token` lascia il token nella cronologia della shell; copia il programma costruito in
@@ -932,7 +933,10 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   se cade; `ExitTimeOut` 30 s: allo stop launchd aspetta che il nodo termini i gruppi di `claude` e riferisca prima del SIGKILL).
 - **Sicurezza**: l'agente gira con `--dangerously-skip-permissions` dentro lo spazio di lavoro (esegue comandi e modifica file senza
   conferma): la radice deve contenere solo ciò che può toccare. Il token del nodo sta in `config.json`, leggibile dallo stesso utente con cui
-  gira l'agente; se si sospetta una compromissione: «Rigenera token» o disattiva il nodo in console.
+  gira l'agente; se si sospetta una compromissione: «Rigenera token» o disattiva il nodo in console. I compiti partono con `--strict-mcp-config`
+  (nodo 0.5.1, `taskToolArgs` in `runner.ts`): Claude Code vede solo il server `botcave` del compito (o nessuno), mai i connettori personali del Mac né il `.mcp.json`
+  del repository; con i permessi saltati `--allowedTools` non limita nulla, e un compito che legge testo ostile potrebbe altrimenti usare un connettore dell'utente
+  (es. quello di Botcave con `approva`). `taskMcpServers: "all"` nella config lo toglie, per le skill del nodo che usano i propri connettori.
 - Console: Account → «Nodi» (creazione con token mostrato una volta, stato online, «Rigenera token», «Disattiva», elimina) e, nella scheda
   squadra, spazio di lavoro e «Allegati» (`team-attachments.tsx`).
 - Migrazione: `docs/migrations/2026-11-nodo-locale.sql` (additiva e idempotente, niente `-post`): tabelle `nodes` e `team_attachments`, colonne
@@ -1015,7 +1019,7 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
 - **Copia di lavoro** (`working-copy.ts`, puro, sopra `SourceTree` di sola lettura): lettura prima dalla copia poi dall'albero (zipball dello sha del branch del compito o del base, senza la cache di `code-reader/`); a fine compito le modifiche
   non committate si scartano e l'esito lo dice («modifiche non committate scartate: N file»). Un file che esiste solo come nuovo, eliminato, torna semplicemente assente.
 - **Limiti**: compito con codice 30 giri, 600 s, 400 000 token (`CODE_TASK_LIMITS`; gli altri compiti restano 8 / 120 s / 60 000); copia ≤ 100 file, commit ≤ 50 file, ogni file ≤ 1 MiB UTF‑8 senza NUL, totale ≤ 5 MiB, messaggio 1..500,
-  ≤ 10 commit per esecuzione. Percorsi relativi 1..300 caratteri; rifiutati `.git/…`, `.github/workflows/…`, `.env`/`.env.*`, link simbolici. Controllo dei segreti prima di ogni commit e sul messaggio di commit, titolo e corpo della PR (`secrets-check.ts`, «il testo sembra contenere una credenziale: non lo mando a GitHub»: blocchi PEM e prefissi
+  ≤ 10 commit per esecuzione. Percorsi relativi 1..300 caratteri; rifiutati `.git/…`, `.env`/`.env.*`, link simbolici e i percorsi protetti (`protected-paths.ts`, `protectedPath`: `.github/workflows/…` e `.github/actions/…` «i workflow della CI non si modificano da Botcave»; la cartella `.claude` e `.mcp.json` a ogni profondità «la configurazione di Claude Code (.claude/, .mcp.json) non si modifica da Botcave»: il compito successivo sul Mac la caricherebbe da sola; `CLAUDE.md` resta scrivibile). Risposta del modello fino a 8 000 token per chiamata (`CODE_TASK_COMPLETION_TOKENS`; 4 000 negli altri compiti, `TASK_COMPLETION_TOKENS`: con i 2 000 predefiniti `scrivi_file` si troncava su un file di 6-8 KB). Controllo dei segreti prima di ogni commit e sul messaggio di commit, titolo e corpo della PR (`secrets-check.ts`, «il testo sembra contenere una credenziale: non lo mando a GitHub»: blocchi PEM e prefissi
   noti `sk-`, `ghp_`, `AKIA`, `cas_`… seguiti da ≥ 16 caratteri; non la regola generica di `looksLikeCredential`). Log solo di id, sha a 7 caratteri e conteggi, mai contenuti, diff, issue o log della CI.
 - **CI** (`ci-state.ts`, `leggi_esito_ci`): check run e stato combinato del `head_sha`; per i check falliti nome, conclusione, ≤ 20 annotazioni e, per al più 3 job di Actions, la coda del log (150 righe, ≤ 8 000 caratteri; un solo
   redirect verso host `.actions.githubusercontent.com` o `.blob.core.windows.net`, senza Authorization, 15 s; il log si legge tutto tenendo solo gli ultimi 256 KB); parole che sembrano credenziali → `***`.
@@ -1053,7 +1057,7 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   `code: merge` (accanto agli strumenti di scrittura, istruzioni `CODE_MERGE_INSTRUCTIONS`) e al capo con `code: merge` (tra gli strumenti del capo; per il capo è l'unico valore di `code` che conta). Controlli tutti lato server
   (`mergeTeamPull`, risultati `{ok:false}` con `MERGE_MESSAGES`): squadra attiva; riga di `team_code_tasks` della squadra con PR `open` e branch uguale a `botcave/<squadra>-<compito>` ricalcolato; App con installazione posseduta da chi
   ha attivato la squadra e repository uguale alla riga; PR letta da GitHub aperta, `head.ref` = branch, `base.ref` = base della riga, testa = `head_sha` della riga («la PR è cambiata dall'ultimo controllo: aspetta l'esito della CI»);
-  CI dell'head letta dal vivo: solo `success` (in corso, rossa o assente → rifiuto); file della PR (`GET /pulls/{n}/files`, ≤ 10 pagine, nomi precedenti compresi; oltre → rifiuto): `.github/workflows/` → rifiuto sempre, e così il meccanismo delle migrazioni
+  CI dell'head letta dal vivo: solo `success` (in corso, rossa o assente → rifiuto); file della PR (`GET /pulls/{n}/files`, ≤ 10 pagine, nomi precedenti compresi; oltre → rifiuto): `.github/workflows/` e `.github/actions/` → rifiuto sempre, la configurazione di Claude Code (`.claude/`, `.mcp.json`, anche annidata o come nome precedente; `protectedPath`, messaggio `MERGE_MESSAGES.agentConfig`) → rifiuto sempre, e così il meccanismo delle migrazioni
   (`artifacts/api-server/src/lib/migrations/**` e `docker/api.Dockerfile`). Migrazioni (`classifyPull`, classificatore di `lib/migrations/classify.ts`, che normalizza da solo CRLF e CR): un file esistente di `docs/migrations/` modificato, tolto o rinominato → rifiuto;
   nome che non è `YYYY-MM-DD-slug.sql` → rifiuto; file nuovo non `-post` con istruzioni distruttive → rifiuto («usa un file `-post`»); modifica di `lib/db/src/schema/` o `docs/schema-casello.sql` senza una migrazione nuova → rifiuto; PR con uno o più `-post`
   nuovi → nessun merge e voce `merge` in «Da confermare» con `postScripts` (SQL completo, ≤ 100 KB in tutto, `MAX_POST_SQL_BYTES`; una sola voce aperta per PR); altrimenti (anche con migrazioni additive: le applica il deploy) si unisce da sola. Limite: 6 merge all'ora per squadra (`MAX_MERGES_PER_HOUR`) contati su
@@ -1486,6 +1490,11 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   `sessions`) con cookie `casello.sid` httpOnly. Accede solo chi è in `ALLOWED_EMAILS`.
 - Tutto `/api` richiede la sessione tranne `/api/healthz` e `/api/auth/*`; senza sessione risponde 401 e
   il frontend (`AuthGate`) mostra la pagina di login.
+- Difesa CSRF (`lib/request-origin.ts`, `isForeignWrite`): con la sessione (cookie) le richieste diverse da GET/HEAD/OPTIONS valgono solo dall'origine della console.
+  `SameSite=Lax` ferma gli altri siti ma non le altre origini dello stesso sito (le app ospiti su `*.fantamister.cloud`), e CORS non ferma le richieste senza preflight.
+  Decide `Origin` quando c'è (ammessa = `PUBLIC_APP_URL`, fuori produzione anche localhost: `isAllowedOrigin`, la stessa regola di CORS); senza, `Sec-Fetch-Site` diverso da
+  `same-origin`/`none` → rifiuto; un client non browser non manda nessuno dei due e passa. Rifiuto: 403 «richiesta da un'origine non ammessa», in `requireAuth` (ramo sessione) e
+  su `POST /auth/logout`; i token (`Authorization`) non sono toccati. I corpi form (`urlencoded`) si leggono solo su `/oauth/*` (`app.ts`): su `/api` no.
 - In produzione, se manca una variabile di login, l'API non parte (meglio giù che aperta).
   `AUTH_DISABLED=true` salta il login solo in sviluppo ed è rifiutata con `NODE_ENV=production`.
 - Client OAuth su Google Cloud: redirect URI autorizzato `${PUBLIC_APP_URL}/api/auth/callback`.
@@ -2534,7 +2543,7 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   negli eseguibili ufficiali di Node 24 `darwin-arm64` e `darwin-x64` (scaricati da nodejs.org e verificati con `SHASUMS256.txt`), `lipo` universale, firma ad-hoc, prova di
   `--version` in arm64 e x64 (Rosetta). Escono `Botcave-Nodo-<versione>.zip`, `casello-nodo-<versione>` e `nodo-manifest.json` `{version, minVersion, binary: {file, sha256,
   size}, app: {…}}`; `minVersion` da `artifacts/casello-nodo/min-version.txt` (oggi `0.2.0`: i nodi della CLI 0.2.0 continuano a prendere lavoro), la versione da
-  `package.json` (oggi `0.4.0`). **Ogni modifica a `artifacts/casello-nodo/src` richiede di alzare `version` in
+  `package.json` (oggi `0.5.1`). **Ogni modifica a `artifacts/casello-nodo/src` richiede di alzare `version` in
   `artifacts/casello-nodo/package.json`**: i file pubblicati hanno la versione nel nome e la cache immutable (la CI lo controlla sui branch diversi da `main`). L'API legge il manifest da `NODO_MANIFEST_PATH` (default `/app/nodo/nodo-manifest.json`; assente = nessun aggiornamento proposto e nessun
   nodo sotto la minima). `GET /api/account/nodes/download` (solo login) dà versione, dimensione e indirizzo dello zip; Account → Nodi → carta «Botcave Nodo per Mac» con
   «Scarica per Mac» e i passi del primo avvio (trascina in Applicazioni, apri, «Apri comunque» in Privacy e sicurezza, «Collega»).

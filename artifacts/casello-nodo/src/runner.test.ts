@@ -65,14 +65,30 @@ describe("runTask", () => {
     );
     expect(report.status).toBe("done");
     const args = calls[0]!.args;
-    expect(args.slice(0, 5)).toEqual(["-p", "--mcp-config", path.join(toolsDir, "compito-42.json"), "--allowedTools", "mcp__botcave__consulta_ruolo,mcp__botcave__scrivi_a_ruolo"]);
-    expect(args[5]).toBe("--output-format");
+    expect(args.slice(0, 6)).toEqual([
+      "-p",
+      "--strict-mcp-config",
+      "--mcp-config",
+      path.join(toolsDir, "compito-42.json"),
+      "--allowedTools",
+      "mcp__botcave__consulta_ruolo,mcp__botcave__scrivi_a_ruolo",
+    ]);
+    expect(args[6]).toBe("--output-format");
     expect(args.at(-1)).toBe("Leggi casello-compito.md in questa cartella ed eseguilo.");
     expect(JSON.parse(seen!)).toEqual({
       mcpServers: { botcave: { type: "http", url: "https://botcave.example.com/mcp/task", headers: { Authorization: "Bearer ctt_7_impronta" } } },
     });
     expect(existsSync(path.join(toolsDir, "compito-42.json"))).toBe(false);
     expect(Object.values(calls[0]!.options.env ?? {})).not.toContain("ctt_7_impronta");
+  });
+
+  it("taskMcpServers «all» nella config: il compito eredita i connettori del Mac (niente --strict-mcp-config)", async () => {
+    const calls: SpawnCall[] = [];
+    const c = ctx("esito", calls);
+    c.config = { ...c.config, taskMcpServers: "all" };
+    await runTask(taskPackage(), c);
+    expect(calls[0]!.args).not.toContain("--strict-mcp-config");
+    expect(calls[0]!.args.slice(0, 2)).toEqual(["-p", "--output-format"]);
   });
 
   it("esito dal file casello-esito.json, costo e token dalla CLI", async () => {
@@ -85,8 +101,10 @@ describe("runTask", () => {
       const sessionId = call.args[call.args.indexOf("--session-id") + 1];
       expect(sessionId).toMatch(/^[0-9a-f-]{36}$/);
       expect(call.command).toBe("claude");
+      // --strict-mcp-config: il compito non vede i connettori personali del Mac né il `.mcp.json` del repository
       expect(call.args).toEqual([
         "-p",
+        "--strict-mcp-config",
         "--output-format",
         "json",
         "--session-id",
@@ -119,7 +137,7 @@ describe("runTask", () => {
     const calls: SpawnCall[] = [];
     const pkg = taskPackage();
     await runTask({ ...pkg, role: { ...pkg.role, model: "claude-haiku-4-5-20251001" } }, ctx("esito", calls));
-    expect(calls[0].args.slice(5, 8)).toEqual(["--model", "claude-haiku-4-5-20251001", "--dangerously-skip-permissions"]);
+    expect(calls[0].args.slice(6, 9)).toEqual(["--model", "claude-haiku-4-5-20251001", "--dangerously-skip-permissions"]);
   });
 
   it("modelArgs: solo id validi, altrimenti modello predefinito", () => {
@@ -137,7 +155,7 @@ describe("runTask", () => {
     c.config = { ...c.config, permissionMode: "acceptEdits", claudeBin: "/opt/claude" };
     await runTask(taskPackage(), c);
     expect(calls[0].command).toBe("/opt/claude");
-    expect(calls[0].args.slice(5, 7)).toEqual(["--permission-mode", "acceptEdits"]);
+    expect(calls[0].args.slice(6, 8)).toEqual(["--permission-mode", "acceptEdits"]);
     expect(calls[0].args).not.toContain("--dangerously-skip-permissions");
   });
 

@@ -22,6 +22,7 @@ import { invalidateAiQueries } from "@/components/ai/ai-queries";
 import { AiModelBudgetCell } from "@/components/budget/budget";
 import { useToast } from "@/hooks/use-toast";
 import { apiErrorMessage } from "@/lib/api-errors";
+import { MODEL_PAGE_SIZE, modelCountLabel, modelListView } from "@/lib/model-list";
 import { isNodeAccount } from "@/lib/node-models";
 import { formatUsd } from "@/lib/format";
 
@@ -201,6 +202,8 @@ export function AiModelsTable({ account }: { account: AiAccount }) {
   const models = useListAiAccountModels(account.id, {
     query: { queryKey: getListAiAccountModelsQueryKey(account.id) },
   });
+  const [query, setQuery] = useState("");
+  const [shown, setShown] = useState(MODEL_PAGE_SIZE);
 
   const updateModel = useUpdateAiModel({
     mutation: {
@@ -235,10 +238,13 @@ export function AiModelsTable({ account }: { account: AiAccount }) {
   const save = (model: AiModel, data: AiModelUpdate, onError?: () => void) =>
     updateModel.mutate({ id: model.id, data }, { onError });
 
+  // Account con centinaia di modelli (es. OpenRouter): ricerca per id o nome e 50 righe alla volta, solo oltre la soglia
+  const view = modelListView(models.data ?? [], query, shown);
+
   return (
     <div className="space-y-3">
       {models.isError ? (
-        <p className="text-sm text-destructive">Impossibile caricare i modelli: {apiErrorMessage(models.error)}</p>
+        <p className="text-sm text-danger">Impossibile caricare i modelli: {apiErrorMessage(models.error)}</p>
       ) : !models.data ? (
         <Skeleton className="h-20 w-full" />
       ) : models.data.length === 0 ? (
@@ -246,6 +252,29 @@ export function AiModelsTable({ account }: { account: AiAccount }) {
           Nessun modello. Il provider potrebbe non fornire l'elenco: aggiungili a mano qui sotto.
         </p>
       ) : (
+        <>
+        {view.searchable && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <Input
+              type="search"
+              className="w-full sm:w-72"
+              value={query}
+              placeholder="Cerca per nome o id del modello"
+              aria-label="Cerca tra i modelli dell'account"
+              onChange={(e) => {
+                setQuery(e.target.value);
+                // Una ricerca nuova riparte dalla prima pagina
+                setShown(MODEL_PAGE_SIZE);
+              }}
+            />
+            <span className="text-xs text-muted-foreground" aria-live="polite">
+              {modelCountLabel(view, query)}
+            </span>
+          </div>
+        )}
+        {view.rows.length === 0 ? (
+          <p className="text-sm text-muted-foreground">Nessun modello corrisponde alla ricerca.</p>
+        ) : (
         <div className="overflow-x-auto rounded-md border">
           <Table>
             <TableHeader>
@@ -262,7 +291,7 @@ export function AiModelsTable({ account }: { account: AiAccount }) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {models.data.map((model) => (
+              {view.rows.map((model) => (
                 <TableRow key={model.id} className={model.hidden ? "opacity-60" : undefined}>
                   <TableCell className="font-mono text-xs break-all">{model.modelId}</TableCell>
                   <TableCell className="text-sm">{model.displayName}</TableCell>
@@ -326,6 +355,15 @@ export function AiModelsTable({ account }: { account: AiAccount }) {
             </TableBody>
           </Table>
         </div>
+        )}
+        {view.nextStep > 0 && (
+          <div className="flex justify-center">
+            <Button type="button" variant="outline" size="sm" onClick={() => setShown((n) => Math.max(n, MODEL_PAGE_SIZE) + MODEL_PAGE_SIZE)}>
+              Mostra altri {view.nextStep}
+            </Button>
+          </div>
+        )}
+        </>
       )}
       <AddModelForm accountId={account.id} />
     </div>

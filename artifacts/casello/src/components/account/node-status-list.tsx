@@ -147,7 +147,7 @@ export function NodeExtraActions({ node }: { node: Node }) {
         <Button
           variant="outline"
           size="sm"
-          className="text-destructive"
+          className="text-danger"
           disabled={node.uninstallRequestedAt !== null}
           onClick={() => setUninstalling(true)}
         >

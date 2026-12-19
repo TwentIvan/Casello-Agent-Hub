@@ -58,7 +58,7 @@ export function OAuthGrantsSection() {
       </CardHeader>
       <CardContent>
         {grants.isError ? (
-          <p className="text-sm text-destructive">Impossibile caricare le app collegate: {apiErrorMessage(grants.error)}</p>
+          <p className="text-sm text-danger">Impossibile caricare le app collegate: {apiErrorMessage(grants.error)}</p>
         ) : !grants.data ? (
           <Skeleton className="h-16 w-full" />
         ) : grants.data.length === 0 ? (
@@ -87,7 +87,7 @@ export function OAuthGrantsSection() {
                     <span>{grant.lastUsedAt ? `ultimo uso ${formatRelative(grant.lastUsedAt)}` : "mai usato"}</span>
                   </div>
                 </div>
-                <Button variant="outline" size="sm" className="text-destructive" onClick={() => setRevoking(grant)}>
+                <Button variant="outline" size="sm" className="text-danger" onClick={() => setRevoking(grant)}>
                   Revoca
                 </Button>
               </li>

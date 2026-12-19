@@ -1,8 +1,7 @@
 import { useState } from "react";
 import { usePanelSubject } from "@/components/panel/panel-context";
-import { Link, useParams } from "wouter";
+import { useParams } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft } from "lucide-react";
 import {
   ApiError,
   getGetSkillQueryKey,
@@ -21,6 +20,9 @@ import { SkillKindBadge } from "@/components/teams/skill-kind";
 import { SkillVersionsCard } from "@/components/teams/skill-versions-card";
 import { useToast } from "@/hooks/use-toast";
 import { apiErrorMessage } from "@/lib/api-errors";
+import { usePageCrumbs } from "@/components/layout/page-crumbs";
+import { SECTION_LABELS } from "@/lib/crumbs";
+import { Led } from "@/components/brand/led";
 
 export default function SkillDetailPage() {
   const params = useParams<{ code: string }>();
@@ -49,20 +51,17 @@ export default function SkillDetailPage() {
   });
 
   const s = skill.data;
+  usePageCrumbs(
+    s ? [{ label: SECTION_LABELS.skills, href: "/skills" }, { label: s.name }] : null,
+  );
   const notFound = skill.error instanceof ApiError && skill.error.status === 404;
 
   return (
     <div className="mx-auto max-w-screen-2xl space-y-6">
-      <Button variant="ghost" size="sm" asChild className="-ml-2">
-        <Link href="/skills">
-          <ArrowLeft />
-          Tutte le skill
-        </Link>
-      </Button>
       {notFound ? (
         <p className="text-sm text-muted-foreground">Skill non trovata.</p>
       ) : skill.isError ? (
-        <p className="text-sm text-destructive">Impossibile caricare la skill: {apiErrorMessage(skill.error)}</p>
+        <p className="text-sm text-danger">Impossibile caricare la skill: {apiErrorMessage(skill.error)}</p>
       ) : !s ? (
         <Skeleton className="h-48 w-full" />
       ) : (
@@ -74,7 +73,7 @@ export default function SkillDetailPage() {
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <SkillKindBadge kind={s.kind} />
                 <Badge variant="outline">Versione {s.currentVersion}</Badge>
-                {s.deprecated && <Badge variant="outline">Deprecata</Badge>}
+                {s.deprecated && <Led state="idle" label="Deprecata" />}
               </div>
             </div>
             <div className="flex flex-wrap gap-2">

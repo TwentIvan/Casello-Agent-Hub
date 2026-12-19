@@ -57,7 +57,7 @@ export function SkillVersionsCard({ code }: { code: string }) {
       </CardHeader>
       <CardContent className="space-y-4">
         {list.isError ? (
-          <p className="text-sm text-destructive">Impossibile caricare le versioni: {apiErrorMessage(list.error)}</p>
+          <p className="text-sm text-danger">Impossibile caricare le versioni: {apiErrorMessage(list.error)}</p>
         ) : list.isLoading ? (
           <Skeleton className="h-24 w-full" />
         ) : (

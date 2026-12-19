@@ -66,6 +66,16 @@ describe("panelReducer", () => {
     expect(luciusTarget(s)).toEqual(plan);
     expect(panelReducer(base({ override: agent }), { type: "open", tab: "lucius" }).override).toEqual(agent);
   });
+  it("navigate con il pannello agganciato lo lascia aperto ma toglie sostituzione e bozza", () => {
+    const opened = panelReducer(INITIAL_PANEL_STATE, { type: "handoff", target: { kind: "alfred" }, draft: "ciao" });
+    const next = panelReducer(opened, { type: "navigate", keepOpen: true });
+    expect(next.open).toBe(true);
+    expect(next.draft).toBeNull();
+    expect(next.override).toBeNull();
+    // Chiuso resta chiuso
+    expect(panelReducer(INITIAL_PANEL_STATE, { type: "navigate", keepOpen: true }).open).toBe(false);
+  });
+
   it("navigate chiude e toglie la sostituzione", () => {
     const s = panelReducer(
       base({ open: true, pageLucius: plan, override: agent, draft: { tab: "lucius", text: "x" } }),

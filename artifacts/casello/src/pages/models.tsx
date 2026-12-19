@@ -1,6 +1,7 @@
 import { keepPreviousData } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { getListCatalogModelsQueryKey, useListCatalogModels, useListCatalogProviders } from "@workspace/api-client-react";
+import { PageHeader } from "@/components/layout/page-header";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -38,10 +39,7 @@ export default function ModelsPage() {
 
   return (
     <div className="mx-auto max-w-screen-2xl space-y-6">
-      <div>
-        <h2 className="text-h2">Modelli</h2>
-        <p className="text-sm text-muted-foreground">Il catalogo dei modelli dei provider e le sue novità.</p>
-      </div>
+      <PageHeader title="Catalogo modelli" description="Il catalogo dei modelli dei provider e le sue novità." />
       <CatalogNews />
       <UnmanagedProviders />
 

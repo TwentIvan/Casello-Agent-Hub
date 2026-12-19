@@ -8,6 +8,7 @@ import {
   useListTeamEvents,
   useMarkTeamEventsRead,
 } from "@workspace/api-client-react";
+import { EmptyState } from "@/components/empty-state";
 import { Led } from "@/components/brand/led";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -90,11 +91,11 @@ export function TeamBulletin({ teamId, poll }: { teamId: number; poll: number | 
       </CardHeader>
       <CardContent>
         {events.isError && !events.data ? (
-          <p className="text-sm text-destructive">Impossibile caricare il bollettino: {apiErrorMessage(events.error)}</p>
+          <p className="text-sm text-danger">Impossibile caricare il bollettino: {apiErrorMessage(events.error)}</p>
         ) : !events.data ? (
           <Skeleton className="h-16 w-full" />
         ) : events.data.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Nessuna notizia per ora.</p>
+          <EmptyState bare>Nessuna notizia per ora.</EmptyState>
         ) : (
           <ul className="space-y-2">
             {events.data.map((e) => (

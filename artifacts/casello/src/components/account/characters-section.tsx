@@ -88,7 +88,7 @@ function AlfredVoiceBlock() {
         </p>
       </div>
       {current.isError ? (
-        <p className="text-sm text-destructive">Impossibile caricare la voce di Alfred: {apiErrorMessage(current.error)}</p>
+        <p className="text-sm text-danger">Impossibile caricare la voce di Alfred: {apiErrorMessage(current.error)}</p>
       ) : !data ? (
         <Skeleton className="h-9 w-full max-w-md" />
       ) : data.models.length === 0 ? (
@@ -129,7 +129,7 @@ function AlfredVoiceBlock() {
               </SelectContent>
             </Select>
           </div>
-          {saveError && <p className="text-sm text-destructive">{saveError}</p>}
+          {saveError && <p className="text-sm text-danger">{saveError}</p>}
           <div className="flex flex-wrap items-center gap-3">
             <Button
               disabled={!dirty || save.isPending}
@@ -329,7 +329,7 @@ function BestPracticeBlock({
         >
           Aggiungi
         </Button>
-        {sourcesError && <p className="text-sm text-destructive">{sourcesError}</p>}
+        {sourcesError && <p className="text-sm text-danger">{sourcesError}</p>}
       </div>
       <Button
         disabled={!dirty || pending || sourcesError !== null}
@@ -409,7 +409,7 @@ export function CharactersSection() {
           </h2>
           <AlfredVoiceBlock />
           {settings.isError ? (
-            <p className="text-sm text-destructive">Impossibile caricare le impostazioni: {apiErrorMessage(settings.error)}</p>
+            <p className="text-sm text-danger">Impossibile caricare le impostazioni: {apiErrorMessage(settings.error)}</p>
           ) : !settings.data ? (
             <Skeleton className="h-24 w-full max-w-md" />
           ) : (

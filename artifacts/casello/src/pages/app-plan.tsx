@@ -1,13 +1,13 @@
-import { Link, useParams } from "wouter";
+import { useParams } from "wouter";
 import { usePanelSubject } from "@/components/panel/panel-context";
-import { ArrowLeft } from "lucide-react";
 import { ApiError, getGetAppQueryKey, useGetApp } from "@workspace/api-client-react";
-import { Button } from "@/components/ui/button";
 import { LuciusMark } from "@/components/brand/marks";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CharacterChat } from "@/components/characters/character-chat";
 import { PlanList } from "@/components/plan/plan-list";
 import { apiErrorMessage } from "@/lib/api-errors";
+import { usePageCrumbs } from "@/components/layout/page-crumbs";
+import { SECTION_LABELS } from "@/lib/crumbs";
 
 export default function AppPlanPage() {
   const params = useParams<{ id: string }>();
@@ -17,20 +17,17 @@ export default function AppPlanPage() {
 
   usePanelSubject({ lucius: app.data ? { kind: "plan", appId } : null });
 
+  usePageCrumbs(
+    app.data ? [{ label: SECTION_LABELS.apps, href: "/apps" }, { label: app.data.name, href: `/apps/${appId}` }, { label: "Piano" }] : null,
+  );
   const notFound = !validId || (app.error instanceof ApiError && app.error.status === 404);
 
   return (
     <div className="mx-auto max-w-screen-2xl space-y-6">
-      <Button variant="ghost" size="sm" asChild className="-ml-2">
-        <Link href={validId ? `/apps/${appId}` : "/apps"}>
-          <ArrowLeft />
-          {app.data ? app.data.name : "Tutte le app"}
-        </Link>
-      </Button>
       {notFound ? (
         <p className="text-sm text-muted-foreground">App non trovata.</p>
       ) : app.isError ? (
-        <p className="text-sm text-destructive">Impossibile caricare l'app: {apiErrorMessage(app.error)}</p>
+        <p className="text-sm text-danger">Impossibile caricare l'app: {apiErrorMessage(app.error)}</p>
       ) : !app.data ? (
         <Skeleton className="h-24 w-full" />
       ) : (

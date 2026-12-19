@@ -130,7 +130,7 @@ export function CapForm({
           {pending ? "Salvataggio…" : "Salva"}
         </Button>
       )}
-      {!valid && <span className="text-sm text-destructive">Un importo tra 0 e 1 000 000.</span>}
+      {!valid && <span className="text-sm text-danger">Un importo tra 0 e 1 000 000.</span>}
     </form>
   );
 }
@@ -163,7 +163,7 @@ export function UserBudgetCard() {
       </CardHeader>
       <CardContent className="space-y-4">
         {budget.isError ? (
-          <p className="text-sm text-destructive">Impossibile caricare la spesa: {apiErrorMessage(budget.error)}</p>
+          <p className="text-sm text-danger">Impossibile caricare la spesa: {apiErrorMessage(budget.error)}</p>
         ) : !user ? (
           <p className="text-sm text-muted-foreground">Caricamento…</p>
         ) : (
@@ -288,7 +288,7 @@ export function AiModelBudgetCell({ model }: { model: AiModel }) {
         onSave={(monthlyBudgetUsd) => update.mutate({ id: model.id, data: { monthlyBudgetUsd } })}
       />
       {spend && r !== null && (
-        <p className={`text-xs font-mono tabular-nums ${r >= 1 ? "text-destructive" : "text-muted-foreground"}`}>
+        <p className={`text-xs font-mono tabular-nums ${r >= 1 ? "text-danger" : "text-muted-foreground"}`}>
           spesi {formatUsd(spend.spentUsd)} ({Math.round(r * 100)}%)
         </p>
       )}
@@ -313,7 +313,7 @@ function warnings(budget: Budget): Warning[] {
       key: "user",
       title: r >= 1 ? "Tetto di spesa raggiunto" : "Tetto di spesa quasi raggiunto",
       text: `Questo mese hai speso ${formatUsd(user.spentUsd)} su ${formatUsd(user.capUsd!)} (${Math.round(r * 100)}%).${unpricedNote(user.unpricedCount)}`,
-      href: "/account",
+      href: "/account/modelli",
       exhausted: r >= 1,
     });
   }
@@ -335,7 +335,7 @@ function warnings(budget: Budget): Warning[] {
       key: `account-${a.accountId}`,
       title: `Account AI ${a.accountName}: ${ar >= 1 ? "tetto raggiunto" : "tetto quasi raggiunto"}`,
       text: `Questo mese l'account ha speso ${formatUsd(a.spentUsd)} su ${formatUsd(a.capUsd)} (${Math.round(ar * 100)}%).${unpricedNote(a.unpricedCount)}`,
-      href: "/account",
+      href: "/account/modelli",
       exhausted: ar >= 1,
     });
   }
@@ -346,7 +346,7 @@ function warnings(budget: Budget): Warning[] {
       key: `model-${m.aiModelId}`,
       title: `Modello ${m.modelName} (${m.accountName}): ${mr >= 1 ? "tetto raggiunto" : "tetto quasi raggiunto"}`,
       text: `Questo mese il modello ha speso ${formatUsd(m.spentUsd)} su ${formatUsd(m.capUsd)} (${Math.round(mr * 100)}%).${unpricedNote(m.unpricedCount)}`,
-      href: "/account",
+      href: "/account/modelli",
       exhausted: mr >= 1,
     });
   }

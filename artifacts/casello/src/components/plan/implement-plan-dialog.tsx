@@ -240,7 +240,7 @@ export function ImplementPlanDialog({ appId, appName, items, issuesAvailable, op
           <fieldset className="space-y-2">
             <legend className="text-sm font-medium">Squadra</legend>
             {teams.isError ? (
-              <p className="text-sm text-destructive">Impossibile caricare le squadre: {apiErrorMessage(teams.error)}</p>
+              <p className="text-sm text-danger">Impossibile caricare le squadre: {apiErrorMessage(teams.error)}</p>
             ) : !teams.data ? (
               <p className="text-sm text-muted-foreground">Caricamento…</p>
             ) : (

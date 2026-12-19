@@ -9,6 +9,7 @@ import {
   useDeleteTeamAttachment,
   useListTeamAttachments,
 } from "@workspace/api-client-react";
+import { EmptyState } from "@/components/empty-state";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -111,11 +112,11 @@ export function TeamAttachments({ teamId, readOnly }: { teamId: number; readOnly
       </CardHeader>
       <CardContent>
         {attachments.isError ? (
-          <p className="text-sm text-destructive">Impossibile caricare gli allegati: {apiErrorMessage(attachments.error)}</p>
+          <p className="text-sm text-danger">Impossibile caricare gli allegati: {apiErrorMessage(attachments.error)}</p>
         ) : !attachments.data ? (
           <Skeleton className="h-12 w-full" />
         ) : attachments.data.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Nessun allegato.</p>
+          <EmptyState bare>Nessun allegato.</EmptyState>
         ) : (
           <ul className="divide-y rounded-md border">
             {attachments.data.map((a) => (
@@ -134,7 +135,7 @@ export function TeamAttachments({ teamId, readOnly }: { teamId: number; readOnly
                     </a>
                   </Button>
                   {!readOnly && (
-                    <Button variant="outline" size="sm" className="text-destructive" onClick={() => setDeleting(a)}>
+                    <Button variant="outline" size="sm" className="text-danger" onClick={() => setDeleting(a)}>
                       <Trash2 />
                       Elimina
                     </Button>

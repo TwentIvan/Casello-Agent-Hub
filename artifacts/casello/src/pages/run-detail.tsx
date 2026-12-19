@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, ArrowLeft, Ban } from "lucide-react";
+import { AlertCircle, Ban } from "lucide-react";
 import {
   ApiError,
   getGetAgentQueryKey,
@@ -92,17 +92,9 @@ export default function RunDetailPage() {
     wasActive.current = active;
   }, [active, queryClient]);
 
-  const backLink = (
-    <Link href="/runs" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-      <ArrowLeft className="size-4" />
-      Run
-    </Link>
-  );
-
   if (!Number.isInteger(runId) || (run.error instanceof ApiError && run.error.status === 404)) {
     return (
       <div className="mx-auto max-w-screen-2xl space-y-4">
-        {backLink}
         <p className="text-sm text-muted-foreground">Run non trovata: potrebbe essere stata eliminata con il suo agente.</p>
       </div>
     );
@@ -110,15 +102,13 @@ export default function RunDetailPage() {
   if (run.isError && !run.data) {
     return (
       <div className="mx-auto max-w-screen-2xl space-y-4">
-        {backLink}
-        <p className="text-sm text-destructive">Impossibile caricare la run: {apiErrorMessage(run.error)}</p>
+        <p className="text-sm text-danger">Impossibile caricare la run: {apiErrorMessage(run.error)}</p>
       </div>
     );
   }
   if (!run.data) {
     return (
       <div className="mx-auto max-w-screen-2xl space-y-4">
-        {backLink}
         <Skeleton className="h-8 w-48" />
         <Skeleton className="h-64 w-full" />
       </div>
@@ -131,7 +121,6 @@ export default function RunDetailPage() {
   return (
     <div className="mx-auto max-w-screen-2xl space-y-6">
       <div className="space-y-3">
-        {backLink}
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="text-h2">Run #{r.id}</h2>
           <RunStatusBadge status={r.status} />
@@ -139,7 +128,7 @@ export default function RunDetailPage() {
             {active && (
               <Button variant="outline" size="sm" onClick={() => setConfirmCancel(true)}>
                 <Ban className="size-4" />
-                Annulla
+                Annulla la run
               </Button>
             )}
           </div>

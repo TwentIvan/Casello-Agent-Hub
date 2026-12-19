@@ -5,6 +5,7 @@ import { Square } from "lucide-react";
 import { AlfredTranscript } from "@/components/alfred/alfred-transcript";
 import { Led, type LedState } from "@/components/brand/led";
 import { AlfredMark } from "@/components/brand/marks";
+import { PageHeader } from "@/components/layout/page-header";
 import { type AlfredStatus } from "@/components/alfred/use-alfred-voice";
 import { useSharedAlfredVoice } from "@/components/panel/voice-context";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -47,12 +48,11 @@ export default function AlfredPage() {
     <div className="mx-auto w-full max-w-xl space-y-4">
       <div className="flex items-center gap-4">
         <AlfredMark size={39} />
-        <div>
-          <h2 className="text-h2">Alfred</h2>
-          <p className="text-sm text-muted-foreground">
-            Il maggiordomo vocale: ti dice come vanno le squadre e, con la tua conferma, decide le voci in coda.
-          </p>
-        </div>
+        <PageHeader
+          className="min-w-0 flex-1"
+          title="Alfred"
+          description="Il maggiordomo vocale: ti dice come vanno le squadre e, con la tua conferma, decide le voci in coda."
+        />
       </div>
       <Button
         size="lg"
@@ -71,7 +71,7 @@ export default function AlfredPage() {
           <AlertTitle>Scegli il modello di Alfred</AlertTitle>
           <AlertDescription>
             Prima di parlare serve un modello vocale Gemini.{" "}
-            <Link href="/account" className="font-medium underline">
+            <Link href="/account/personaggi" className="font-medium underline">
               Vai ad Account
             </Link>
           </AlertDescription>
@@ -83,7 +83,7 @@ export default function AlfredPage() {
           <AlertDescription className="space-y-2">
             <p>{error.message}</p>
             {error.kind === "model" && (
-              <Link href="/account" className="font-medium underline">
+              <Link href="/account/personaggi" className="font-medium underline">
                 Vai ad Account
               </Link>
             )}

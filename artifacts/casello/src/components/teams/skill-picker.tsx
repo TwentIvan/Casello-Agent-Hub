@@ -38,7 +38,7 @@ export function SkillPicker({ exclude, nodeAllowed, onPick, disabled }: SkillPic
           <CommandInput placeholder="Cerca una skill…" />
           <CommandList>
             {skills.isError ? (
-              <p className="p-3 text-sm text-destructive">Impossibile caricare le skill: {apiErrorMessage(skills.error)}</p>
+              <p className="p-3 text-sm text-danger">Impossibile caricare le skill: {apiErrorMessage(skills.error)}</p>
             ) : skills.isLoading ? (
               <p className="p-3 text-sm text-muted-foreground">Caricamento…</p>
             ) : (

@@ -90,7 +90,7 @@ export function ExportDialog({ analysisId, chapter, open, onOpenChange }: Export
           </Label>
         </div>
         {error ? (
-          <p className="text-sm text-destructive">Esportazione non riuscita: {apiErrorMessage(error)}</p>
+          <p className="text-sm text-danger">Esportazione non riuscita: {apiErrorMessage(error)}</p>
         ) : loading ? (
           <p className="text-sm text-muted-foreground">Preparazione del testo…</p>
         ) : !markdown ? (

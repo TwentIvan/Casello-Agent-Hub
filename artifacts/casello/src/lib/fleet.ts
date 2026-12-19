@@ -1,6 +1,7 @@
-// Flotta degli agenti (issue #117): testi, LED e regole della pagina «Flotta». Funzioni pure.
+// Flotta degli agenti (issue #117): testi, LED e regole della scheda «Salute» della pagina Agenti. Funzioni pure.
 import type { FleetAgent, FleetHealth, FleetIssue } from "@workspace/api-client-react";
 import type { LedState } from "@/components/brand/led";
+import { formatUsd } from "./format";
 
 export const FLEET_HEALTH_LABELS: Record<FleetHealth, string> = {
   failing: "Fallisce",
@@ -45,6 +46,12 @@ export function finishedRunsText(a: Pick<FleetAgent, "succeeded24h" | "failed24h
   return parts.join(" · ");
 }
 
+/** Costo delle ultime 24 ore: l'importo, «costo parziale» se nessuna run ha prezzo ma qualcuna è senza, altrimenti «—». */
+export function fleetCostText(a: Pick<FleetAgent, "cost24hUsd" | "unpriced24h">): string {
+  if (a.cost24hUsd != null) return formatUsd(a.cost24hUsd);
+  return a.unpriced24h > 0 ? "costo parziale" : "—";
+}
+
 /** Controllo dei limiti nel modulo (stessa regola del server); null se validi. */
 export function fleetLimitsError(maxRunningRuns: number, maxRunningPerAgent: number): string | null {
   const t = FLEET_LIMITS.maxRunningRuns;
@@ -56,6 +63,15 @@ export function fleetLimitsError(maxRunningRuns: number, maxRunningPerAgent: num
 }
 
 export type FleetFilter = "all" | "attention" | FleetHealth;
+
+export const FLEET_FILTER_LABELS: Record<FleetFilter, string> = {
+  all: "Tutti",
+  attention: "Da guardare",
+  failing: "Falliscono",
+  degraded: "Rallentati",
+  healthy: "Sani",
+  off: "Spenti",
+};
 
 /** Filtro della tabella: «Da guardare» = fallisce o rallentato. */
 export function filterFleet(agents: readonly FleetAgent[], filter: FleetFilter, appId: number | null): FleetAgent[] {

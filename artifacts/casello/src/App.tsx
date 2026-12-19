@@ -1,9 +1,10 @@
-import { Switch, Route, Router as WouterRouter } from "wouter";
+import { Switch, Route, Router as WouterRouter, useLocation } from "wouter";
 import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getGetCurrentUserQueryKey } from "@workspace/api-client-react";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthGate } from "@/components/auth-gate";
+import { ErrorBoundary } from "@/components/error-boundary";
 import { AppShell } from "@/components/layout/app-shell";
 import { AlfredVoiceProvider } from "@/components/panel/voice-context";
 import { PanelProvider, type PanelEnv } from "@/components/panel/panel-context";
@@ -59,6 +60,7 @@ const queryClient: QueryClient = new QueryClient({
 const CONSOLE_PANEL_ENV: PanelEnv = { surface: "console" };
 
 function Router() {
+  const [location] = useLocation();
   // Dentro AuthGate: uscendo dalla sessione la voce di Alfred si smonta. Un solo pannello per tutta la console
   // (pulsanti «Chiedi a…» e passaggi di consegne tra Alfred e Lucius); PanelProvider legge l'indirizzo di wouter.
   return (
@@ -66,6 +68,8 @@ function Router() {
       <AlfredVoiceProvider>
         <PanelProvider env={CONSOLE_PANEL_ENV}>
           <AppShell>
+            {/* Un'eccezione in una pagina non svuota lo schermo: menu, barra e pannello restano; cambiando pagina si riparte */}
+            <ErrorBoundary what="questa pagina" resetKey={location}>
             <Switch>
               <Route path="/" component={Dashboard} />
               <Route path="/apps" component={AppsPage} />
@@ -86,11 +90,12 @@ function Router() {
               <Route path="/teams" component={TeamsPage} />
               <Route path="/teams/:id" component={TeamDetailPage} />
               <Route path="/analyses/:id" component={AnalysisDetailPage} />
-              <Route path="/account" component={AccountPage} />
+              <Route path="/account/:section?" component={AccountPage} />
               <Route path="/alfred" component={AlfredPage} />
               <Route path="/nodes/pair" component={NodePairPage} />
               <Route component={NotFound} />
             </Switch>
+            </ErrorBoundary>
           </AppShell>
           <ConsolePanelSheet />
         </PanelProvider>

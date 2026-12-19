@@ -30,6 +30,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { apiErrorMessage } from "@/lib/api-errors";
 import { GITHUB_LINK_URL } from "@/lib/auth";
+import { Link, useParams } from "wouter";
+import { PageHeader } from "@/components/layout/page-header";
+import { ACCOUNT_SECTIONS, type AccountSectionSlug, accountHref, accountSection } from "@/lib/account-sections";
+import { cn } from "@/lib/utils";
 
 const GITHUB_NOT_CONFIGURED = "GitHub non configurato";
 
@@ -155,7 +159,7 @@ function InstallationsCard({ githubEnabled }: { githubEnabled: boolean }) {
         {notConfigured ? (
           <p className="text-sm text-muted-foreground">{GITHUB_NOT_CONFIGURED}</p>
         ) : installations.isError ? (
-          <p className="text-sm text-destructive">
+          <p className="text-sm text-danger">
             Impossibile caricare le installazioni: {apiErrorMessage(installations.error)}
           </p>
         ) : !installations.data ? (
@@ -206,35 +210,85 @@ function InstallationsCard({ githubEnabled }: { githubEnabled: boolean }) {
   );
 }
 
+/** Le carte di ogni sottopagina. */
+function SectionCards({ slug, user, githubLinked }: { slug: AccountSectionSlug; user: CurrentUser; githubLinked: boolean }) {
+  switch (slug) {
+    case "accessi":
+      return (
+        <>
+          <AccessCard user={user} />
+          {githubLinked && <InstallationsCard githubEnabled={user.githubEnabled} />}
+        </>
+      );
+    case "modelli":
+      return (
+        <>
+          <AiAccountsSection />
+          <DefaultModelCard />
+          <CentralinoModelCard />
+          <UserBudgetCard />
+        </>
+      );
+    case "personaggi":
+      return (
+        <>
+          <CharactersSection />
+          <MemoriesSection />
+        </>
+      );
+    case "mac":
+      return (
+        <>
+          <NodesSection />
+          <CollaudoSetupCard />
+        </>
+      );
+    case "token":
+      return (
+        <>
+          <ApiTokensSection />
+          <OAuthGrantsSection />
+        </>
+      );
+    case "registro":
+      return <AuditEventsSection />;
+  }
+}
+
+/** Account in sottopagine, ognuna con il suo indirizzo (`/account/mac`): si arriva dritti alla parte che serve. */
 export default function AccountPage() {
   useGithubResultToast();
+  const params = useParams<{ section?: string }>();
+  const section = accountSection(params.section);
   const me = useGetCurrentUser({ query: { queryKey: getGetCurrentUserQueryKey() } });
   const githubLinked = me.data?.identities.some((identity) => identity.provider === "github") ?? false;
 
   return (
     <div className="mx-auto max-w-screen-2xl space-y-6">
-      <div>
-        <h2 className="text-h2">Account</h2>
-        <p className="text-sm text-muted-foreground">Accessi collegati, account AI e installazioni dell'App GitHub di Botcave.</p>
-      </div>
-      {!me.data ? (
+      <PageHeader title="Account" description={section?.description ?? "Accessi, modelli, personaggi, Mac, token e registro."} />
+      <nav aria-label="Sezioni di Account" className="flex flex-wrap gap-x-1 gap-y-1 border-b">
+        {ACCOUNT_SECTIONS.map((item) => (
+          <Link
+            key={item.slug}
+            href={accountHref(item.slug)}
+            aria-current={item.slug === section?.slug ? "page" : undefined}
+            className={cn(
+              "-mb-px border-b-2 px-3 py-2 text-sm",
+              item.slug === section?.slug
+                ? "border-brand font-medium text-foreground"
+                : "border-transparent text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {item.label}
+          </Link>
+        ))}
+      </nav>
+      {!section ? (
+        <p className="text-sm text-muted-foreground">Questa sezione di Account non esiste: scegline una qui sopra.</p>
+      ) : !me.data ? (
         <Skeleton className="h-32 w-full" />
       ) : (
-        <>
-          <AccessCard user={me.data} />
-          <AiAccountsSection />
-          <DefaultModelCard />
-          <CentralinoModelCard />
-          <CharactersSection />
-          <MemoriesSection />
-          <UserBudgetCard />
-          <ApiTokensSection />
-          <OAuthGrantsSection />
-          <NodesSection />
-          <CollaudoSetupCard />
-          <AuditEventsSection />
-          {githubLinked && <InstallationsCard githubEnabled={me.data.githubEnabled} />}
-        </>
+        <SectionCards slug={section.slug} user={me.data} githubLinked={githubLinked} />
       )}
     </div>
   );

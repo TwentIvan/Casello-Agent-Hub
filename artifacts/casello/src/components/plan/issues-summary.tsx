@@ -45,7 +45,7 @@ export function IssuesSummary({ appId, summary }: { appId: number; summary: Plan
           <p className="text-xs text-muted-foreground">aggiornato {formatRelative(summary.checkedAt)}</p>
         )}
         {refresh.isError && (
-          <p className="text-xs text-destructive">Aggiornamento non riuscito: {apiErrorMessage(refresh.error)}</p>
+          <p className="text-xs text-danger">Aggiornamento non riuscito: {apiErrorMessage(refresh.error)}</p>
         )}
       </div>
       {summary.available && linked > 0 && (

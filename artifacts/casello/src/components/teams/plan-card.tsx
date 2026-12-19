@@ -103,7 +103,7 @@ export function PlanCard({
       </CardHeader>
       <CardContent className="space-y-5">
         {plan.isError && !p ? (
-          <p className="text-sm text-destructive">Impossibile caricare il piano: {apiErrorMessage(plan.error)}</p>
+          <p className="text-sm text-danger">Impossibile caricare il piano: {apiErrorMessage(plan.error)}</p>
         ) : !p ? (
           <Skeleton className="h-24 w-full" />
         ) : (

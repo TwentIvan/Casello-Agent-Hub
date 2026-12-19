@@ -10,6 +10,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { EmptyState } from "@/components/empty-state";
+import { PageHeader } from "@/components/layout/page-header";
 import { ActionDialog } from "@/components/actions/action-dialog";
 import { PendingActionItem } from "@/components/actions/pending-action-item";
 import { ACTION_STATUS_LABELS, ActionStatusBadge } from "@/components/actions/action-status";
@@ -43,15 +45,10 @@ export default function PendingActionsPage() {
 
   return (
     <div className="mx-auto max-w-screen-2xl space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-h2">Da confermare</h2>
-          <p className="text-sm text-muted-foreground">
-            Le azioni che gli agenti hanno messo in coda e i piani proposti dai capi delle squadre: partono solo se li
-            approvi.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
+      <PageHeader
+        title="Da confermare"
+        description="Le azioni che gli agenti hanno messo in coda e i piani proposti dai capi delle squadre: partono solo se li approvi."
+        actions={
           <Select value={status} onValueChange={(v) => setStatus(v as ListPendingActionsStatus)}>
             <SelectTrigger className="w-44" aria-label="Filtra per stato">
               <SelectValue />
@@ -64,8 +61,8 @@ export default function PendingActionsPage() {
               ))}
             </SelectContent>
           </Select>
-        </div>
-      </div>
+        }
+      />
       {status === "pending" && !list.isError && !list.isLoading && actions.length > 0 ? (
         <div className="space-y-3">
           {actions.map((a) => (
@@ -76,7 +73,7 @@ export default function PendingActionsPage() {
       <Card>
         <CardContent className="p-0">
           {list.isError ? (
-            <p className="p-6 text-sm text-destructive">Impossibile caricare le azioni: {apiErrorMessage(list.error)}</p>
+            <p className="p-6 text-sm text-danger">Impossibile caricare le azioni: {apiErrorMessage(list.error)}</p>
           ) : list.isLoading ? (
             <div className="space-y-2 p-4">
               {Array.from({ length: 3 }, (_, i) => (
@@ -84,9 +81,9 @@ export default function PendingActionsPage() {
               ))}
             </div>
           ) : actions.length === 0 ? (
-            <p className="px-4 py-12 text-center text-sm text-muted-foreground">
+            <EmptyState bare>
               {status === "pending" ? "Nessuna azione in attesa." : "Nessuna azione con questo stato."}
-            </p>
+            </EmptyState>
           ) : (
             <Table className="table-fixed">
               <TableHeader>

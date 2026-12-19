@@ -21,7 +21,7 @@ export function BarbaraInstructionsBlock() {
         </p>
       </div>
       {lead.isError ? (
-        <p className="text-sm text-destructive">Impossibile caricare Barbara: {apiErrorMessage(lead.error)}</p>
+        <p className="text-sm text-danger">Impossibile caricare Barbara: {apiErrorMessage(lead.error)}</p>
       ) : !lead.data ? (
         <Skeleton className="h-32 w-full max-w-2xl" />
       ) : agentId === null ? (
@@ -51,7 +51,7 @@ function BarbaraPrompt({ agentId }: { agentId: number }) {
     },
   });
 
-  if (agent.isError) return <p className="text-sm text-destructive">{apiErrorMessage(agent.error)}</p>;
+  if (agent.isError) return <p className="text-sm text-danger">{apiErrorMessage(agent.error)}</p>;
   if (!agent.data) return <Skeleton className="h-32 w-full max-w-2xl" />;
   const text = draft ?? agent.data.systemPrompt ?? "";
   const dirty = text !== (agent.data.systemPrompt ?? "");

@@ -4,6 +4,7 @@
 import { contextMessage, parseFromFrame, type EmbedTab, type HostContextMsg, type StatusPayload, type ToFrame } from "../protocol";
 import { LED_ON, ON_LED } from "./brand-colors";
 import { IDLE_STATUS, pillView } from "./pill";
+import { isClosePanelKey } from "../panel-helpers";
 import { IDENTITY_MIN_INTERVAL_MS, createRequestGate, fetchIdentity, identityPath, refreshDelayMs, tokenExpiry } from "./identity";
 import { createOutbox } from "./queue";
 import { readHostTheme } from "./read-theme";
@@ -178,6 +179,12 @@ function start(): void {
         });
         p.appendChild(b);
       }
+      // Il pannello aperto copre il pulsante: senza iframe il «Chiudi» lo mette il caricatore
+      const c = document.createElement("button");
+      c.type = "button";
+      c.textContent = "Chiudi";
+      c.addEventListener("click", () => setOpen(false));
+      p.appendChild(c);
       panel.replaceChildren(p);
     };
 
@@ -285,6 +292,13 @@ function start(): void {
       setOpen(opening);
       // Con azioni sulla pagina il pannello si apre con la barra del contesto in vista
       if (opening && status.actions > 0) outbox.send({ botcave: 1, type: "open", payload: { focusContext: true } });
+    });
+
+    // Esc chiude il pannello aperto (con il fuoco nell'iframe il tasto arriva lì, che manda `close`)
+    document.addEventListener("keydown", (ev: KeyboardEvent) => {
+      if (!panel.classList.contains("open") || !isClosePanelKey(ev)) return;
+      setOpen(false);
+      btn.focus();
     });
 
     new MutationObserver(sendTheme).observe(document.documentElement, {

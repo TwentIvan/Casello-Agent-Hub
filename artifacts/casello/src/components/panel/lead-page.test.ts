@@ -25,6 +25,7 @@ describe("leadPageFromPath", () => {
     expect(leadPageFromPath("/teams/12")).toEqual({ page: "team", id: "12" });
     expect(leadPageFromPath("/models")).toEqual({ page: "models" });
     expect(leadPageFromPath("/account")).toEqual({ page: "account" });
+    expect(leadPageFromPath("/account/mac")).toEqual({ page: "account" });
     expect(leadPageFromPath("/nodes/pair")).toEqual({ page: "console" });
     expect(leadPageFromPath("/alfred")).toEqual({ page: "console" });
   });

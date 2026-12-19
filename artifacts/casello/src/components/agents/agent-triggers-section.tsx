@@ -17,6 +17,7 @@ import {
   useResumeTrigger,
   useSetTriggerSigningSecret,
 } from "@workspace/api-client-react";
+import { EmptyState } from "@/components/empty-state";
 import { Led, type LedState } from "@/components/brand/led";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -283,7 +284,7 @@ export function AgentTriggersSection({ agent }: { agent: Agent }) {
         ) : triggers.isLoading ? (
           <Skeleton className="h-10 w-full" />
         ) : list.length === 0 ? (
-          <p className="text-sm text-ink-muted">Nessun innesco: l'agente parte solo quando lo lanci tu o un'app.</p>
+          <EmptyState bare>Nessun innesco: l'agente parte solo quando lo lanci tu o un'app.</EmptyState>
         ) : (
           <ul className="divide-y">
             {list.map((trigger) => (

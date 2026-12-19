@@ -239,7 +239,7 @@ export function AnalysesCard({ app }: { app: App }) {
               aria-invalid={!tokensValid}
             />
             {!tokensValid && (
-              <p className="text-xs text-destructive">
+              <p className="text-xs text-danger">
                 Inserisci un numero tra {MIN_TOKENS.toLocaleString("it-IT")} e {MAX_TOKENS.toLocaleString("it-IT")}.
               </p>
             )}
@@ -276,7 +276,7 @@ export function AnalysesCard({ app }: { app: App }) {
         <div className="space-y-2 border-t pt-4">
           <h3 className="text-sm font-medium">Analisi precedenti</h3>
           {analyses.isError ? (
-            <p className="text-sm text-destructive">Impossibile caricare le analisi: {apiErrorMessage(analyses.error)}</p>
+            <p className="text-sm text-danger">Impossibile caricare le analisi: {apiErrorMessage(analyses.error)}</p>
           ) : !analyses.data ? (
             <p className="text-sm text-muted-foreground">Caricamento…</p>
           ) : analyses.data.length === 0 ? (
@@ -307,7 +307,7 @@ export function AnalysesCard({ app }: { app: App }) {
                     <span className="text-xs text-muted-foreground">{formatDateTime(a.createdAt)}</span>
                   </div>
                   {isActive(a) && a.phase && <p className="text-xs text-muted-foreground">Fase: {phaseLabel(a.phase)}</p>}
-                  {a.error && <p className="text-xs text-destructive">{a.error}</p>}
+                  {a.error && <p className="text-xs text-danger">{a.error}</p>}
                 </li>
               ))}
             </ul>

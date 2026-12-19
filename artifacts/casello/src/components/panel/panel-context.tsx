@@ -1,6 +1,7 @@
 // Stato e ambiente del pannello unico di Botcave, uguale nella console e nell'iframe delle app ospiti.
 // L'ambiente (`PanelEnv`) è l'unica differenza tra le due superfici: collegamenti, contesto di Alfred, chiusura.
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, type ReactNode } from "react";
+import { usePanelDocked } from "./use-panel-docked";
 import { useLocation } from "wouter";
 import type { ChatTarget, PageContext } from "../characters/adapters";
 import { targetKey } from "../characters/targets";
@@ -50,15 +51,21 @@ interface PanelContextValue extends PanelApi {
 
 const PanelContext = createContext<PanelContextValue | null>(null);
 
-/** Nella console la pagina corrente; su ogni cambio di indirizzo il pannello si chiude (azione `navigate`). */
+/**
+ * Nella console la pagina corrente; su ogni cambio di indirizzo il pannello sovrapposto si chiude (azione `navigate`),
+ * quello agganciato a lato resta aperto.
+ */
 function useConsoleLocation(enabled: boolean, dispatch: (action: PanelAction) => void): string {
   const [location] = useLocation();
   const last = useRef(location);
+  const docked = usePanelDocked();
+  const dockedRef = useRef(docked);
+  dockedRef.current = docked;
   useEffect(() => {
     // Solo su un cambio vero: al primo montaggio `last` è già uguale
     if (!enabled || last.current === location) return;
     last.current = location;
-    dispatch({ type: "navigate" });
+    dispatch({ type: "navigate", keepOpen: dockedRef.current });
   }, [enabled, location, dispatch]);
   return location;
 }

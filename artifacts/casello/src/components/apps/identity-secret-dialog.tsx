@@ -32,7 +32,13 @@ export function IdentitySecretDialog({ secret, onClose }: { secret: string | nul
         }
       }}
     >
-      <DialogContent>
+      {/* Il segreto si vede una sola volta: si chiude solo con «Ho copiato il segreto», non con Esc o un clic fuori */}
+      <DialogContent
+        hideClose
+        onEscapeKeyDown={(e) => e.preventDefault()}
+        onPointerDownOutside={(e) => e.preventDefault()}
+        onInteractOutside={(e) => e.preventDefault()}
+      >
         <DialogHeader>
           <DialogTitle>Segreto d'identità</DialogTitle>
           <DialogDescription>

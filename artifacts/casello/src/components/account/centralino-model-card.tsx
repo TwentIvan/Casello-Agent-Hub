@@ -41,7 +41,7 @@ export function CentralinoModelCard() {
       </CardHeader>
       <CardContent>
         {current.isError ? (
-          <p className="text-sm text-destructive">
+          <p className="text-sm text-danger">
             Impossibile caricare il modello del centralino: {apiErrorMessage(current.error)}
           </p>
         ) : !current.data ? (

@@ -97,7 +97,7 @@ function StepRow({ step }: { step: StepView }) {
         <span className="ml-auto text-xs font-mono tabular-nums text-muted-foreground">{formatDuration(step.durationMs)}</span>
       </div>
       {step.note && <p className="pl-8 text-xs text-muted-foreground break-words">{step.note}</p>}
-      {step.error && <p className="pl-8 text-xs text-destructive break-words">{step.error}</p>}
+      {step.error && <p className="pl-8 text-xs text-danger break-words">{step.error}</p>}
       {queued?.sintesi && <p className="pl-8 text-xs text-muted-foreground break-words">{queued.sintesi}</p>}
       {hasArgs && (
         <details className="pl-8 text-xs">
@@ -145,7 +145,7 @@ export function RunSteps({ run }: { run: Run }) {
 
   if (steps.isLoading) return <Skeleton className="h-16 w-full" />;
   if (steps.isError && !steps.data) {
-    return <p className="text-sm text-destructive">Impossibile caricare i passi: {apiErrorMessage(steps.error)}</p>;
+    return <p className="text-sm text-danger">Impossibile caricare i passi: {apiErrorMessage(steps.error)}</p>;
   }
   if (!steps.data?.length) {
     // Nessun passo: per le run senza tool non c'è nulla da mostrare.

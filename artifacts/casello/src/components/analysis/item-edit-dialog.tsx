@@ -63,7 +63,7 @@ export function ItemEditDialog({ item, open, onOpenChange, pending, onSubmit }: 
             aria-invalid={error !== null}
             className="max-h-[60vh] min-h-64 font-mono text-xs leading-relaxed"
           />
-          {error && <p className="text-sm text-destructive">{error}</p>}
+          {error && <p className="text-sm text-danger">{error}</p>}
         </div>
         <DialogFooter className="gap-2">
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>

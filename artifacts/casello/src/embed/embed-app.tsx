@@ -33,7 +33,7 @@ import { usePostStatus, useStatus, type StatusRead } from "./use-status";
 import { useBotActivity, useUnreadReplies } from "./use-bot-activity";
 import { statusPayload } from "./unread";
 import { embedHrefs, useEmbedLocation } from "./embed-location";
-import { badgeIntervalMs } from "./panel-helpers";
+import { badgeIntervalMs, isClosePanelKey } from "./panel-helpers";
 import { VisitorBugsProvider } from "./bugs/visitor-bugs";
 import { VisitorPanel } from "./bugs/visitor-panel";
 import { embedTokenGetter, isVisitorBugUrl } from "./bugs/visitor-request";
@@ -67,8 +67,16 @@ const queryClient = new QueryClient({
   },
 });
 
-function Centered({ children }: { children: React.ReactNode }) {
-  return <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-surface-1 p-6 text-center">{children}</div>;
+/** Schermata a tutto pannello (collegamento, attesa, errore): senza schede, quindi con il suo «Chiudi». */
+function Centered({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
+  return (
+    <div className="relative flex min-h-dvh flex-col items-center justify-center gap-4 bg-surface-1 p-6 text-center">
+      <Button variant="ghost" size="sm" className="absolute right-3 top-2" onClick={onClose}>
+        Chiudi
+      </Button>
+      {children}
+    </div>
+  );
 }
 
 type ConnectState = { busy: boolean; error: string | null };
@@ -112,9 +120,9 @@ function useConnect(clientId: string | null) {
   return { ...state, connect };
 }
 
-function ConnectScreen({ busy, error, onConnect }: ConnectState & { onConnect: () => void }) {
+function ConnectScreen({ busy, error, onConnect, onClose }: ConnectState & { onConnect: () => void; onClose: () => void }) {
   return (
-    <Centered>
+    <Centered onClose={onClose}>
       <BotcaveLogo />
       <Button onClick={onConnect} disabled={busy}>
         Collega con Botcave
@@ -245,10 +253,22 @@ function EmbedRoot() {
   }, [connected]);
 
   const retry = useCallback(() => host.retry(), [host]);
+  // Chiudere vuol dire nascondere l'iframe: lo fa il caricatore della pagina ospite, al messaggio `close`
+  const { post } = host;
+  const close = useCallback(() => post({ botcave: 1, type: "close" }), [post]);
+  // Esc chiude il pannello anche con il fuoco dentro l'iframe (i tasti non arrivano alla pagina ospite); un dialogo o
+  // un menu aperto consuma il tasto prima (fase di cattura) e allora il pannello resta
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (isClosePanelKey(event)) close();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [close]);
 
   if (host.unreachable) {
     return (
-      <Centered>
+      <Centered onClose={close}>
         <Led state="ko" label={MESSAGES.unreachable} />
         <Button variant="secondary" onClick={retry}>
           Riprova
@@ -258,24 +278,24 @@ function EmbedRoot() {
   }
   if (host.allowed === null) {
     return (
-      <Centered>
+      <Centered onClose={close}>
         <Led state="work" label="Apertura di Botcave" />
       </Centered>
     );
   }
   if (!host.allowed || !host.clientId) {
     return (
-      <Centered>
+      <Centered onClose={close}>
         <BotcaveMark />
         <Led state="ko" label={MESSAGES.hostNotAllowed} />
       </Centered>
     );
   }
   // Durante la verifica dell'utente si resta sulla schermata di collegamento
-  if (connect.busy) return <ConnectScreen busy error={connect.error} onConnect={connect.connect} />;
+  if (connect.busy) return <ConnectScreen busy error={connect.error} onConnect={connect.connect} onClose={close} />;
   // Senza collegamento: con le segnalazioni attive il pannello del visitatore, altrimenti «Collega con Botcave»
   if (!connected) {
-    if (!host.bugs.enabled) return <ConnectScreen busy={false} error={connect.error} onConnect={connect.connect} />;
+    if (!host.bugs.enabled) return <ConnectScreen busy={false} error={connect.error} onConnect={connect.connect} onClose={close} />;
     // Iframe nato nascosto prima del primo clic: nessuna lettura delle segnalazioni finché il pannello non si mostra
     if (!shownOnce) return null;
     return (

@@ -250,7 +250,7 @@ export function PlanEditorDialog({
                 Aggiungi compito
               </Button>
             </div>
-            {error && <p className="text-sm text-destructive">{error}</p>}
+            {error && <p className="text-sm text-danger">{error}</p>}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => onOpenChange(false)} disabled={save.isPending}>
@@ -267,6 +267,7 @@ export function PlanEditorDialog({
         onOpenChange={(open) => !open && !save.isPending && setConfirming(false)}
         title="Salvare il piano?"
         description="Il piano modificato diventa il piano approvato della squadra: le proposte del capo ancora da approvare vengono rifiutate e il capo riceve la modifica nel prossimo turno. Stato ed esito dei compiti esistenti restano quelli registrati."
+        variant="default"
         confirmLabel="Salva e approva"
         pendingLabel="Salvataggio…"
         pending={save.isPending}

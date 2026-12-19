@@ -12,6 +12,7 @@ import {
   getListNodesQueryKey,
   useListNodes,
 } from "@workspace/api-client-react";
+import { EmptyState } from "@/components/empty-state";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Led, LedDot } from "@/components/brand/led";
 import { Badge } from "@/components/ui/badge";
@@ -196,7 +197,7 @@ function AccountRow({ account, onEdit, onDelete }: { account: AiAccount; onEdit:
           <Button variant="outline" size="sm" onClick={onEdit}>
             Modifica
           </Button>
-          <Button variant="outline" size="sm" className="text-destructive" onClick={onDelete}>
+          <Button variant="outline" size="sm" className="text-danger" onClick={onDelete}>
             Elimina
           </Button>
         </div>
@@ -257,13 +258,11 @@ export function AiAccountsSection() {
       </CardHeader>
       <CardContent>
         {accounts.isError ? (
-          <p className="text-sm text-destructive">Impossibile caricare gli account AI: {apiErrorMessage(accounts.error)}</p>
+          <p className="text-sm text-danger">Impossibile caricare gli account AI: {apiErrorMessage(accounts.error)}</p>
         ) : !accounts.data ? (
           <Skeleton className="h-16 w-full" />
         ) : accounts.data.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            Nessun account AI: aggiungine uno per scegliere i modelli di agenti e analisi.
-          </p>
+          <EmptyState bare>Nessun account AI: aggiungine uno per scegliere i modelli di agenti e analisi.</EmptyState>
         ) : (
           <ul className="divide-y rounded-md border">
             {accounts.data.map((account) => (

@@ -186,7 +186,7 @@ export function AppSourcesCard({ app }: { app: App }) {
               {repos.isLoading ? (
                 <p className="text-sm text-muted-foreground">Caricamento dei repository…</p>
               ) : repos.isError ? (
-                <p className="text-sm text-destructive">
+                <p className="text-sm text-danger">
                   {repos.error instanceof ApiError && repos.error.status === 404
                     ? "GitHub non configurato"
                     : apiErrorMessage(repos.error)}

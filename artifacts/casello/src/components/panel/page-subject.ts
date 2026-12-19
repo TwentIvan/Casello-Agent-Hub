@@ -54,6 +54,8 @@ export function leadPageFromPath(path: string): LeadPageContext {
   const clean = path.replace(/\/+$/, "") || "/";
   const list = LEAD_LISTS[clean];
   if (list) return { page: list };
+  // Le sottopagine di Account (`/account/mac`) sono sempre la pagina Account
+  if (clean.startsWith("/account/")) return { page: "account" };
   for (const [re, page] of LEAD_DETAILS) {
     const m = re.exec(clean);
     if (m) {

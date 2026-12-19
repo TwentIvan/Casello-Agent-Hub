@@ -4,6 +4,8 @@ import { useLocation } from "wouter";
 import { Crown, Plus } from "lucide-react";
 import { getListTeamTemplatesQueryKey, useListTeamTemplates } from "@workspace/api-client-react";
 import { LuciusButton } from "@/components/characters/lucius-button";
+import { EmptyState } from "@/components/empty-state";
+import { PageHeader } from "@/components/layout/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -22,21 +24,19 @@ export default function TeamTemplatesPage() {
 
   return (
     <div className="mx-auto max-w-screen-2xl space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-h2">Modelli di squadra</h2>
-          <p className="text-sm text-muted-foreground">
-            Squadre riusabili: ruoli con un capo, compiti, strumenti e skill. Da un modello nascono le squadre dei lavori.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <LuciusButton />
-          <Button onClick={() => navigate("/team-templates/new")}>
-            <Plus />
-            Nuovo modello
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        title="Modelli di squadra"
+        description="Squadre riusabili: ruoli con un capo, compiti, strumenti e skill. Da un modello nascono le squadre dei lavori."
+        actions={
+          <>
+            <LuciusButton />
+            <Button onClick={() => navigate("/team-templates/new")}>
+              <Plus />
+              Nuovo modello
+            </Button>
+          </>
+        }
+      />
       <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} />
         Mostra gli archiviati
@@ -44,7 +44,7 @@ export default function TeamTemplatesPage() {
       <Card>
         <CardContent className="p-0">
           {list.isError ? (
-            <p className="p-6 text-sm text-destructive">Impossibile caricare i modelli: {apiErrorMessage(list.error)}</p>
+            <p className="p-6 text-sm text-danger">Impossibile caricare i modelli: {apiErrorMessage(list.error)}</p>
           ) : list.isLoading ? (
             <div className="space-y-2 p-4">
               {Array.from({ length: 3 }, (_, i) => (
@@ -52,9 +52,7 @@ export default function TeamTemplatesPage() {
               ))}
             </div>
           ) : templates.length === 0 ? (
-            <p className="px-4 py-12 text-center text-sm text-muted-foreground">
-              {archived ? "Nessun modello archiviato." : "Nessun modello di squadra."}
-            </p>
+            <EmptyState bare>{archived ? "Nessun modello archiviato." : "Nessun modello di squadra."}</EmptyState>
           ) : (
             <Table className="table-fixed">
               <TableHeader>

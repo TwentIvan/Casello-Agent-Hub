@@ -327,9 +327,9 @@ function CharacterChatInner({ target, draft, hasUnsavedChanges, layout = "sheet"
           )}
         >
           {conv.error !== undefined ? (
-            <p className="text-sm text-destructive">Impossibile caricare la conversazione: {apiErrorMessage(conv.error)}</p>
+            <p className="text-sm text-danger">Impossibile caricare la conversazione: {apiErrorMessage(conv.error)}</p>
           ) : list?.error !== undefined ? (
-            <p className="text-sm text-destructive">Impossibile caricare le conversazioni: {apiErrorMessage(list.error)}</p>
+            <p className="text-sm text-danger">Impossibile caricare le conversazioni: {apiErrorMessage(list.error)}</p>
           ) : conv.isLoading || list?.isLoading ? (
             <Skeleton className="h-24 w-full" />
           ) : !data || data.messages.length === 0 ? (
@@ -418,7 +418,7 @@ function CharacterChatInner({ target, draft, hasUnsavedChanges, layout = "sheet"
                     onFiles={(files) => void attachments.add(files, ensureConversation)}
                   />
                 )}
-                <span className={cn("font-mono text-xs tabular-nums text-ink-muted", text.length > maxChars && "text-destructive")}>
+                <span className={cn("font-mono text-xs tabular-nums text-ink-muted", text.length > maxChars && "text-danger")}>
                   {text.length.toLocaleString("it-IT")} / {maxChars.toLocaleString("it-IT")}
                 </span>
               </span>

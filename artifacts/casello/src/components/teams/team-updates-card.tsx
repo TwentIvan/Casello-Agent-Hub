@@ -166,7 +166,7 @@ export function TeamUpdatesCard({ team, dirty }: { team: TeamInstance; dirty: bo
       </CardHeader>
       <CardContent>
         {updates.isError ? (
-          <p className="text-sm text-destructive">Impossibile caricare gli aggiornamenti: {apiErrorMessage(updates.error)}</p>
+          <p className="text-sm text-danger">Impossibile caricare gli aggiornamenti: {apiErrorMessage(updates.error)}</p>
         ) : updates.isLoading ? (
           <Skeleton className="h-16 w-full" />
         ) : items.length === 0 ? (

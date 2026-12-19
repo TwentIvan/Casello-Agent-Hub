@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Bot, ListChecks, Search } from "lucide-react";
 import {
   type TeamInstance,
+  type TeamInstanceStatus,
   type TeamTask,
   type TeamTurn,
   getGetTeamTaskQueryKey,
@@ -14,6 +15,7 @@ import {
   type TeamRoleMessage,
   useListTeamTurns,
 } from "@workspace/api-client-react";
+import { EmptyState } from "@/components/empty-state";
 import { StepList } from "@/components/runs/run-steps";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -23,33 +25,29 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { apiErrorMessage } from "@/lib/api-errors";
 import { formatCost, formatDuration, formatRelative } from "@/lib/format";
 import { ACTIVITY_KIND_LABELS, type ActivityKind, activityLimitNotice, filterActivity } from "@/lib/team-activity";
+import { TEAM_POLL_MS, isTaskLive, isTurnLive, teamPollInterval } from "@/lib/team-poll";
 import { reasonText } from "@/lib/turn-reasons";
 import { TaskStatusBadge, TurnStatusBadge } from "./team-work-status";
 
-export const TEAM_POLL_MS = 5000;
-
-function isTurnLive(t: TeamTurn): boolean {
-  return t.status === "queued" || t.status === "running";
-}
-function isTaskLive(t: TeamTask): boolean {
-  return t.status === "queued" || t.status === "running";
-}
+export { TEAM_POLL_MS };
 
 /** Dopo l'ultimo turno o compito attivo si continua a interrogare per due giri: il turno del capo che segue un compito
  * finito (o una decisione, un messaggio, l'attivazione) viene accodato un attimo dopo. */
 export const TEAM_GRACE_MS = 2 * TEAM_POLL_MS;
 
 /**
- * Turni e compiti della squadra. `live` è vero finché un turno o un compito è in coda o in corso; `polling` anche per
- * `TEAM_GRACE_MS` dopo la fine e dopo ogni `kick` (azioni dell'utente che accodano un turno): intanto la pagina si
- * aggiorna ogni 5 secondi.
+ * Turni e compiti della squadra. `live` è vero finché un turno o un compito è in coda, in corso o in attesa del nodo;
+ * `polling` anche per `TEAM_GRACE_MS` dopo la fine e dopo ogni `kick` (azioni dell'utente che accodano un turno): intanto
+ * la pagina si aggiorna ogni 5 secondi. `pollMs` è l'intervallo da dare alle query della pagina: 5 s con `polling`,
+ * altrimenti 20 s per una squadra attiva (CI, merge, collaudo e turni accodati dal server non sono lavoro «vivo»),
+ * `false` per una squadra in bozza o chiusa.
  */
-export function useTeamWork(teamId: number) {
+export function useTeamWork(teamId: number, status?: TeamInstanceStatus) {
   const [graceUntil, setGraceUntil] = useState(0);
   const [inGrace, setInGrace] = useState(false);
   // `live` del render precedente: dipende dai dati di queste stesse query
   const [wasLive, setWasLive] = useState(false);
-  const poll = wasLive || inGrace ? TEAM_POLL_MS : false;
+  const poll = teamPollInterval(status, wasLive || inGrace);
   const turns = useListTeamTurns(teamId, { query: { queryKey: getListTeamTurnsQueryKey(teamId), refetchInterval: poll } });
   const tasks = useListTeamTasks(teamId, { query: { queryKey: getListTeamTasksQueryKey(teamId), refetchInterval: poll } });
   const roleMessages = useListTeamRoleMessages(teamId, { query: { queryKey: getListTeamRoleMessagesQueryKey(teamId), refetchInterval: poll } });
@@ -74,7 +72,8 @@ export function useTeamWork(teamId: number) {
   }, [graceUntil]);
 
   const kick = useCallback(() => setGraceUntil(Date.now() + TEAM_GRACE_MS), []);
-  return { turns, tasks, roleMessages, live, polling: live || inGrace, kick };
+  const polling = live || inGrace;
+  return { turns, tasks, roleMessages, live, polling, pollMs: teamPollInterval(status, polling), kick };
 }
 
 export type TeamWorkState = ReturnType<typeof useTeamWork>;
@@ -121,7 +120,7 @@ function TurnEntry({ turn }: { turn: TeamTurn }) {
           ))}
         </ul>
       )}
-      {turn.error && <p className="pl-6 text-xs text-destructive break-words">{turn.error}</p>}
+      {turn.error && <p className="pl-6 text-xs text-danger break-words">{turn.error}</p>}
       {turn.steps.length > 0 && (
         <details className="pl-6 text-sm">
           <summary className="cursor-pointer text-xs text-muted-foreground">Passi ({turn.steps.length})</summary>
@@ -138,7 +137,7 @@ function TaskSteps({ teamId, task }: { teamId: number; task: TeamTask }) {
     query: { queryKey: getGetTeamTaskQueryKey(teamId, task.id), refetchInterval: isTaskLive(task) ? TEAM_POLL_MS : false },
   });
   if (detail.isError && !detail.data) {
-    return <p className="text-xs text-destructive">Impossibile caricare i passi: {apiErrorMessage(detail.error)}</p>;
+    return <p className="text-xs text-danger">Impossibile caricare i passi: {apiErrorMessage(detail.error)}</p>;
   }
   if (!detail.data) return <Skeleton className="h-10 w-full" />;
   const steps = detail.data.steps ?? [];
@@ -172,7 +171,7 @@ function TaskEntry({ team, task, title }: { team: TeamInstance; task: TeamTask; 
         </p>
       )}
       {task.outcome && <p className="pl-6 text-sm break-words">{task.outcome}</p>}
-      {task.error && <p className="pl-6 text-xs text-destructive break-words">{task.error}</p>}
+      {task.error && <p className="pl-6 text-xs text-danger break-words">{task.error}</p>}
       {task.detail && (
         <details className="pl-6 text-xs">
           <summary className="cursor-pointer text-muted-foreground">Resoconto</summary>
@@ -216,7 +215,7 @@ function ColleagueEntry({ message, roleNames }: { message: TeamRoleMessage; role
       {message.answer && (
         <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm text-muted-foreground">{message.answer}</p>
       )}
-      {message.error && <p className="text-sm text-destructive">{message.error}</p>}
+      {message.error && <p className="text-sm text-danger">{message.error}</p>}
     </li>
   );
 }
@@ -256,13 +255,13 @@ export function TeamActivity({
       </CardHeader>
       <CardContent>
         {error && loading ? (
-          <p className="text-sm text-destructive">Impossibile caricare l'attività: {apiErrorMessage(error)}</p>
+          <p className="text-sm text-danger">Impossibile caricare l'attività: {apiErrorMessage(error)}</p>
         ) : loading ? (
           <Skeleton className="h-16 w-full" />
         ) : total === 0 ? (
-          <p className="text-sm text-muted-foreground">
+          <EmptyState bare>
             {team.status === "draft" ? "Nessuna attività: la squadra non è ancora attiva." : "Nessuna attività per ora."}
-          </p>
+          </EmptyState>
         ) : (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-2">

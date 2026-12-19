@@ -138,7 +138,7 @@ function Notes({ character }: { character: MemoryCharacter }) {
       </div>
 
       {notes.isError ? (
-        <p className="text-sm text-destructive">Impossibile caricare gli appunti: {apiErrorMessage(notes.error)}</p>
+        <p className="text-sm text-danger">Impossibile caricare gli appunti: {apiErrorMessage(notes.error)}</p>
       ) : !notes.data ? (
         <Skeleton className="h-16 w-full" />
       ) : notes.data.length === 0 ? (
@@ -276,7 +276,7 @@ function History({ character }: { character: MemoryCharacter }) {
         className="max-w-sm"
       />
       {history.isError ? (
-        <p className="text-sm text-destructive">Impossibile caricare lo storico: {apiErrorMessage(history.error)}</p>
+        <p className="text-sm text-danger">Impossibile caricare lo storico: {apiErrorMessage(history.error)}</p>
       ) : !history.data ? (
         <Skeleton className="h-16 w-full" />
       ) : history.data.length === 0 ? (

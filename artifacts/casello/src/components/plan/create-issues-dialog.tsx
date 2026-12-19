@@ -84,7 +84,7 @@ export function CreateIssuesDialog({ appId, itemIds, repo, open, onOpenChange }:
               ))}
             </ul>
           ) : preview.isError ? (
-            <p className="text-sm text-destructive">Anteprima non riuscita: {apiErrorMessage(preview.error)}</p>
+            <p className="text-sm text-danger">Anteprima non riuscita: {apiErrorMessage(preview.error)}</p>
           ) : !previewData ? (
             <p className="text-sm text-muted-foreground">Preparazione dell'anteprima…</p>
           ) : (
@@ -119,7 +119,7 @@ export function CreateIssuesDialog({ appId, itemIds, repo, open, onOpenChange }:
             </ul>
           )}
           {create.isError && (
-            <p className="text-sm text-destructive">Creazione non riuscita: {apiErrorMessage(create.error)}</p>
+            <p className="text-sm text-danger">Creazione non riuscita: {apiErrorMessage(create.error)}</p>
           )}
         </div>
 
@@ -161,7 +161,7 @@ function ResultRow({ result, title }: { result: PlanIssuesResultResultsItem; tit
       ) : result.outcome === "skipped" ? (
         <span className="text-muted-foreground">Saltata: già collegata o non ammessa</span>
       ) : (
-        <span className="text-destructive">Errore: {result.error ?? "creazione non riuscita"}</span>
+        <span className="text-danger">Errore: {result.error ?? "creazione non riuscita"}</span>
       )}
     </li>
   );

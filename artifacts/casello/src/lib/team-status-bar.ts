@@ -1,4 +1,5 @@
 import type { TeamInstanceStatus, TeamTask, TeamTurn } from "@workspace/api-client-react";
+import { TEAM_POLL_MS } from "./team-poll";
 
 /** Schede della pagina squadra, nell'ordine in cui compaiono. */
 export const TEAM_TABS = ["overview", "plan", "activity", "messages", "links", "settings"] as const;
@@ -63,9 +64,9 @@ export function currentWork(
   return { led, text: parts.join(" · ") };
 }
 
-/** Indicatore dell'aggiornamento automatico della pagina. */
-export function pollingLabel(status: TeamInstanceStatus, polling: boolean, pollMs: number): CurrentWork {
-  if (status === "closed") return { led: "idle", text: "Squadra chiusa: nessun aggiornamento" };
-  if (polling) return { led: "work", text: `Si aggiorna ogni ${Math.round(pollMs / 1000)} s` };
-  return { led: "idle", text: "Aggiornamento automatico in pausa" };
+/** Indicatore dell'aggiornamento automatico della pagina: `pollMs` è l'intervallo in uso (`false` = nessuno). */
+export function pollingLabel(status: TeamInstanceStatus, pollMs: number | false): CurrentWork {
+  if (status === "closed" && pollMs === false) return { led: "idle", text: "Squadra chiusa: nessun aggiornamento" };
+  if (pollMs === false) return { led: "idle", text: "Aggiornamento automatico in pausa" };
+  return { led: pollMs <= TEAM_POLL_MS ? "work" : "idle", text: `Si aggiorna ogni ${Math.round(pollMs / 1000)} s` };
 }

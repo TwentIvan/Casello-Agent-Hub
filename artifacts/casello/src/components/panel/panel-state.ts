@@ -24,7 +24,7 @@ export type PanelAction =
   | { type: "selectTab"; tab: PanelTab }
   | { type: "handoff"; target: ChatTarget; draft: string }
   | { type: "setPageSubject"; lucius: ChatTarget | null }
-  | { type: "navigate" }
+  | { type: "navigate"; keepOpen?: boolean }
   | { type: "clearOverride" }
   | { type: "runAction"; label: string }
   | { type: "actionDone"; seq: number };
@@ -66,7 +66,8 @@ export function panelReducer(state: PanelState, action: PanelAction): PanelState
     case "setPageSubject":
       return { ...state, pageLucius: action.lucius };
     case "navigate":
-      return { ...state, open: false, override: null, draft: null };
+      // Il pannello sovrapposto si chiude col cambio di pagina; quello agganciato a lato resta e segue la pagina nuova
+      return { ...state, open: action.keepOpen === true && state.open, override: null, draft: null };
     case "clearOverride":
       return { ...state, override: null };
     case "runAction":

@@ -450,7 +450,9 @@ describe("Ferma e Accoda", () => {
     ]);
   });
 
-  it("due mode now ravvicinati: entrambi 202, parte l'ultimo testo", async () => {
+  // Le due richieste partono insieme: quale arrivi per ultima al server non è deciso dall'ordine dell'array (in CI
+  // «Uno» è arrivato dopo «Due»). Vince l'ultima arrivata, quindi il test verifica ciò che vale in entrambi gli ordini.
+  it("due mode now ravvicinati: entrambi 202, parte l'ultimo arrivato e la coda resta vuota", async () => {
     const { id } = await createConv();
     await startSlowTurn(id);
     const [a, b] = await Promise.all([
@@ -464,7 +466,8 @@ describe("Ferma e Accoda", () => {
     });
     const done = await history(id);
     const users = done.messages.filter((m) => m.role === "user").map((m) => m.content);
-    expect(users.at(-1)).toBe("Due");
+    expect(["Uno", "Due"]).toContain(users.at(-1));
+    expect(done.queuedMessage).toBeNull();
     expect(done.messages.at(-1)).toEqual(expect.objectContaining({ role: "assistant", content: "Risposta" }));
   });
 

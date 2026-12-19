@@ -3,8 +3,11 @@
 # per arm64 e x64, unite con lipo in un binario universale con firma ad-hoc, poi `Botcave Nodo.app` zippata e il manifest.
 # Solo macOS (lipo, codesign, iconutil, sips, ditto). Scrive in docker/nodo-downloads/ (o in $OUT_DIR):
 #   Botcave-Nodo-<versione>.zip, casello-nodo-<versione>, nodo-manifest.json
-# Variabili facoltative: NODE_BIN (node 24 con cui si genera il blob: la stessa versione viene scaricata da nodejs.org),
-# OUT_DIR. Richiede pnpm (bundle) e npx (postject) nel PATH e la rete verso nodejs.org e npm.
+# La versione di Node incorporata è fissata in node-version.txt e scaricata da nodejs.org: non dipende dal Node del
+# sistema né da quello del runner. Con una versione nuova postject può rompere il binario (con la v24.24.0 la parte x64
+# non parte: «unsupported thread-local, larger than 4GB»), quindi si alza a mano e la prova di --version qui sotto decide.
+# Variabili facoltative: NODE_BIN (un node qualunque, solo per leggere package.json e validare il manifest), OUT_DIR.
+# Richiede pnpm (bundle) e npx (postject) nel PATH e la rete verso nodejs.org e npm.
 set -euo pipefail
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -23,11 +26,16 @@ APP_NAME="Botcave Nodo"
 
 VERSION="$("$NODE_BIN" -p "require('$NODO_DIR/package.json').version")"
 MIN_VERSION="$(tr -d '[:space:]' < "$NODO_DIR/min-version.txt")"
-NODE_VERSION="$("$NODE_BIN" -p process.version)"
-if [[ ! "$NODE_VERSION" =~ ^v24\. ]]; then
-  echo "build-app.sh: serve Node 24 (trovato $NODE_VERSION con $NODE_BIN): imposta NODE_BIN" >&2
+NODE_VERSION="$(tr -d '[:space:]' < "$NODO_DIR/node-version.txt")"
+if [[ ! "$NODE_VERSION" =~ ^v24\.[0-9]+\.[0-9]+$ ]]; then
+  echo "build-app.sh: node-version.txt deve contenere una versione esatta di Node 24 (trovato '$NODE_VERSION')" >&2
   exit 1
 fi
+case "$(uname -m)" in
+  arm64) HOST_ARCH=arm64 ;;
+  x86_64) HOST_ARCH=x64 ;;
+  *) echo "build-app.sh: architettura $(uname -m) non prevista" >&2; exit 1 ;;
+esac
 if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$MIN_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "build-app.sh: versione ($VERSION) o versione minima ($MIN_VERSION) non valida" >&2
   exit 1
@@ -37,12 +45,10 @@ echo "Botcave Nodo $VERSION (minima $MIN_VERSION) con Node $NODE_VERSION"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/botcave-nodo-build.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
-# 1. Bundle CommonJS e blob SEA (senza cache del codice né snapshot: lo stesso blob vale per le due architetture)
+# 1. Bundle CommonJS
 (cd "$NODO_DIR" && pnpm run build:sea)
-(cd "$NODO_DIR" && "$NODE_BIN" --experimental-sea-config app/sea-config.json)
-BLOB="$NODO_DIR/dist/sea-prep.blob"
 
-# 2. Eseguibili ufficiali di Node (stessa versione del blob), verificati con SHASUMS256.txt, con il blob iniettato
+# 2. Eseguibili ufficiali di Node della versione fissata, verificati con SHASUMS256.txt
 DIST_URL="https://nodejs.org/dist/$NODE_VERSION"
 curl -fsSL --retry 3 -o "$WORK/SHASUMS256.txt" "$DIST_URL/SHASUMS256.txt"
 for arch in arm64 x64; do
@@ -56,6 +62,13 @@ for arch in arm64 x64; do
   fi
   mkdir -p "$WORK/node-$arch"
   tar -xzf "$WORK/$tarball" -C "$WORK/node-$arch" --strip-components=2 "node-$NODE_VERSION-darwin-$arch/bin/node"
+done
+
+# 3. Blob SEA generato con l'eseguibile scaricato (stessa versione di quello in cui si inietta; senza cache del codice
+#    né snapshot: lo stesso blob vale per le due architetture), poi iniettato nei due eseguibili
+(cd "$NODO_DIR" && "$WORK/node-$HOST_ARCH/node" --experimental-sea-config app/sea-config.json)
+BLOB="$NODO_DIR/dist/sea-prep.blob"
+for arch in arm64 x64; do
   bin="$WORK/botcave-nodo-$arch"
   cp "$WORK/node-$arch/node" "$bin"
   chmod 755 "$bin"
@@ -63,7 +76,7 @@ for arch in arm64 x64; do
   npx --yes "$POSTJECT" "$bin" NODE_SEA_BLOB "$BLOB" --sentinel-fuse "$SENTINEL" --macho-segment-name NODE_SEA
 done
 
-# 3. Binario universale con firma ad-hoc, provato in arm64 e in x64 (Rosetta)
+# 4. Binario universale con firma ad-hoc, provato in arm64 e in x64 (Rosetta)
 BIN="$WORK/botcave-nodo"
 lipo -create -output "$BIN" "$WORK/botcave-nodo-arm64" "$WORK/botcave-nodo-x64"
 codesign --sign - --force "$BIN"
@@ -79,7 +92,7 @@ check_version arch -arm64 "$BIN"
 check_version arch -x86_64 "$BIN"
 echo "Prova --version riuscita in arm64 e x64"
 
-# 4. Pacchetto dell'app: eseguibile, Info.plist con la versione e icona da design/icons
+# 5. Pacchetto dell'app: eseguibile, Info.plist con la versione e icona da design/icons
 APP="$WORK/$APP_NAME.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/botcave-nodo"
@@ -101,7 +114,7 @@ xattr -cr "$APP"
 codesign --sign - --force "$APP"
 codesign --verify --strict "$APP"
 
-# 5. Zip dell'app, binario da solo e manifest
+# 6. Zip dell'app, binario da solo e manifest
 mkdir -p "$OUT_DIR"
 find "$OUT_DIR" -mindepth 1 -maxdepth 1 ! -name .gitkeep -exec rm -rf {} +
 ZIP_FILE="Botcave-Nodo-$VERSION.zip"

@@ -81,6 +81,9 @@ describe("requireAuth", () => {
     app.get("/protetta", injectSession, auth.requireAuth, (req, res) => {
       res.json({ userId: req.userId, fromHelper: auth.currentUserId(req) });
     });
+    app.post("/scrive", injectSession, auth.requireAuth, (req, res) => {
+      res.json({ userId: req.userId });
+    });
     server = http.createServer(app);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -113,6 +116,70 @@ describe("requireAuth", () => {
     const res = await fetch(`${base}/protetta`);
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ error: "Login richiesto" });
+  });
+
+  // Difesa CSRF: il cookie SameSite=Lax parte anche dagli altri sottodomini dello stesso sito (le app ospiti)
+  describe("scritture con la sessione: solo dall'origine della console", () => {
+    /** Richiesta con header scelti a mano (`fetch` di Node non lascia impostare tutti gli header `Sec-Fetch-*`). */
+    function send(method: string, path: string, headers: Record<string, string>): Promise<{ status: number; json: unknown }> {
+      return new Promise((resolve, reject) => {
+        const req = http.request(`${base}${path}`, { method, headers }, (res) => {
+          let raw = "";
+          res.on("data", (c) => (raw += c));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, json: raw ? JSON.parse(raw) : undefined }));
+        });
+        req.on("error", reject);
+        req.end();
+      });
+    }
+
+    beforeEach(async () => {
+      const user = await users.ensureUserByEmail("ivan@example.com");
+      fakeSession = { userId: user.id, user: { email: "ivan@example.com", name: null, picture: null } };
+    });
+
+    it("POST da un'altra origine dello stesso sito (Origin): 403", async () => {
+      const res = await send("POST", "/scrive", { origin: "http://hubup.casello.test" });
+      expect(res).toEqual({ status: 403, json: { error: "richiesta da un'origine non ammessa" } });
+    });
+
+    it("POST con Sec-Fetch-Site same-site o cross-site: 403 anche senza Origin", async () => {
+      expect((await send("POST", "/scrive", { "sec-fetch-site": "same-site" })).status).toBe(403);
+      expect((await send("POST", "/scrive", { "sec-fetch-site": "cross-site" })).status).toBe(403);
+    });
+
+    it("POST con Origin «null» (iframe isolato, redirect): 403", async () => {
+      expect((await send("POST", "/scrive", { origin: "null" })).status).toBe(403);
+    });
+
+    it("POST dalla console (Origin = PUBLIC_APP_URL, Sec-Fetch-Site same-origin): passa", async () => {
+      expect((await send("POST", "/scrive", { origin: "http://casello.test", "sec-fetch-site": "same-origin" })).status).toBe(200);
+      expect((await send("POST", "/scrive", { origin: "http://casello.test" })).status).toBe(200);
+    });
+
+    it("POST senza Origin né Sec-Fetch-Site (client non browser): passa", async () => {
+      expect((await send("POST", "/scrive", {})).status).toBe(200);
+    });
+
+    it("GET da un'altra origine: passa (la lettura la ferma CORS, e non cambia nulla)", async () => {
+      expect((await send("GET", "/protetta", { origin: "http://hubup.casello.test", "sec-fetch-site": "same-site" })).status).toBe(200);
+    });
+
+    it("in produzione un'origine localhost non è ammessa", async () => {
+      const before = process.env.NODE_ENV;
+      process.env.NODE_ENV = "production";
+      try {
+        expect((await send("POST", "/scrive", { origin: "http://localhost:5173" })).status).toBe(403);
+        expect((await send("POST", "/scrive", { origin: "http://casello.test" })).status).toBe(200);
+      } finally {
+        if (before === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = before;
+      }
+    });
+
+    it("fuori produzione un'origine localhost (Vite) è ammessa", async () => {
+      expect((await send("POST", "/scrive", { origin: "http://localhost:5173" })).status).toBe(200);
+    });
   });
 });
 

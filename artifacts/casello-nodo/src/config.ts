@@ -16,6 +16,12 @@ export interface Config {
   /** Turni delegati in parallelo (1..4, default 2). */
   maxConcurrentTurns: number;
   taskTimeoutMinutes: number;
+  /**
+   * Connettori MCP visibili a Claude Code nei compiti: `botcave` (default) = solo gli strumenti di Botcave; `all` = anche
+   * quelli personali del Mac e il `.mcp.json` del repository (i compiti girano senza conferme: usarlo solo se una skill del
+   * nodo ne ha bisogno).
+   */
+  taskMcpServers: "botcave" | "all";
 }
 
 export class ConfigError extends Error {
@@ -89,6 +95,7 @@ const ConfigFile = z.object({
   skillsDirs: z.array(z.string().min(1)).optional(),
   maxConcurrent: z.number().int().min(1).max(3).default(1),
   maxConcurrentTurns: z.number().int().min(1).max(4).default(2),
+  taskMcpServers: z.enum(["botcave", "all"]).default("botcave"),
   taskTimeoutMinutes: z
     .number()
     .positive()
@@ -147,6 +154,7 @@ export function loadConfig(configPath = defaultPaths().configPath, opts: { home?
     maxConcurrent: c.maxConcurrent,
     maxConcurrentTurns: c.maxConcurrentTurns,
     taskTimeoutMinutes: c.taskTimeoutMinutes,
+    taskMcpServers: c.taskMcpServers,
   };
 }
 

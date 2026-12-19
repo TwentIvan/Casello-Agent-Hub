@@ -88,8 +88,9 @@ Con la CLI il token si rigenera da console («Rigenera token») e si reinstalla;
 
 ## Build dell'app
 
-`bash artifacts/casello-nodo/scripts/build-app.sh` (solo macOS, Node 24 nel PATH o in `NODE_BIN`, pnpm e rete verso
-nodejs.org e npm) costruisce il bundle CommonJS (`pnpm run build:sea`, `dist/sea.cjs`), lo inietta come «single executable
+`bash artifacts/casello-nodo/scripts/build-app.sh` (solo macOS, pnpm e rete verso
+nodejs.org e npm; il Node incorporato è la versione esatta di `node-version.txt`, scaricata dallo script: alzarla solo
+dopo aver visto passare la prova di `--version` in arm64 e x64) costruisce il bundle CommonJS (`pnpm run build:sea`, `dist/sea.cjs`), lo inietta come «single executable
 application» negli eseguibili ufficiali di Node per arm64 e x64 (verificati con `SHASUMS256.txt`), li unisce con `lipo` in
 un binario universale con firma ad-hoc, prova `--version` nelle due architetture e scrive in `docker/nodo-downloads/`
 `Botcave-Nodo-<versione>.zip` (l'app), `casello-nodo-<versione>` (il binario per gli aggiornamenti) e `nodo-manifest.json`
@@ -170,6 +171,11 @@ chiamato strumenti nel turno (altrimenti il turno fallisce: rifarlo duplicherebb
 
 - L'agente gira con `--dangerously-skip-permissions` dentro lo spazio di lavoro: esegue comandi e modifica file senza
   chiedere conferma. Scegli una radice che contenga solo ciò che l'agente può toccare.
+- Nei compiti Claude Code parte con `--strict-mcp-config`: vede solo gli strumenti di Botcave del compito, non i tuoi
+  connettori MCP personali né il `.mcp.json` del repository. Senza conferme, un compito che legge testo ostile potrebbe
+  altrimenti usare un tuo connettore (per esempio quello di Botcave, che approva le voci in «Da confermare»). Se una
+  skill del nodo ha bisogno dei tuoi connettori, metti `"taskMcpServers": "all"` in `~/.casello-nodo/config.json` e
+  riavvia il nodo: sapendo che così il compito può usarli tutti.
 - Il token del nodo sta in `~/.casello-nodo/config.json` (600). L'agente gira con lo stesso utente e potrebbe
   leggerlo. Se pensi sia compromesso, revoca il nodo dalla console (Account → Nodi) e creane uno nuovo.
 - L'app non è ancora firmata né notarizzata da Apple: la fiducia sta nell'HTTPS di Botcave (download dalla console,

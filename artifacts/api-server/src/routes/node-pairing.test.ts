@@ -143,6 +143,29 @@ describe("abbinamento dei nodi", () => {
     expect((await api("GET", `/account/node-pairings/${p.userCode}`)).status).toBe(404);
   });
 
+  it("approve con un corpo form (richiesta senza preflight da un'altra pagina): il corpo non si legge, 400 e nessun nodo", async () => {
+    const p = await newPairing();
+    const res = await fetch(`${base}/api/account/node-pairings/${p.userCode}/approve`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "name=Mac",
+    });
+    expect(res.status).toBe(400);
+    expect(await db.select().from(nodesTable)).toHaveLength(0);
+    expect((await poll(p)).status).toBe(202);
+  });
+
+  it("approve da un'altra origine dello stesso sito: 403 e nessun nodo", async () => {
+    const p = await newPairing();
+    const res = await fetch(`${base}/api/account/node-pairings/${p.userCode}/approve`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://hubup.example.test" },
+      body: JSON.stringify({ name: "Mac" }),
+    });
+    expect(res.status).toBe(403);
+    expect(await db.select().from(nodesTable)).toHaveLength(0);
+  });
+
   it("due poll concorrenti dopo l'approvazione → esattamente un 200 e un solo token", async () => {
     const p = await newPairing();
     await api("POST", `/account/node-pairings/${p.userCode}/approve`, { body: { name: "Mac" } });

@@ -59,9 +59,14 @@ export const TASK_TOOL_NAMES = ["mcp__botcave__consulta_ruolo", "mcp__botcave__s
 /**
  * Argomenti di `claude` per gli strumenti del compito. Vanno subito dopo `-p`: `--mcp-config` e `--allowedTools` accettano più
  * valori e, messi in fondo, si prenderebbero anche il prompt.
+ * `--strict-mcp-config`: il compito vede solo il server `botcave` (o nessuno), mai i connettori personali del Mac né il
+ * `.mcp.json` del repository. Con i permessi saltati `--allowedTools` non limita nulla: un compito che legge testo ostile
+ * potrebbe altrimenti usare un connettore dell'utente (per esempio quello di Botcave, con `approva`). `inherit` (config
+ * `taskMcpServers: "all"`) lo toglie, per chi ha skill del nodo che usano i propri connettori.
  */
-export function taskToolArgs(mcpConfigPath: string | null): string[] {
-  return mcpConfigPath ? ["--mcp-config", mcpConfigPath, "--allowedTools", TASK_TOOL_NAMES.join(",")] : [];
+export function taskToolArgs(mcpConfigPath: string | null, inherit = false): string[] {
+  const tools = mcpConfigPath ? ["--mcp-config", mcpConfigPath, "--allowedTools", TASK_TOOL_NAMES.join(",")] : [];
+  return inherit ? tools : ["--strict-mcp-config", ...tools];
 }
 
 /** Configurazione MCP del compito (scritta con permessi 600 fuori dallo spazio di lavoro, tolta a fine compito). */
@@ -368,7 +373,7 @@ async function runClaude(
 ): Promise<ChildResult> {
   return spawnGroup({
     command: ctx.config.claudeBin,
-    args: ["-p", ...taskToolArgs(mcpConfigPath), "--output-format", "json", "--session-id", sessionId, ...modelArgs(model), ...permissionArgs(ctx.config.permissionMode), PROMPT],
+    args: ["-p", ...taskToolArgs(mcpConfigPath, ctx.config.taskMcpServers === "all"), "--output-format", "json", "--session-id", sessionId, ...modelArgs(model), ...permissionArgs(ctx.config.permissionMode), PROMPT],
     cwd: workspace,
     timeoutMs: ctx.config.taskTimeoutMinutes * 60_000,
     killGraceMs: ctx.killGraceMs,

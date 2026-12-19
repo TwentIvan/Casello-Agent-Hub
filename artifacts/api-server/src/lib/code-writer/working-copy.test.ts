@@ -2,6 +2,7 @@ import { strToU8, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import { SourceTree } from "../architect/source-tree";
 import { checkPath, WorkingCopy } from "./working-copy";
+import { CODE_WRITE_MESSAGES } from "./messages";
 
 function tree(files: Record<string, string>): SourceTree {
   const e: Record<string, Uint8Array> = {};
@@ -15,6 +16,19 @@ describe("checkPath", () => {
       expect(checkPath(p), p).not.toBeNull();
     }
     expect(checkPath("src/a.ts")).toBeNull();
+  });
+
+  it("rifiuta ciò che fa eseguire codice sul Mac o in CI senza passare da un modello", () => {
+    // Configurazione di Claude Code (hook, comandi, connettori): la legge il compito successivo sul nodo
+    for (const p of [".claude/settings.json", ".claude/settings.local.json", ".claude/commands/x.md", "pacchetto/.claude/settings.json", ".mcp.json", "pacchetto/.mcp.json"]) {
+      expect(checkPath(p), p).toBe(CODE_WRITE_MESSAGES.agentConfig);
+    }
+    // Azioni composite: le eseguono i workflow
+    expect(checkPath(".github/actions/setup/action.yml")).toBe(CODE_WRITE_MESSAGES.workflows);
+    // Il resto di .github e i file dal nome simile restano scrivibili
+    for (const p of [".github/ISSUE_TEMPLATE/bug.md", "docs/.claude.md", "src/claude/a.ts", "CLAUDE.md", "mcp.json"]) {
+      expect(checkPath(p), p).toBeNull();
+    }
     expect(checkPath("a".repeat(301))).not.toBeNull();
   });
 });

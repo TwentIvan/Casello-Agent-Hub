@@ -56,6 +56,13 @@ import { enqueueTurnReason } from "./turn-queue";
 export const TASK_LIMITS: LoopLimits = { maxRounds: 8, maxActiveMs: 120_000, maxTokens: 60_000 };
 /** Limiti dei compiti dei ruoli con `code ≠ none` (spec §7). */
 export const CODE_TASK_LIMITS: LoopLimits = { maxRounds: 30, maxActiveMs: 600_000, maxTokens: 400_000 };
+/**
+ * Token di risposta di ogni chiamata al modello. Senza codice 4 000 (il dettaglio di `riferisci` arriva a 20 000 caratteri);
+ * con il codice 8 000, come il capo: con i 2 000 predefiniti `scrivi_file` si troncava già su un file di 6-8 KB. Non oltre
+ * finché il catalogo non conosce il massimo di uscita di ogni modello: un valore sopra quel massimo è un 400 del provider.
+ */
+export const TASK_COMPLETION_TOKENS = 4_000;
+export const CODE_TASK_COMPLETION_TOKENS = 8_000;
 export const MAX_RUNNING_TASKS = 3;
 export const MAX_TASK_OUTCOME = 300;
 export const MAX_TASK_DETAIL = 20_000;
@@ -605,6 +612,7 @@ async function runTaskLoop(input: TaskLoopInput): Promise<TaskResult> {
       usage,
       signal: stop.signal,
       logContext: { teamTaskId: task.id },
+      maxTokens: code ? CODE_TASK_COMPLETION_TOKENS : TASK_COMPLETION_TOKENS,
     }),
     tools,
     executeTool: roleToolExecutor(roleTools, internal),

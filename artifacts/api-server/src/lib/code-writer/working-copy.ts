@@ -1,5 +1,6 @@
 import type { SourceTree } from "../architect/source-tree";
 import { CODE_WRITE_MESSAGES } from "./messages";
+import { protectedPath } from "./protected-paths";
 
 /** Copia di lavoro di un compito con codice: modifiche in memoria sopra un albero di sola lettura (spec §5). */
 
@@ -20,7 +21,8 @@ export function checkPath(path: string): string | null {
   const segs = path.split("/");
   if (segs.some((s) => s === "" || s === "." || s === "..")) return CODE_WRITE_MESSAGES.badPath;
   if (segs[0] === ".git") return CODE_WRITE_MESSAGES.badPath;
-  if (segs[0] === ".github" && segs[1] === "workflows") return CODE_WRITE_MESSAGES.workflows;
+  const kind = protectedPath(path);
+  if (kind) return CODE_WRITE_MESSAGES[kind];
   const base = segs[segs.length - 1]!;
   if (base === ".env" || base.startsWith(".env.")) return CODE_WRITE_MESSAGES.badPath;
   return null;

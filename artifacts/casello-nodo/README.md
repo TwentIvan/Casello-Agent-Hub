@@ -88,8 +88,9 @@ Con la CLI il token si rigenera da console («Rigenera token») e si reinstalla;
 
 ## Build dell'app
 
-`bash artifacts/casello-nodo/scripts/build-app.sh` (solo macOS, Node 24 nel PATH o in `NODE_BIN`, pnpm e rete verso
-nodejs.org e npm) costruisce il bundle CommonJS (`pnpm run build:sea`, `dist/sea.cjs`), lo inietta come «single executable
+`bash artifacts/casello-nodo/scripts/build-app.sh` (solo macOS, pnpm e rete verso
+nodejs.org e npm; il Node incorporato è la versione esatta di `node-version.txt`, scaricata dallo script: alzarla solo
+dopo aver visto passare la prova di `--version` in arm64 e x64) costruisce il bundle CommonJS (`pnpm run build:sea`, `dist/sea.cjs`), lo inietta come «single executable
 application» negli eseguibili ufficiali di Node per arm64 e x64 (verificati con `SHASUMS256.txt`), li unisce con `lipo` in
 un binario universale con firma ad-hoc, prova `--version` nelle due architetture e scrive in `docker/nodo-downloads/`
 `Botcave-Nodo-<versione>.zip` (l'app), `casello-nodo-<versione>` (il binario per gli aggiornamenti) e `nodo-manifest.json`

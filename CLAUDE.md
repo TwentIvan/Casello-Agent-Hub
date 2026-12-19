@@ -161,7 +161,7 @@ Lingua: italiano per commenti, documentazione, issue e messaggi di commit. Codic
   `artifacts/casello-nodo/dist/index.mjs`, richiesto da `casello-nodo install`)
 - `pnpm --filter @workspace/casello-collaudo run test` / `run build` — test e build del programma del runner di collaudo (la build produce `dist/casello-collaudo.mjs`, la copia
   `casello-collaudo-<versione>.mjs` e `collaudo-manifest.json`, servite da `casello-web` sotto `/downloads/collaudo/`)
-- `bash artifacts/casello-nodo/scripts/build-app.sh` — build di Botcave Nodo per Mac (solo macOS, Node 24, rete verso nodejs.org e npm): app zippata,
+- `bash artifacts/casello-nodo/scripts/build-app.sh` — build di Botcave Nodo per Mac (solo macOS, rete verso nodejs.org e npm; il Node incorporato è quello di `artifacts/casello-nodo/node-version.txt`): app zippata,
   binario universale e `nodo-manifest.json` in `docker/nodo-downloads/` (in CI lo fa il job `build-nodo`)
 - `pnpm run typecheck` — typecheck di tutti i package (da far passare prima di ogni commit)
 - `pnpm run build` — typecheck + build
@@ -2540,7 +2540,8 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   heartbeat. Un nodo disattivato non si riattiva: la console dice «per usare di nuovo questo Mac apri Botcave Nodo e scegli Ricollega (crea un nodo nuovo)». «Rigenera
   token» della console resta per i nodi della CLI.
 - **Build e distribuzione** (`scripts/build-app.sh`, job `build-nodo` di `deploy.yml`, vedi "Deploy"): `pnpm run build:sea` (bundle CJS), blob SEA iniettato con `postject`
-  negli eseguibili ufficiali di Node 24 `darwin-arm64` e `darwin-x64` (scaricati da nodejs.org e verificati con `SHASUMS256.txt`), `lipo` universale, firma ad-hoc, prova di
+  negli eseguibili ufficiali di Node 24 `darwin-arm64` e `darwin-x64` (scaricati da nodejs.org e verificati con `SHASUMS256.txt`; versione esatta fissata in `artifacts/casello-nodo/node-version.txt`, oggi `v24.22.3`, e usata anche per generare il blob: non dipende dal Node del runner.
+  Con la `v24.24.0` `postject` rompe la parte x64, «unsupported thread-local, larger than 4GB»: la versione si alza a mano e decide la prova di `--version`), `lipo` universale, firma ad-hoc, prova di
   `--version` in arm64 e x64 (Rosetta). Escono `Botcave-Nodo-<versione>.zip`, `casello-nodo-<versione>` e `nodo-manifest.json` `{version, minVersion, binary: {file, sha256,
   size}, app: {…}}`; `minVersion` da `artifacts/casello-nodo/min-version.txt` (oggi `0.2.0`: i nodi della CLI 0.2.0 continuano a prendere lavoro), la versione da
   `package.json` (oggi `0.5.1`). **Ogni modifica a `artifacts/casello-nodo/src` richiede di alzare `version` in

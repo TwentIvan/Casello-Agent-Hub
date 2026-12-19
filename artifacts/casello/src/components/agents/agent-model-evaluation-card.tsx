@@ -57,7 +57,7 @@ export function AgentModelEvaluationCard({ agent }: { agent: Agent }) {
       </CardHeader>
       <CardContent className="space-y-4">
         {evaluation.isError ? (
-          <p className="text-sm text-destructive">Impossibile calcolare la valutazione: {apiErrorMessage(evaluation.error)}</p>
+          <p className="text-sm text-danger">Impossibile calcolare la valutazione: {apiErrorMessage(evaluation.error)}</p>
         ) : evaluation.isLoading || !data ? (
           <Skeleton className="h-20 w-full" />
         ) : (
@@ -126,6 +126,7 @@ export function AgentModelEvaluationCard({ agent }: { agent: Agent }) {
         onOpenChange={setOpen}
         title={`Usare «${choice?.name ?? ""}» per «${agent.name}»?`}
         description="Le prossime run partiranno con questo modello e saranno pagate dal suo account. La stima vale per run simili a quelle lette."
+        variant="default"
         confirmLabel="Usa questo modello"
         pendingLabel="Cambio in corso…"
         pending={updateAgent.isPending}

@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Link } from "wouter";
 import { CircleDot, FileDown, Play } from "lucide-react";
 import { getGetAppPlanQueryKey, useGetAppPlan, type AnalysisChapter } from "@workspace/api-client-react";
+import { EmptyState } from "@/components/empty-state";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ExportDialog } from "@/components/analysis/export-dialog";
@@ -43,14 +44,12 @@ export function PlanList({ appId, appName }: { appId: number; appName: string })
   }, [plan.data]);
 
   if (plan.isError) {
-    return <p className="text-sm text-destructive">Impossibile caricare il piano: {apiErrorMessage(plan.error)}</p>;
+    return <p className="text-sm text-danger">Impossibile caricare il piano: {apiErrorMessage(plan.error)}</p>;
   }
   if (!plan.data) return <Skeleton className="h-40 w-full" />;
   if (plan.data.analysisId === null) {
     return (
-      <p className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
-        Nessuna analisi completata: avvia l'analisi dell'app per avere un piano.
-      </p>
+      <EmptyState>Nessuna analisi completata: avvia l'analisi dell'app per avere un piano.</EmptyState>
     );
   }
   if (sections.groups.length === 0) {
@@ -103,7 +102,7 @@ export function PlanList({ appId, appName }: { appId: number; appName: string })
           </p>
         )}
         {selectedCount > MAX_ISSUES_PER_REQUEST && (
-          <p className="text-right text-xs text-destructive">
+          <p className="text-right text-xs text-danger">
             Al massimo {MAX_ISSUES_PER_REQUEST} voci per volta: deselezionane qualcuna.
           </p>
         )}

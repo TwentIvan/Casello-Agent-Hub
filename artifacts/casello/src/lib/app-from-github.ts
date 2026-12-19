@@ -38,3 +38,57 @@ export function unregisteredRepos(repos: GithubRepo[], apps: Pick<App, "sourceRe
     .filter((r) => !taken.has(r.fullName.toLowerCase()))
     .sort((a, b) => a.fullName.localeCompare(b.fullName));
 }
+
+/**
+ * Perché l'elenco dei repository da collegare è vuoto. I casi chiedono azioni diverse: collegare GitHub, installare
+ * l'App GitHub, dare all'installazione i repository, oppure nulla (sono già tutti App).
+ */
+export type NoRepoReason =
+  | "loading"
+  | "github_disabled"
+  | "github_not_linked"
+  | "repos_error"
+  | "no_installation"
+  | "no_visible_repos"
+  | "all_registered";
+
+export interface NoRepoInput {
+  /** Utente corrente: `undefined` finché non è letto. */
+  user: { githubEnabled: boolean; githubLinked: boolean } | undefined;
+  /** Numero di installazioni dell'App GitHub dell'utente: `undefined` se non (ancora) note. */
+  installations: number | undefined;
+  /** Vero se la lettura delle installazioni è finita (anche in errore). */
+  installationsSettled: boolean;
+  /** Repository visibili all'utente (tutti, anche già collegati): `undefined` se non (ancora) letti. */
+  repos: number | undefined;
+  reposError: boolean;
+  /** Vero se l'elenco delle App è letto (o la lettura è fallita). */
+  appsSettled: boolean;
+}
+
+/** Motivo dello stato vuoto del modulo «Da GitHub»; da chiamare solo quando non c'è nessun repository da proporre. */
+export function noRepoReason(input: NoRepoInput): NoRepoReason {
+  if (!input.user) return "loading";
+  if (!input.user.githubEnabled) return "github_disabled";
+  if (!input.user.githubLinked) return "github_not_linked";
+  const reposSettled = input.repos !== undefined || input.reposError;
+  if (!reposSettled || !input.installationsSettled || !input.appsSettled) return "loading";
+  // Senza installazioni l'elenco dei repository è vuoto per forza: conta questo, non l'eventuale errore dei repository
+  if (input.installations === 0) return "no_installation";
+  if (input.reposError) return "repos_error";
+  // Installazione senza repository, o con l'accesso ai repository non ancora verificato (si ricollega GitHub)
+  if (input.repos === 0) return "no_visible_repos";
+  return "all_registered";
+}
+
+/** Testo dello stato vuoto (per `repos_error` si mostra invece il messaggio dell'API). */
+export const NO_REPO_TEXT: Record<Exclude<NoRepoReason, "repos_error">, string> = {
+  loading: "Leggo i repository dell'App GitHub…",
+  github_disabled: "GitHub non è configurato su questo Botcave: registra l'app con «A mano».",
+  github_not_linked: "Il tuo account non è collegato a GitHub: collegalo, poi installa l'App GitHub di Botcave sui repository da usare.",
+  no_installation:
+    "L'App GitHub di Botcave non è installata su nessun tuo account né organizzazione: installala e scegli i repository da rendere disponibili.",
+  no_visible_repos:
+    "L'App GitHub è installata ma nessun repository risulta accessibile: aggiungi i repository all'installazione su GitHub, poi ricollega GitHub per aggiornare l'accesso.",
+  all_registered: "Nessun repository da collegare: quelli raggiungibili dall'App GitHub sono già tutti App di Botcave.",
+};

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { budgetError, canActivate, cycleLed, needsConsent, roundStatusLed } from "./evolution-consent";
+import { budgetError, canActivate, cycleLed, cyclePollMs, needsConsent, roundStatusLed } from "./evolution-consent";
 
 const base = { accepted: true, typedSlug: "the-hub-up", appSlug: "the-hub-up" };
 
@@ -67,6 +67,25 @@ describe("cycleLed", () => {
     expect(cycleLed({ status: "paused", pausedReason: "fermato dall'utente", openRound: round("awaiting_release") })).toBe("ask");
     expect(cycleLed({ status: "active", pausedReason: null, openRound: round("implementing") })).toBe("work");
     expect(cycleLed({ status: "paused", pausedReason: "fermato dall'utente", openRound: round("implementing") })).toBe("idle");
+  });
+});
+
+describe("cyclePollMs", () => {
+  const open = { id: 1, number: 1, status: "analyzing", analysisId: null, itemIds: [], outcome: null, startedAt: "", finishedAt: null, teamInstanceId: null, workId: null, releaseActionNumber: null, rejectionNote: null } as const;
+
+  it("senza ciclo o in pausa senza giri aperti: nessun aggiornamento", () => {
+    expect(cyclePollMs(null)).toBe(false);
+    expect(cyclePollMs(undefined)).toBe(false);
+    expect(cyclePollMs({ status: "paused", openRound: null })).toBe(false);
+  });
+
+  it("ciclo attivo in attesa del prossimo giro: ogni 30 s", () => {
+    expect(cyclePollMs({ status: "active", openRound: null })).toBe(30_000);
+  });
+
+  it("giro aperto: ogni 5 s, anche con il ciclo in pausa", () => {
+    expect(cyclePollMs({ status: "active", openRound: open })).toBe(5_000);
+    expect(cyclePollMs({ status: "paused", openRound: open })).toBe(5_000);
   });
 });
 

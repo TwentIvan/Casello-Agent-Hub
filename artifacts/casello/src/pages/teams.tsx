@@ -3,6 +3,7 @@ import { useLocation } from "wouter";
 import { Plus } from "lucide-react";
 import {
   type ListTeamInstancesParams,
+  type TeamInstance,
   type TeamInstanceStatus,
   getListAppsQueryKey,
   getListTeamInstancesQueryKey,
@@ -14,10 +15,23 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { EmptyState } from "@/components/empty-state";
+import { PageHeader } from "@/components/layout/page-header";
+import { ListCard, ListCards } from "@/components/list-card";
 import { NewTeamDialog } from "@/components/teams/new-team-dialog";
 import { TEAM_STATUS_LABELS, TeamStatusBadge } from "@/components/teams/team-status";
 import { apiErrorMessage } from "@/lib/api-errors";
 import { formatRelative } from "@/lib/format";
+import { cn } from "@/lib/utils";
+
+/** Il lavoro di riferimento su una riga: lo usano la tabella e le schede del telefono. */
+function workLabel(team: TeamInstance): string {
+  return `${team.ref.appName} · ${team.ref.type} ${team.ref.id}${team.ref.title ? ` — ${team.ref.title}` : ""}`;
+}
+
+function templateLabel(team: TeamInstance): string {
+  return team.template ? `${team.template.name} · v${team.template.version}` : "—";
+}
 
 export default function TeamsPage() {
   const [, navigate] = useLocation();
@@ -31,23 +45,21 @@ export default function TeamsPage() {
   };
   const list = useListTeamInstances(params, { query: { queryKey: getListTeamInstancesQueryKey(params) } });
   const teams = list.data ?? [];
+  // Con delle righe da mostrare, sotto i 768 px al posto della tabella c'è l'elenco di schede.
+  const hasRows = !list.isError && !list.isLoading && teams.length > 0;
 
   return (
     <div className="mx-auto max-w-screen-2xl space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-h2">Squadre</h2>
-          <p className="text-sm text-muted-foreground">
-            Squadre al lavoro su un incarico preciso, copiate da un modello e specializzate.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
+      <PageHeader
+        title="Squadre"
+        description="Squadre al lavoro su un incarico preciso, copiate da un modello e specializzate."
+        actions={
           <Button onClick={() => setCreating(true)}>
             <Plus />
             Nuova squadra
           </Button>
-        </div>
-      </div>
+        }
+      />
       <div className="flex flex-wrap items-center gap-2">
         <Select value={status} onValueChange={(v) => setStatus(v as TeamInstanceStatus | "all")}>
           <SelectTrigger className="w-44" aria-label="Filtra per stato">
@@ -76,10 +88,28 @@ export default function TeamsPage() {
           </SelectContent>
         </Select>
       </div>
-      <Card>
+      {hasRows && (
+        <ListCards label="Squadre">
+          {teams.map((t) => (
+            <ListCard
+              key={t.id}
+              href={`/teams/${t.id}`}
+              title={t.name}
+              status={<TeamStatusBadge status={t.status} />}
+              fields={[
+                { label: "Lavoro", value: workLabel(t) },
+                { label: "Modello", value: templateLabel(t) },
+                { label: "Ruoli", value: t.roles.length, mono: true },
+                { label: "Aggiornata", value: formatRelative(t.updatedAt) },
+              ]}
+            />
+          ))}
+        </ListCards>
+      )}
+      <Card className={cn(hasRows && "hidden md:block")}>
         <CardContent className="p-0">
           {list.isError ? (
-            <p className="p-6 text-sm text-destructive">Impossibile caricare le squadre: {apiErrorMessage(list.error)}</p>
+            <p className="p-6 text-sm text-danger">Impossibile caricare le squadre: {apiErrorMessage(list.error)}</p>
           ) : list.isLoading ? (
             <div className="space-y-2 p-4">
               {Array.from({ length: 3 }, (_, i) => (
@@ -87,7 +117,7 @@ export default function TeamsPage() {
               ))}
             </div>
           ) : teams.length === 0 ? (
-            <p className="px-4 py-12 text-center text-sm text-muted-foreground">Nessuna squadra trovata.</p>
+            <EmptyState bare>Nessuna squadra trovata.</EmptyState>
           ) : (
             <Table className="table-fixed">
               <TableHeader>
@@ -102,7 +132,7 @@ export default function TeamsPage() {
               </TableHeader>
               <TableBody>
                 {teams.map((t) => {
-                  const work = `${t.ref.appName} · ${t.ref.type} ${t.ref.id}${t.ref.title ? ` — ${t.ref.title}` : ""}`;
+                  const work = workLabel(t);
                   return (
                     <TableRow
                       key={t.id}
@@ -118,7 +148,7 @@ export default function TeamsPage() {
                         {work}
                       </TableCell>
                       <TableCell className="hidden truncate text-muted-foreground lg:table-cell">
-                        {t.template ? `${t.template.name} · v${t.template.version}` : "—"}
+                        {templateLabel(t)}
                       </TableCell>
                       <TableCell className="font-mono tabular-nums">{t.roles.length}</TableCell>
                       <TableCell>

@@ -303,3 +303,16 @@
     inset: -1px;
   }
 }
+
+/*
+ * Icone (manuale d'identità, «Icone»): linea semplice, tratto 1,5 px, angoli vivi. Le icone di lucide nascono con tratto 2
+ * e angoli tondi: si correggono qui, una volta per tutte. `non-scaling-stroke` tiene il tratto a 1,5 px a ogni misura.
+ */
+.lucide {
+  stroke-width: 1.5;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+}
+.lucide * {
+  vector-effect: non-scaling-stroke;
+}

@@ -2,7 +2,6 @@ import { useMemo, useRef, useState, type MutableRefObject } from "react";
 import { usePanelSubject } from "@/components/panel/panel-context";
 import { Link, useLocation, useParams } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft } from "lucide-react";
 import {
   ApiError,
   type TeamTemplate,
@@ -32,6 +31,9 @@ import { RoleLinksEditor } from "@/components/teams/role-links-editor";
 import { type LinkDraft, linksFromApi, linksToApi, pruneDraftLinks } from "@/lib/role-links";
 import { useToast } from "@/hooks/use-toast";
 import { apiErrorMessage } from "@/lib/api-errors";
+import { usePageCrumbs } from "@/components/layout/page-crumbs";
+import { SECTION_LABELS } from "@/lib/crumbs";
+import { Led } from "@/components/brand/led";
 
 function toInput(name: string, description: string, roles: RoleDraft[], links: LinkDraft[] | TeamRoleLink[], fromApi = false): TeamTemplateInput {
   const keyed = withKeys(roles);
@@ -114,7 +116,7 @@ function TemplateEditor({ template, dirtyRef }: { template?: TeamTemplate; dirty
               <Badge variant="outline">
                 {template.instanceCount === 1 ? "1 squadra" : `${template.instanceCount} squadre`}
               </Badge>
-              {template.archived && <Badge variant="secondary">Archiviato</Badge>}
+              {template.archived && <Led state="idle" label="Archiviato" />}
             </div>
           )}
         </div>
@@ -224,22 +226,21 @@ export default function TeamTemplateDetailPage() {
       : null,
     hasUnsavedChanges: () => dirtyRef.current,
   });
+  usePageCrumbs(
+    t || isNew
+      ? [{ label: SECTION_LABELS.teamTemplates, href: "/team-templates" }, { label: t ? t.name : "Nuovo modello" }]
+      : null,
+  );
   const notFound = (!isNew && !Number.isInteger(id)) || (template.error instanceof ApiError && template.error.status === 404);
 
   return (
     <div className="mx-auto max-w-screen-xl space-y-6">
-      <Button variant="ghost" size="sm" asChild className="-ml-2">
-        <Link href="/team-templates">
-          <ArrowLeft />
-          Tutti i modelli
-        </Link>
-      </Button>
       {isNew ? (
         <TemplateEditor />
       ) : notFound ? (
         <p className="text-sm text-muted-foreground">Modello non trovato.</p>
       ) : template.isError ? (
-        <p className="text-sm text-destructive">Impossibile caricare il modello: {apiErrorMessage(template.error)}</p>
+        <p className="text-sm text-danger">Impossibile caricare il modello: {apiErrorMessage(template.error)}</p>
       ) : !t ? (
         <Skeleton className="h-48 w-full" />
       ) : (

@@ -42,7 +42,7 @@ export function ToolPicker({ exclude, onPick, disabled }: ToolPickerProps) {
       </PopoverTrigger>
       <PopoverContent className="w-80 space-y-2 p-2" align="start">
         {apps.isError ? (
-          <p className="text-sm text-destructive">Impossibile caricare le app: {apiErrorMessage(apps.error)}</p>
+          <p className="text-sm text-danger">Impossibile caricare le app: {apiErrorMessage(apps.error)}</p>
         ) : (
           <Select value={appId === null ? "" : String(appId)} onValueChange={(v) => setAppId(Number(v))}>
             <SelectTrigger aria-label="App dello strumento">
@@ -62,7 +62,7 @@ export function ToolPicker({ exclude, onPick, disabled }: ToolPickerProps) {
             <CommandInput placeholder="Cerca uno strumento…" />
             <CommandList>
               {tools.isError ? (
-                <p className="p-3 text-sm text-destructive">
+                <p className="p-3 text-sm text-danger">
                   Impossibile caricare gli strumenti: {apiErrorMessage(tools.error)}
                 </p>
               ) : tools.isLoading ? (

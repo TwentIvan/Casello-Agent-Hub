@@ -4,14 +4,18 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   getGetAppBootstrapConfigQueryKey,
   getGetCharacterSettingsQueryKey,
+  getGetCurrentUserQueryKey,
   getGetDashboardStatsQueryKey,
   getListAnalysesQueryKey,
   getListAppsQueryKey,
+  getListGithubInstallationsQueryKey,
   getListGithubReposQueryKey,
   useCreateApp,
   useGetAppBootstrapConfig,
   useGetCharacterSettings,
+  useGetCurrentUser,
   useListApps,
+  useListGithubInstallations,
   useListGithubRepos,
   useStartAnalysis,
 } from "@workspace/api-client-react";
@@ -26,7 +30,16 @@ import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
 import { apiErrorMessage } from "@/lib/api-errors";
 import { DEFAULT_BASE_DOMAIN } from "@/lib/app-bootstrap";
-import { appNameFromRepo, repoKey, slugPreview, suggestedBaseUrl, unregisteredRepos } from "@/lib/app-from-github";
+import {
+  NO_REPO_TEXT,
+  appNameFromRepo,
+  noRepoReason,
+  repoKey,
+  slugPreview,
+  suggestedBaseUrl,
+  unregisteredRepos,
+} from "@/lib/app-from-github";
+import { GITHUB_LINK_URL } from "@/lib/auth";
 
 /**
  * Modulo «Da GitHub» della nuova app (onboarding guidato, issue #111): dal repository scelto propone nome, slug, base URL e
@@ -38,7 +51,14 @@ export function AppFromGithubForm({ onDone, onCancel }: { onDone: () => void; on
   const [, navigate] = useLocation();
   const config = useGetAppBootstrapConfig({ query: { queryKey: getGetAppBootstrapConfigQueryKey() } });
   const baseDomain = config.data?.baseDomain ?? DEFAULT_BASE_DOMAIN;
-  const repos = useListGithubRepos({ query: { queryKey: getListGithubReposQueryKey() } });
+  // Le letture di GitHub servono solo con GitHub configurato e collegato all'account (come nella pagina Account)
+  const me = useGetCurrentUser({ query: { queryKey: getGetCurrentUserQueryKey() } });
+  const githubLinked = me.data?.identities.some((identity) => identity.provider === "github") ?? false;
+  const githubReady = (me.data?.githubEnabled ?? false) && githubLinked;
+  const repos = useListGithubRepos({ query: { queryKey: getListGithubReposQueryKey(), enabled: githubReady } });
+  const installations = useListGithubInstallations({
+    query: { queryKey: getListGithubInstallationsQueryKey(), enabled: githubReady },
+  });
   const apps = useListApps({ query: { queryKey: getListAppsQueryKey() } });
   const characterSettings = useGetCharacterSettings({ query: { queryKey: getGetCharacterSettingsQueryKey() } });
   const defaultModelId = useDefaultAiModelId();
@@ -54,7 +74,18 @@ export function AppFromGithubForm({ onDone, onCancel }: { onDone: () => void; on
 
   const candidates = unregisteredRepos(repos.data ?? [], apps.data ?? []);
   const chosen = candidates.find((r) => repoKey(r) === key) ?? null;
-  const loaded = (repos.data !== undefined || repos.isError) && (apps.data !== undefined || apps.isError);
+  // Perché non c'è nessun repository da proporre: ogni caso ha il suo testo e il suo pulsante
+  const empty = noRepoReason({
+    user: me.data ? { githubEnabled: me.data.githubEnabled, githubLinked } : undefined,
+    installations: installations.data?.installations.length,
+    installationsSettled: installations.data !== undefined || installations.isError,
+    repos: repos.data?.length,
+    reposError: repos.isError,
+    appsSettled: apps.data !== undefined || apps.isError,
+  });
+  const installUrl = installations.data?.installUrl;
+  // Con una sola installazione si va dritti alla sua pagina su GitHub, dove si scelgono i repository
+  const manageUrl = installations.data?.installations.length === 1 ? installations.data.installations[0].manageUrl : installUrl;
 
   // Scegliendo un repository si ripropongono nome, base URL e branch (si correggono dopo)
   const chooseRepo = (next: string) => {
@@ -150,17 +181,33 @@ export function AppFromGithubForm({ onDone, onCancel }: { onDone: () => void; on
         ) : (
           <div className="space-y-2 rounded-md border p-3 text-sm">
             <p className="text-muted-foreground">
-              {!loaded
-                ? "Leggo i repository dell'App GitHub…"
-                : repos.isError
-                  ? `Repository non disponibili: ${apiErrorMessage(repos.error)}`
-                  : "Nessun repository da collegare: quelli raggiungibili dall'App GitHub sono già tutti App di Botcave."}
+              {empty === "repos_error" ? `Repository non disponibili: ${apiErrorMessage(repos.error)}` : NO_REPO_TEXT[empty]}
             </p>
-            {loaded && (
-              <Button asChild variant="outline" size="sm">
-                <a href="/api/auth/github/link">Ricollega GitHub</a>
-              </Button>
-            )}
+            <div className="flex flex-wrap gap-2">
+              {empty === "github_not_linked" && (
+                <Button asChild size="sm">
+                  <a href={GITHUB_LINK_URL}>Collega GitHub</a>
+                </Button>
+              )}
+              {/* Stessa scheda: GitHub torna al callback, che riporta alla pagina Account */}
+              {empty === "no_installation" && installUrl && (
+                <Button asChild size="sm">
+                  <a href={installUrl}>Installa l'App GitHub di Botcave</a>
+                </Button>
+              )}
+              {empty === "no_visible_repos" && manageUrl && (
+                <Button asChild variant="outline" size="sm">
+                  <a href={manageUrl} target="_blank" rel="noopener noreferrer">
+                    Gestisci su GitHub
+                  </a>
+                </Button>
+              )}
+              {(empty === "no_visible_repos" || empty === "all_registered" || empty === "repos_error") && (
+                <Button asChild variant="outline" size="sm">
+                  <a href={GITHUB_LINK_URL}>Ricollega GitHub</a>
+                </Button>
+              )}
+            </div>
           </div>
         )}
         <p className="text-xs text-muted-foreground">Solo i repository dell'App GitHub non ancora collegati a un'App.</p>

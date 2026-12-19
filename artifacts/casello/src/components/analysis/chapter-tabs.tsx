@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { FileDown } from "lucide-react";
 import type { AnalysisChapter, AnalysisItem } from "@workspace/api-client-react";
+import { EmptyState } from "@/components/empty-state";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ExportDialog } from "@/components/analysis/export-dialog";
@@ -102,7 +103,7 @@ function EvolutionList({ items, appId }: { items: AnalysisItem[]; appId: number 
 
 function ChapterList({ chapter, items, appId }: { chapter: AnalysisChapter; items: AnalysisItem[]; appId: number }) {
   if (items.length === 0) {
-    return <p className="py-8 text-center text-sm text-muted-foreground">Nessun elemento in questo capitolo.</p>;
+    return <EmptyState>Nessun elemento in questo capitolo.</EmptyState>;
   }
   if (chapter === "completion") return <CompletionList items={items} appId={appId} />;
   if (chapter === "evolution") return <EvolutionList items={items} appId={appId} />;

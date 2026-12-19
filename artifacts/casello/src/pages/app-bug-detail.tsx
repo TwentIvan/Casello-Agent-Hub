@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { Link, useParams } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft } from "lucide-react";
 import {
   AdminBugCloseStatus,
   ApiError,
@@ -23,6 +22,8 @@ import { useToast } from "@/hooks/use-toast";
 import { apiErrorMessage } from "@/lib/api-errors";
 import { BUG_STATUS_LABELS, bugStatusLed } from "@/lib/bug-status";
 import { formatRelative } from "@/lib/format";
+import { usePageCrumbs } from "@/components/layout/page-crumbs";
+import { SECTION_LABELS } from "@/lib/crumbs";
 
 const FINAL = new Set(["fixed", "not_a_bug", "duplicate", "rejected"]);
 const AUTHORS = { reporter: "Utente", lead: "Responsabile", owner: "Tu" } as const;
@@ -70,18 +71,17 @@ export default function AppBugDetailPage() {
     },
   });
 
+  usePageCrumbs(
+    app.data
+      ? [{ label: SECTION_LABELS.apps, href: "/apps" }, { label: app.data.name, href: `/apps/${appId}` }, { label: `Segnalazione #${number}` }]
+      : null,
+  );
   const notFound = !valid || (bug.error instanceof ApiError && bug.error.status === 404);
   const d = bug.data;
   const final = d ? FINAL.has(d.status) : false;
 
   return (
     <div className="mx-auto max-w-screen-xl space-y-6">
-      <Button variant="ghost" size="sm" asChild className="-ml-2">
-        <Link href={valid ? `/apps/${appId}` : "/apps"}>
-          <ArrowLeft />
-          {app.data ? app.data.name : "Tutte le app"}
-        </Link>
-      </Button>
       {notFound ? (
         <p className="text-sm text-ink-muted">Segnalazione non trovata.</p>
       ) : bug.isError ? (

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { type AuditEvent, getListAuditEventsQueryKey, useListAuditEvents } from "@workspace/api-client-react";
+import { EmptyState } from "@/components/empty-state";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -33,7 +34,7 @@ function EventRow({ event }: { event: AuditEvent }) {
 function EventsPage({ before, last, onMore }: { before: number | undefined; last: boolean; onMore: (next: number) => void }) {
   const params = { limit: PAGE, ...(before !== undefined ? { before } : {}) };
   const page = useListAuditEvents(params, { query: { queryKey: getListAuditEventsQueryKey(params) } });
-  if (page.isError) return <p className="p-3 text-sm text-destructive">Impossibile caricare il registro: {apiErrorMessage(page.error)}</p>;
+  if (page.isError) return <p className="p-3 text-sm text-danger">Impossibile caricare il registro: {apiErrorMessage(page.error)}</p>;
   if (!page.data) return <Skeleton className="m-3 h-12" />;
   const next = page.data.nextBefore;
   return (
@@ -69,7 +70,7 @@ export function AuditEventsSection() {
       </CardHeader>
       <CardContent>
         {empty ? (
-          <p className="text-sm text-muted-foreground">Ancora nessuna azione registrata.</p>
+          <EmptyState bare>Ancora nessuna azione registrata.</EmptyState>
         ) : (
           <ul className="max-h-[32rem] divide-y overflow-y-auto rounded-md border">
             {cursors.map((before, i) => (

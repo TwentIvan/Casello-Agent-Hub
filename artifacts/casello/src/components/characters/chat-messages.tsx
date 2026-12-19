@@ -58,7 +58,7 @@ export function ChatMessages({
                 className={cn(
                   "min-w-0 max-w-[90%] rounded-lg px-3 py-2",
                   m.role === "user" ? "bg-surface-2 text-ink" : "bg-muted",
-                  m.error && "border border-destructive bg-destructive/10 text-destructive",
+                  m.error && "border border-destructive bg-destructive/10 text-danger",
                 )}
               >
                 {m.role === "user" ? (

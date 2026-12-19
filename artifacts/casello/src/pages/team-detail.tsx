@@ -2,7 +2,7 @@ import { type MutableRefObject, useEffect, useMemo, useRef, useState } from "rea
 import { usePanelSubject } from "@/components/panel/panel-context";
 import { Link, useParams } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, FolderSearch } from "lucide-react";
+import { FolderSearch } from "lucide-react";
 import {
   ApiError,
   type TeamInstance,
@@ -54,7 +54,7 @@ import { LEAD_MESSAGE_INPUT_ID, LeadMessageCard } from "@/components/teams/lead-
 import { LeadThread } from "@/components/teams/lead-thread";
 import { PlanApprovalCards } from "@/components/teams/plan-approval-card";
 import { PlanCard } from "@/components/teams/plan-card";
-import { TEAM_POLL_MS, TeamActivity, type TeamWorkState, useTeamWork } from "@/components/teams/team-activity";
+import { TeamActivity, type TeamWorkState, useTeamWork } from "@/components/teams/team-activity";
 import { TeamBudgetCard } from "@/components/teams/team-budget";
 import { TeamAttachments } from "@/components/teams/team-attachments";
 import { NodeFolderPicker } from "@/components/teams/node-folder-picker";
@@ -66,6 +66,8 @@ import type { TeamTab } from "@/lib/team-status-bar";
 import { useToast } from "@/hooks/use-toast";
 import { apiErrorMessage } from "@/lib/api-errors";
 import { formatRelative } from "@/lib/format";
+import { usePageCrumbs } from "@/components/layout/page-crumbs";
+import { SECTION_LABELS } from "@/lib/crumbs";
 
 function toSave(
   name: string,
@@ -109,9 +111,9 @@ interface TeamSession {
  * tornano fermi si rileggono una volta PLAN, turni, compiti, bollettino e coda; il polling prosegue ancora per il periodo
  * di grazia, perché il turno del capo che segue un compito finito viene accodato subito dopo.
  */
-function useTeamSession(teamId: number): TeamSession {
+function useTeamSession(teamId: number, status: TeamInstance["status"]): TeamSession {
   const queryClient = useQueryClient();
-  const work = useTeamWork(teamId);
+  const work = useTeamWork(teamId, status);
   const [leadText, setLeadText] = useState("");
   const [tab, setTab] = useState<TeamTab>("overview");
   const plan = useGetTeamPlan(teamId, { query: { queryKey: getGetTeamPlanQueryKey(teamId) } });
@@ -167,7 +169,7 @@ function TeamOverview({ team }: { team: TeamInstance }) {
 
 /** Squadra caricata: la sessione resta, l'editor si rimonta a ogni salvataggio e riparte dallo stato salvato. */
 function TeamDetail({ team }: { team: TeamInstance }) {
-  const session = useTeamSession(team.id);
+  const session = useTeamSession(team.id, team.status);
   // il pannello dei personaggi è globale: accettare una scheda cambia `updatedAt` e rimonta l'editor, ma non chiude la conversazione
   const dirtyRef = useRef(false);
   usePanelSubject({
@@ -208,7 +210,8 @@ function TeamEditor({
   const [savingAsTemplate, setSavingAsTemplate] = useState(false);
   const closed = team.status === "closed";
   const { work } = session;
-  const poll = work.polling ? TEAM_POLL_MS : false;
+  // 5 s con lavoro in corso, 20 s di fondo per una squadra attiva (CI, merge, collaudo), mai in bozza o chiusa
+  const poll = work.pollMs;
   const usedTaskIds = useMemo(() => (work.tasks.data ?? []).map((t) => t.planTaskId), [work.tasks.data]);
   // Il codice ai ruoli si dà solo se l'App di riferimento ha il repository collegato tramite l'App GitHub; finché l'App
   // non è letta (o la lettura fallisce) la tendina resta attiva: decide comunque il server al salvataggio
@@ -336,7 +339,7 @@ function TeamEditor({
           </Button>
           {!closed && (
             <Button variant="outline" onClick={() => setConfirm("close")}>
-              Chiudi
+              Chiudi la squadra
             </Button>
           )}
         </div>
@@ -509,6 +512,7 @@ function TeamEditor({
             )}
           </>
         }
+        variant="default"
         confirmLabel={activateLabel(readinessData)}
         pendingLabel="Attivazione…"
         pending={activate.isPending}
@@ -523,7 +527,7 @@ function TeamEditor({
             ? "Una squadra chiusa non si riapre e non si modifica più: le modifiche non salvate vanno perse."
             : "Una squadra chiusa non si riapre e non si modifica più."
         }
-        confirmLabel="Chiudi"
+        confirmLabel="Chiudi la squadra"
         pendingLabel="Chiusura…"
         pending={close.isPending}
         onConfirm={() => close.mutate({ id: team.id })}
@@ -539,20 +543,15 @@ export default function TeamDetailPage() {
   const valid = Number.isInteger(id);
   const team = useGetTeamInstance(id, { query: { queryKey: getGetTeamInstanceQueryKey(id), enabled: valid } });
   const t = team.data;
+  usePageCrumbs(t ? [{ label: SECTION_LABELS.teams, href: "/teams" }, { label: t.name }] : null);
   const notFound = !valid || (team.error instanceof ApiError && team.error.status === 404);
 
   return (
     <div className="mx-auto max-w-screen-xl space-y-6">
-      <Button variant="ghost" size="sm" asChild className="-ml-2">
-        <Link href="/teams">
-          <ArrowLeft />
-          Tutte le squadre
-        </Link>
-      </Button>
       {notFound ? (
         <p className="text-sm text-muted-foreground">Squadra non trovata.</p>
       ) : team.isError ? (
-        <p className="text-sm text-destructive">Impossibile caricare la squadra: {apiErrorMessage(team.error)}</p>
+        <p className="text-sm text-danger">Impossibile caricare la squadra: {apiErrorMessage(team.error)}</p>
       ) : !t ? (
         <Skeleton className="h-48 w-full" />
       ) : (

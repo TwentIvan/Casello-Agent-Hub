@@ -26,7 +26,14 @@ export function WebhookUrlDialog({ url, onClose }: { url: string | null; onClose
 
   return (
     <Dialog open={url !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-lg">
+      {/* L'indirizzo si vede una sola volta: si chiude solo con «Chiudi», non con Esc o un clic fuori */}
+      <DialogContent
+        className="max-w-lg"
+        hideClose
+        onEscapeKeyDown={(e) => e.preventDefault()}
+        onPointerDownOutside={(e) => e.preventDefault()}
+        onInteractOutside={(e) => e.preventDefault()}
+      >
         <DialogHeader>
           <DialogTitle>Indirizzo del webhook</DialogTitle>
           <DialogDescription>

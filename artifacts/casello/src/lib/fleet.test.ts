@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FleetAgent } from "@workspace/api-client-react";
-import { filterFleet, finishedRunsText, fleetIssuesText, fleetLimitsError, formatSuccessRate } from "./fleet";
+import { filterFleet, finishedRunsText, fleetCostText, fleetIssuesText, fleetLimitsError, formatSuccessRate } from "./fleet";
 
 const agent = (over: Partial<FleetAgent>): FleetAgent =>
   ({ agentId: 1, appId: 1, health: "healthy", issues: [], succeeded24h: 0, failed24h: 0, ...over }) as FleetAgent;
@@ -13,6 +13,13 @@ describe("flotta degli agenti", () => {
     expect(formatSuccessRate(2 / 3)).toBe("67 %");
     expect(finishedRunsText({ succeeded24h: 0, failed24h: 0 })).toBe("nessuna");
     expect(finishedRunsText({ succeeded24h: 1, failed24h: 2 })).toBe("1 riuscita · 2 fallite");
+  });
+
+  it("costo delle 24 ore: importo, parziale o nulla", () => {
+    expect(fleetCostText({ cost24hUsd: 0.5, unpriced24h: 0 })).toBe("0,5 $");
+    expect(fleetCostText({ cost24hUsd: 0.5, unpriced24h: 2 })).toBe("0,5 $");
+    expect(fleetCostText({ cost24hUsd: null, unpriced24h: 2 })).toBe("costo parziale");
+    expect(fleetCostText({ cost24hUsd: null, unpriced24h: 0 })).toBe("—");
   });
 
   it("limiti come sul server", () => {

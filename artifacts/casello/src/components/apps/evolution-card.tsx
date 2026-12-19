@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
 import { apiErrorMessage } from "@/lib/api-errors";
-import { cycleLed, FREQUENCY_LABELS, USER_PAUSE_REASON, ROUND_STATUS_LABELS, roundStatusLed } from "@/lib/evolution-consent";
+import { cycleLed, cyclePollMs, FREQUENCY_LABELS, USER_PAUSE_REASON, ROUND_STATUS_LABELS, roundStatusLed } from "@/lib/evolution-consent";
 import { formatRelative, formatUsd } from "@/lib/format";
 import { EvolutionConsentDialog } from "./evolution-consent-dialog";
 
@@ -30,11 +30,22 @@ export function EvolutionCard({ app }: { app: App }) {
   const evo = useGetAppEvolution(app.id, {
     query: {
       queryKey: getGetAppEvolutionQueryKey(app.id),
-      refetchInterval: (query) => (query.state.data?.openRound ? 5000 : false),
+      // 5 s con un giro aperto, 30 s con il ciclo attivo: un giro parte da solo alla sua scadenza
+      refetchInterval: (query) => cyclePollMs(query.state.data),
     },
   });
-  const rounds = useListAppEvolutionRounds(app.id, { query: { queryKey: getListAppEvolutionRoundsQueryKey(app.id) } });
   const cycle = evo.data ?? null;
+  const rounds = useListAppEvolutionRounds(app.id, {
+    query: { queryKey: getListAppEvolutionRoundsQueryKey(app.id), refetchInterval: cyclePollMs(cycle) },
+  });
+  // Giro aperto, chiuso o cambiato di stato: «Ultimi giri» si rilegge subito, senza aspettare il prossimo intervallo
+  const openRoundKey = cycle?.openRound ? `${cycle.openRound.id}:${cycle.openRound.status}` : null;
+  const lastRoundKey = useRef(openRoundKey);
+  useEffect(() => {
+    if (lastRoundKey.current === openRoundKey) return;
+    lastRoundKey.current = openRoundKey;
+    void queryClient.invalidateQueries({ queryKey: getListAppEvolutionRoundsQueryKey(app.id) });
+  }, [openRoundKey, queryClient, app.id]);
   const canUseGithub = app.sourceInstallationId != null && !!app.sourceRepo;
 
   const refresh = () => {

@@ -4,6 +4,8 @@ import { useLocation } from "wouter";
 import { Plus } from "lucide-react";
 import { type SkillKind, getListSkillsQueryKey, useListSkills } from "@workspace/api-client-react";
 import { LuciusButton } from "@/components/characters/lucius-button";
+import { EmptyState } from "@/components/empty-state";
+import { PageHeader } from "@/components/layout/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -33,21 +35,19 @@ export default function SkillsPage() {
 
   return (
     <div className="mx-auto max-w-screen-2xl space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-h2">Skill</h2>
-          <p className="text-sm text-muted-foreground">
-            Il catalogo delle skill versionate che i ruoli delle squadre possono usare.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <LuciusButton />
-          <Button onClick={() => setCreating(true)}>
-            <Plus />
-            Nuova skill
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        title="Skill"
+        description="Il catalogo delle skill versionate che i ruoli delle squadre possono usare."
+        actions={
+          <>
+            <LuciusButton />
+            <Button onClick={() => setCreating(true)}>
+              <Plus />
+              Nuova skill
+            </Button>
+          </>
+        }
+      />
       <div className="flex flex-wrap items-center gap-2">
         <Input
           value={q}
@@ -78,7 +78,7 @@ export default function SkillsPage() {
       <Card>
         <CardContent className="p-0">
           {list.isError ? (
-            <p className="p-6 text-sm text-destructive">Impossibile caricare le skill: {apiErrorMessage(list.error)}</p>
+            <p className="p-6 text-sm text-danger">Impossibile caricare le skill: {apiErrorMessage(list.error)}</p>
           ) : list.isLoading ? (
             <div className="space-y-2 p-4">
               {Array.from({ length: 3 }, (_, i) => (
@@ -86,7 +86,7 @@ export default function SkillsPage() {
               ))}
             </div>
           ) : skills.length === 0 ? (
-            <p className="px-4 py-12 text-center text-sm text-muted-foreground">Nessuna skill trovata.</p>
+            <EmptyState bare>Nessuna skill trovata.</EmptyState>
           ) : (
             <Table className="table-fixed">
               <TableHeader>

@@ -48,7 +48,7 @@ function AlfredVoiceBar({ voice, fullScreenLink }: { voice: AlfredVoice; fullScr
           {error.kind === "model" && (
             <>
               {" "}
-              <PanelLink path="/account" className="text-accent-text underline underline-offset-2">
+              <PanelLink path="/account/personaggi" className="text-accent-text underline underline-offset-2">
                 Apri Account in Botcave
               </PanelLink>
             </>

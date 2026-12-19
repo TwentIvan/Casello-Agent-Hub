@@ -41,7 +41,7 @@ export function DefaultModelCard() {
       </CardHeader>
       <CardContent>
         {current.isError ? (
-          <p className="text-sm text-destructive">
+          <p className="text-sm text-danger">
             Impossibile caricare il modello predefinito: {apiErrorMessage(current.error)}
           </p>
         ) : !current.data ? (

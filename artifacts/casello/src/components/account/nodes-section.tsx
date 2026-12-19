@@ -10,6 +10,7 @@ import {
   useListNodes,
   useRegenerateNodeToken,
 } from "@workspace/api-client-react";
+import { EmptyState } from "@/components/empty-state";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Led } from "@/components/brand/led";
 import { Badge } from "@/components/ui/badge";
@@ -293,7 +294,7 @@ function NodeRow({
             Rigenera token
           </Button>
         )}
-        <Button variant="outline" size="sm" className="text-destructive" onClick={onDelete}>
+        <Button variant="outline" size="sm" className="text-danger" onClick={onDelete}>
           Elimina
         </Button>
       </div>
@@ -373,11 +374,13 @@ export function NodesSection() {
       </CardHeader>
       <CardContent>
         {nodes.isError ? (
-          <p className="text-sm text-destructive">Impossibile caricare i nodi: {apiErrorMessage(nodes.error)}</p>
+          <p className="text-sm text-danger">Impossibile caricare i nodi: {apiErrorMessage(nodes.error)}</p>
         ) : !nodes.data ? (
           <Skeleton className="h-16 w-full" />
         ) : nodes.data.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Nessun nodo: scarica Botcave Nodo per Mac e collegalo, oppure usa l'installazione da terminale.</p>
+          <EmptyState bare>
+            Nessun nodo: scarica Botcave Nodo per Mac e collegalo, oppure usa l'installazione da terminale.
+          </EmptyState>
         ) : (
           <ul className="divide-y rounded-md border">
             {nodes.data.map((node) => (

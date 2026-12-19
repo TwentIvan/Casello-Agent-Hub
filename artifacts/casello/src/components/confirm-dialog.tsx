@@ -18,10 +18,18 @@ interface ConfirmDialogProps {
   confirmLabel?: string;
   pendingLabel?: string;
   pending?: boolean;
+  /**
+   * Stile del pulsante di conferma: `destructive` (predefinito) per ciò che elimina, annulla, revoca o fa perdere
+   * qualcosa; `default` per le conferme che non tolgono nulla (attivare, salvare, cambiare un'impostazione).
+   */
+  variant?: "destructive" | "default";
   onConfirm: () => void;
 }
 
-/** Conferma di un'azione distruttiva: si chiude solo quando il chiamante la chiude (a operazione riuscita). */
+/**
+ * Conferma di un'azione, distruttiva se non si dice altro (`variant`): si chiude solo quando il chiamante la chiude (a
+ * operazione riuscita).
+ */
 export function ConfirmDialog({
   open,
   onOpenChange,
@@ -30,6 +38,7 @@ export function ConfirmDialog({
   confirmLabel = "Elimina",
   pendingLabel = "Eliminazione…",
   pending = false,
+  variant = "destructive",
   onConfirm,
 }: ConfirmDialogProps) {
   return (
@@ -42,7 +51,7 @@ export function ConfirmDialog({
         <AlertDialogFooter>
           <AlertDialogCancel>Annulla</AlertDialogCancel>
           <AlertDialogAction
-            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            className={variant === "destructive" ? "bg-destructive text-destructive-foreground hover:bg-destructive/90" : undefined}
             disabled={pending}
             onClick={(event) => {
               event.preventDefault();

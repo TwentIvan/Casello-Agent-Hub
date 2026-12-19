@@ -15,11 +15,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
+import { userTokenMissing } from "@/lib/action-outcome";
 import { apiErrorMessage } from "@/lib/api-errors";
 import { bugApprovalBlocker, readBugArgs } from "@/lib/bug-status";
 import { formatRelative } from "@/lib/format";
 import { ActionStatusBadge } from "./action-status";
-import { decidedTitle } from "./pending-action-item";
+import { approvedToast, decidedTitle } from "./pending-action-item";
 import { ACTION_KIND_LABELS, PlanProposalDetail, isPlanItem } from "./plan-proposal";
 import { BugDetail } from "./bug-detail";
 import { MergeDetail } from "./merge-detail";
@@ -41,9 +42,13 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
-/** Scheda di una voce della coda: dettagli, esito e, se in attesa, «Approva» / «Rifiuta». */
+/**
+ * Scheda di una voce della coda: dettagli, esito e, se in attesa, «Approva» / «Rifiuta». Dopo l'approvazione di una
+ * proposta la scheda resta aperta con l'esito passo per passo (la voce decisa esce dall'elenco di chi l'ha aperta: la
+ * tiene la scheda finché non si chiude).
+ */
 export function ActionDialog({
-  action,
+  action: listed,
   onOpenChange,
   onDecided,
 }: {
@@ -56,6 +61,9 @@ export function ActionDialog({
   const { toast } = useToast();
   const [userToken, setUserToken] = useState("");
   const [note, setNote] = useState("");
+  // Proposta appena approvata: resta in vista con l'esito dei passi anche quando sparisce dall'elenco in attesa
+  const [decided, setDecided] = useState<QueuedAction | null>(null);
+  const action = decided ?? listed;
   const selection = useProposalSelection(action);
 
   const afterDecision = (saved: QueuedAction | null) => {
@@ -70,9 +78,11 @@ export function ActionDialog({
       // Il token dell'utente passa nelle variabili: non deve restare nella cache delle mutazioni
       gcTime: 0,
       onSuccess: (saved) => {
-        toast({ title: decidedTitle(saved, true), description: saved.result ?? saved.errorMessage ?? undefined });
+        toast(approvedToast(saved));
+        // L'esito di ogni passo di una proposta non sta in un avviso: la scheda resta aperta e lo mostra
+        if (saved.kind === "proposal" && saved.proposal) setDecided(saved);
         afterDecision(saved);
-        onOpenChange(false);
+        if (saved.kind !== "proposal" || !saved.proposal) onOpenChange(false);
       },
       onError: (error) => {
         toast({ variant: "destructive", title: "Approvazione non riuscita", description: apiErrorMessage(error) });
@@ -97,6 +107,7 @@ export function ActionDialog({
   const busy = approve.isPending || reject.isPending;
   // Solo le azioni di uno strumento con identità utente: i piani non hanno strumento
   const needsToken = action?.kind === "action" && action.tool?.identity === "user";
+  const tokenMissing = userTokenMissing(needsToken, userToken);
   const plan = action !== null && isPlanItem(action);
   const bugBlocker = action?.kind === "bug" ? bugApprovalBlocker(readBugArgs(action.args)) : null;
 
@@ -106,6 +117,7 @@ export function ActionDialog({
         if (!open) {
           setUserToken("");
           setNote("");
+          setDecided(null);
         }
         onOpenChange(open);
       }}
@@ -207,7 +219,7 @@ export function ActionDialog({
                 </pre>
               </div>
             )}
-            {action.errorMessage && <p className="break-words text-sm text-destructive">{action.errorMessage}</p>}
+            {action.errorMessage && <p className="break-words text-sm text-danger">{action.errorMessage}</p>}
             {action.decidedByCycle && (
               <Row label="Decisione">
                 <span>Approvata dal ciclo di evoluzione</span>
@@ -250,7 +262,7 @@ export function ActionDialog({
                     onChange={(e) => setNote(e.target.value)}
                   />
                 </div>
-                {bugBlocker && <p className="text-sm text-destructive">{bugBlocker}</p>}
+                {bugBlocker && <p className="text-sm text-danger">{bugBlocker}</p>}
                 <DialogFooter>
                   <Button
                     variant="outline"
@@ -260,11 +272,11 @@ export function ActionDialog({
                     {reject.isPending ? "Rifiuto…" : "Rifiuta"}
                   </Button>
                   <Button
-                    disabled={busy || selection.nothingLeft || bugBlocker !== null}
+                    disabled={busy || selection.nothingLeft || bugBlocker !== null || tokenMissing}
                     onClick={() => {
                       approve.mutate({
                         number: action.number,
-                        data: needsToken && userToken ? { userToken } : selection.approveData(),
+                        data: needsToken ? { userToken: userToken.trim() } : selection.approveData(),
                       });
                       // Il token non resta nello stato dopo l'invio (nemmeno se l'approvazione fallisce).
                       setUserToken("");
@@ -274,6 +286,19 @@ export function ActionDialog({
                   </Button>
                 </DialogFooter>
               </div>
+            )}
+            {decided && (
+              <DialogFooter>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setDecided(null);
+                    onOpenChange(false);
+                  }}
+                >
+                  Chiudi
+                </Button>
+              </DialogFooter>
             )}
           </>
         )}

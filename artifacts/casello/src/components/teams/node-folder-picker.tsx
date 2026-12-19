@@ -6,7 +6,6 @@ import {
   useGetNodeFolders,
   useListNodes,
 } from "@workspace/api-client-react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -21,6 +20,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatRelative } from "@/lib/format";
+import { Led } from "@/components/brand/led";
 
 /** Righe mostrate al massimo: oltre si chiede di affinare la ricerca. */
 const MAX_ROWS = 300;
@@ -121,7 +121,7 @@ export function NodeFolderPicker({ open, onOpenChange, value, onPick }: NodeFold
 
             {node && (
               <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <Badge variant={node.online ? "default" : "secondary"}>{node.online ? "online" : "non in linea"}</Badge>
+                <Led state={node.online ? "ok" : "idle"} label={node.online ? "online" : "non in linea"} />
                 {activeNodes.length === 1 && <span className="font-medium text-foreground">{node.name}</span>}
                 {folders.data?.workspaceRoot && (
                   <span className="min-w-0 break-all">
@@ -146,7 +146,7 @@ export function NodeFolderPicker({ open, onOpenChange, value, onPick }: NodeFold
             {folders.isLoading ? (
               <Skeleton className="h-64 w-full" />
             ) : folders.isError ? (
-              <p className="text-sm text-destructive">Cartelle non leggibili: riprova tra poco.</p>
+              <p className="text-sm text-danger">Cartelle non leggibili: riprova tra poco.</p>
             ) : list === null ? (
               <p className="text-sm text-muted-foreground">
                 Il nodo non ha ancora comunicato le cartelle. Serve <span className="font-mono">casello-nodo</span> aggiornato: ricostruiscilo e

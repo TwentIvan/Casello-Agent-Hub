@@ -100,7 +100,7 @@ export function PersonalInstructionsBlock({ character }: { character: Character 
         </p>
       </div>
       {current.isError ? (
-        <p className="text-sm text-destructive">Impossibile caricare le istruzioni: {apiErrorMessage(current.error)}</p>
+        <p className="text-sm text-danger">Impossibile caricare le istruzioni: {apiErrorMessage(current.error)}</p>
       ) : !data ? (
         <Skeleton className="h-32 w-full max-w-2xl" />
       ) : (

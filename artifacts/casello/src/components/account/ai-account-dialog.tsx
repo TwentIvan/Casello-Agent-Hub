@@ -289,7 +289,7 @@ export function AiAccountDialog({ open, onOpenChange, account }: AiAccountDialog
               <ProviderCombobox value={provider} providers={providers.data ?? []} onChange={setProvider} />
             )}
             {providers.isError && (
-              <p className="text-sm text-destructive">
+              <p className="text-sm text-danger">
                 Impossibile caricare i provider: {apiErrorMessage(providers.error)}
                 {editing && ". Puoi comunque cambiare il nome."}
               </p>

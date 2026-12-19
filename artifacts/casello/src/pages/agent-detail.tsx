@@ -5,7 +5,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ArrowLeft, Trash2 } from "lucide-react";
+import { AlertTriangle, Trash2 } from "lucide-react";
 import {
   type Agent,
   ToolIdentity,
@@ -46,6 +46,8 @@ import { AGENT_STATUS_LABELS, StatusBadge } from "@/components/status-badge";
 import { useToast } from "@/hooks/use-toast";
 import { apiErrorMessage } from "@/lib/api-errors";
 import { TOOL_IDENTITY_LABELS } from "@/lib/tool-labels";
+import { usePageCrumbs } from "@/components/layout/page-crumbs";
+import { SECTION_LABELS } from "@/lib/crumbs";
 
 const agentSchema = z.object({
   name: z.string().trim().min(1, "Il nome è obbligatorio."),
@@ -325,6 +327,9 @@ export default function AgentDetailPage() {
     hasUnsavedChanges: () => dirtyRef.current || toolsDirtyRef.current,
   });
   const app = useGetApp(appId, { query: { queryKey: getGetAppQueryKey(appId), enabled: appId > 0 } });
+  usePageCrumbs(
+    agent.data ? [{ label: SECTION_LABELS.agents, href: "/agents" }, { label: agent.data.name }] : null,
+  );
 
   const deleteAgent = useDeleteAgent({
     mutation: {
@@ -341,17 +346,9 @@ export default function AgentDetailPage() {
     },
   });
 
-  const backLink = (
-    <Link href="/agents" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-      <ArrowLeft className="size-4" />
-      Agenti
-    </Link>
-  );
-
   if (!Number.isInteger(agentId) || (agent.error instanceof ApiError && agent.error.status === 404)) {
     return (
       <div className="mx-auto max-w-screen-2xl space-y-4">
-        {backLink}
         <p className="text-sm text-muted-foreground">Agente non trovato: potrebbe essere stato eliminato.</p>
       </div>
     );
@@ -359,15 +356,13 @@ export default function AgentDetailPage() {
   if (agent.isError) {
     return (
       <div className="mx-auto max-w-screen-2xl space-y-4">
-        {backLink}
-        <p className="text-sm text-destructive">Impossibile caricare l'agente: {apiErrorMessage(agent.error)}</p>
+        <p className="text-sm text-danger">Impossibile caricare l'agente: {apiErrorMessage(agent.error)}</p>
       </div>
     );
   }
   if (!agent.data) {
     return (
       <div className="mx-auto max-w-screen-2xl space-y-4">
-        {backLink}
         <Skeleton className="h-8 w-64" />
         <Skeleton className="h-96 w-full" />
       </div>
@@ -377,7 +372,6 @@ export default function AgentDetailPage() {
   return (
     <div className="mx-auto max-w-screen-2xl space-y-6">
       <div className="space-y-3">
-        {backLink}
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -397,7 +391,7 @@ export default function AgentDetailPage() {
           <div className="flex flex-wrap gap-2">
             <LuciusButton />
             {agent.data.role !== "general" && (
-              <Button variant="outline" className="text-destructive" onClick={() => setConfirmDelete(true)}>
+              <Button variant="outline" className="text-danger" onClick={() => setConfirmDelete(true)}>
                 <Trash2 />
                 Elimina agente
               </Button>

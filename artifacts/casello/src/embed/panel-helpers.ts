@@ -57,3 +57,11 @@ export function nextBadge(last: number | null, count: number): number | null {
 export function consoleUrl(origin: string, path: string): string {
   return `${origin}${path}`;
 }
+
+/**
+ * Esc chiude il pannello, nella pagina ospite (caricatore) e dentro l'iframe: non mentre si compone un carattere (IME) e
+ * non se qualcuno ha già gestito il tasto (un dialogo o un menu aperto lo consuma con `preventDefault`).
+ */
+export function isClosePanelKey(event: { key: string; defaultPrevented: boolean; isComposing?: boolean }): boolean {
+  return event.key === "Escape" && !event.defaultPrevented && event.isComposing !== true;
+}

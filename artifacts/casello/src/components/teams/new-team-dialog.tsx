@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useDefaultAiModelId } from "@/components/ai/ai-queries";
+import { ModelPicker } from "@/components/ai/model-picker";
 import { useToast } from "@/hooks/use-toast";
 import { apiErrorMessage } from "@/lib/api-errors";
 
@@ -51,6 +52,9 @@ export function NewTeamDialog({ open, onOpenChange, template }: NewTeamDialogPro
   const [name, setName] = useState("");
   const [appId, setAppId] = useState("");
   const [refTitle, setRefTitle] = useState("");
+  // undefined: nessuna scelta dell'utente, vale il modello predefinito
+  const [model, setModel] = useState<number | null | undefined>(undefined);
+  const leadModelId = model !== undefined ? model : defaultModelId;
 
   const create = useCreateTeamInstance({
     mutation: {
@@ -67,8 +71,10 @@ export function NewTeamDialog({ open, onOpenChange, template }: NewTeamDialogPro
   });
 
   const templateId = template?.id ?? (templateChoice && templateChoice !== FROM_SCRATCH ? Number(templateChoice) : undefined);
+  // Da zero il capo nasce qui e vuole un modello (il server rifiuta un capo senza): da un modello di squadra li porta il modello
+  const fromScratch = !template && templateChoice === FROM_SCRATCH;
   const ready =
-    name.trim() !== "" && appId !== "" && (template || templateChoice !== "");
+    name.trim() !== "" && appId !== "" && (template || templateChoice !== "") && (!fromScratch || leadModelId !== null);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -80,7 +86,7 @@ export function NewTeamDialog({ open, onOpenChange, template }: NewTeamDialogPro
       task: "",
       isLead: true,
       runsOn: "cloud",
-      aiModelId: defaultModelId,
+      aiModelId: leadModelId,
       tools: [],
       skills: [],
       localSkills: [],
@@ -130,6 +136,13 @@ export function NewTeamDialog({ open, onOpenChange, template }: NewTeamDialogPro
               </Select>
             </div>
           )}
+          {fromScratch && (
+            <div className="space-y-1.5">
+              <Label htmlFor="team-lead-model">Modello AI del capo</Label>
+              <ModelPicker id="team-lead-model" cloudOnly value={leadModelId} onChange={setModel} />
+              <p className="text-xs text-muted-foreground">Il capo gira in cloud e vuole un modello: si cambia poi dai ruoli della squadra.</p>
+            </div>
+          )}
           <div className="space-y-1.5">
             <Label htmlFor="team-name">Nome</Label>
             <Input id="team-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={120} placeholder="es. WI 1174" />
@@ -139,7 +152,7 @@ export function NewTeamDialog({ open, onOpenChange, template }: NewTeamDialogPro
             <div className="space-y-1.5">
               <Label htmlFor="team-app">App</Label>
               {apps.isError ? (
-                <p className="text-sm text-destructive">Impossibile caricare le app: {apiErrorMessage(apps.error)}</p>
+                <p className="text-sm text-danger">Impossibile caricare le app: {apiErrorMessage(apps.error)}</p>
               ) : (
                 <Select value={appId} onValueChange={setAppId}>
                   <SelectTrigger id="team-app">

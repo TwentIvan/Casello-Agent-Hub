@@ -4,7 +4,7 @@ import { Led, LedDot } from "@/components/brand/led";
 import { Button } from "@/components/ui/button";
 import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TEAM_TABS, TEAM_TAB_LABELS, type TeamTab, currentWork, pollingLabel } from "@/lib/team-status-bar";
-import { TEAM_POLL_MS, type TeamWorkState } from "./team-activity";
+import type { TeamWorkState } from "./team-activity";
 import { TeamStatusBadge } from "./team-status";
 
 /**
@@ -26,7 +26,7 @@ export function TeamStatusBar({
   onWriteToLead: () => void;
 }) {
   const now = currentWork(work.turns.data, work.tasks.data, taskTitles);
-  const polling = pollingLabel(team.status, work.polling, TEAM_POLL_MS);
+  const polling = pollingLabel(team.status, work.pollMs);
   return (
     <div className="sticky top-0 z-20 space-y-2 border-b border-border bg-background py-2" data-testid="team-status-bar">
       <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">

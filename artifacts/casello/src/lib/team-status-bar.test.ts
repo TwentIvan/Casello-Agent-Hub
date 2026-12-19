@@ -27,9 +27,13 @@ describe("barra di stato della squadra", () => {
   });
 
   it("indicatore dell'aggiornamento", () => {
-    expect(pollingLabel("active", true, 5000)).toEqual({ led: "work", text: "Si aggiorna ogni 5 s" });
-    expect(pollingLabel("active", false, 5000).led).toBe("idle");
-    expect(pollingLabel("closed", true, 5000).text).toBe("Squadra chiusa: nessun aggiornamento");
+    expect(pollingLabel("active", 5000)).toEqual({ led: "work", text: "Si aggiorna ogni 5 s" });
+    // aggiornamento di fondo di una squadra attiva: si dice l'intervallo, il LED resta fermo
+    expect(pollingLabel("active", 20_000)).toEqual({ led: "idle", text: "Si aggiorna ogni 20 s" });
+    expect(pollingLabel("draft", false)).toEqual({ led: "idle", text: "Aggiornamento automatico in pausa" });
+    expect(pollingLabel("closed", false).text).toBe("Squadra chiusa: nessun aggiornamento");
+    // una squadra chiusa con un compito che sta finendo si aggiorna ancora
+    expect(pollingLabel("closed", 5000).text).toBe("Si aggiorna ogni 5 s");
   });
 
   it("cinque schede con l'etichetta", () => {

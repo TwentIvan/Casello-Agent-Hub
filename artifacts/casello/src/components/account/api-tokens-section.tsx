@@ -9,6 +9,7 @@ import {
   useListApiTokens,
   useRevokeApiToken,
 } from "@workspace/api-client-react";
+import { EmptyState } from "@/components/empty-state";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { apiErrorMessage } from "@/lib/api-errors";
 import { formatRelative } from "@/lib/format";
+import { Led } from "@/components/brand/led";
 
 const DEFAULT_DAYS = 30;
 const MAX_DAYS = 90;
@@ -127,7 +129,7 @@ function CreateTokenDialog({
               onChange={(e) => setDaysText(e.target.value)}
               aria-invalid={!daysValid}
             />
-            {!daysValid && <p className="text-xs text-destructive">Inserisci un numero di giorni tra 1 e {MAX_DAYS}.</p>}
+            {!daysValid && <p className="text-xs text-danger">Inserisci un numero di giorni tra 1 e {MAX_DAYS}.</p>}
           </div>
           <fieldset className="space-y-2">
             <legend className="mb-2 text-sm font-medium leading-none">Cosa può fare</legend>
@@ -180,7 +182,7 @@ function CreateTokenDialog({
             <p className="text-xs text-ink-muted">
               Legge e scrive su Botcave, ma non approva né rifiuta nulla: da usare come segreto di servizio dell'App Botcave.
             </p>
-            {scopes.length === 0 && <p className="text-xs text-destructive">Scegli almeno un ambito.</p>}
+            {scopes.length === 0 && <p className="text-xs text-danger">Scegli almeno un ambito.</p>}
           </fieldset>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
@@ -282,8 +284,8 @@ function TokenRow({ token, onRevoke }: { token: ApiTokenInfo; onRevoke: () => vo
       <div className="min-w-0 space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="truncate text-sm font-medium">{token.name}</span>
-          {revoked && <Badge variant="secondary">revocato</Badge>}
-          {expired && <Badge variant="secondary">scaduto</Badge>}
+          {revoked && <Led state="idle" label="revocato" />}
+          {expired && <Led state="idle" label="scaduto" />}
           {SCOPE_ORDER.filter((scope) => token.scopes.includes(scope)).map((scope) => (
             <Badge key={scope} variant="outline">{SCOPE_LABELS[scope]}</Badge>
           ))}
@@ -296,7 +298,7 @@ function TokenRow({ token, onRevoke }: { token: ApiTokenInfo; onRevoke: () => vo
         </div>
       </div>
       {!revoked && (
-        <Button variant="outline" size="sm" className="text-destructive" onClick={onRevoke}>
+        <Button variant="outline" size="sm" className="text-danger" onClick={onRevoke}>
           Revoca
         </Button>
       )}
@@ -344,11 +346,11 @@ export function ApiTokensSection() {
       </CardHeader>
       <CardContent className="space-y-4">
         {tokens.isError ? (
-          <p className="text-sm text-destructive">Impossibile caricare i token: {apiErrorMessage(tokens.error)}</p>
+          <p className="text-sm text-danger">Impossibile caricare i token: {apiErrorMessage(tokens.error)}</p>
         ) : !tokens.data ? (
           <Skeleton className="h-16 w-full" />
         ) : tokens.data.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Nessun token: creane uno per collegare un agente locale o usare l'API.</p>
+          <EmptyState bare>Nessun token: creane uno per collegare un agente locale o usare l'API.</EmptyState>
         ) : (
           <ul className="divide-y rounded-md border">
             {tokens.data.map((token) => (

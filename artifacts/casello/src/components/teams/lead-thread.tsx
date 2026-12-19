@@ -87,7 +87,7 @@ export function LeadThread({ teamId, work, poll }: { teamId: number; work: TeamW
         {loading ? (
           <Skeleton className="h-24 w-full" />
         ) : error ? (
-          <p className="text-sm text-destructive">Impossibile caricare la conversazione: {apiErrorMessage(error)}</p>
+          <p className="text-sm text-danger">Impossibile caricare la conversazione: {apiErrorMessage(error)}</p>
         ) : thread.length === 0 ? (
           <p className="text-sm text-muted-foreground">Nessun messaggio: scrivi al capo qui sotto.</p>
         ) : (

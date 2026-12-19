@@ -10,6 +10,7 @@ import {
 import { ConfirmItem } from "@/components/brand/confirm-item";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
+import { approvalOutcome } from "@/lib/action-outcome";
 import { apiErrorMessage } from "@/lib/api-errors";
 import { bugApprovalBlocker, readBugArgs } from "@/lib/bug-status";
 import { formatRelative } from "@/lib/format";
@@ -26,6 +27,21 @@ export function decidedTitle(action: QueuedAction, approved: boolean): string {
   const masculine = action.kind === "plan" || action.kind === "merge" || action.kind === "bug" || action.kind === "release";
   const ending = masculine ? (approved ? "approvato" : "rifiutato") : approved ? "approvata" : "rifiutata";
   return `${ACTION_KIND_LABELS[action.kind]} n. ${action.number} ${ending}`;
+}
+
+/**
+ * Avviso dopo «Approva»: la richiesta riesce anche quando l'esecuzione fallisce (voce `failed`), e allora l'avviso è in
+ * tono d'errore e non dice «approvata».
+ */
+export function approvedToast(saved: QueuedAction): { title: string; description?: string; variant?: "destructive" } {
+  const outcome = approvalOutcome(saved);
+  if (!outcome.failed) return { title: decidedTitle(saved, true), description: outcome.description };
+  const what = isPlanItem(saved) ? "approvazione non riuscita" : "esecuzione non riuscita";
+  return {
+    variant: "destructive",
+    title: `${ACTION_KIND_LABELS[saved.kind]} n. ${saved.number}: ${what}`,
+    description: outcome.description,
+  };
 }
 
 /** Serve la scheda per approvare: un piano va letto per intero, uno strumento con identità utente vuole il token. */
@@ -70,7 +86,7 @@ export function PendingActionItem({
   const approve = useApprovePendingAction({
     mutation: {
       onSuccess: (saved) => {
-        toast({ title: decidedTitle(saved, true), description: saved.result ?? saved.errorMessage ?? undefined });
+        toast(approvedToast(saved));
         after();
       },
       onError: (error) => {

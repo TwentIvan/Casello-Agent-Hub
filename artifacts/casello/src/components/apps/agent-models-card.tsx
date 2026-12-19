@@ -66,7 +66,7 @@ export function AgentModelsCard({ appId }: { appId: number }) {
       </CardHeader>
       <CardContent className="space-y-4">
         {agents.isError ? (
-          <p className="text-sm text-destructive">Impossibile caricare gli agenti: {apiErrorMessage(agents.error)}</p>
+          <p className="text-sm text-danger">Impossibile caricare gli agenti: {apiErrorMessage(agents.error)}</p>
         ) : !agents.data ? (
           <Skeleton className="h-24 w-full" />
         ) : list.length === 0 ? (

@@ -8,6 +8,7 @@ import {
   useDeleteAgentSkill,
   useListAgentSkills,
 } from "@workspace/api-client-react";
+import { EmptyState } from "@/components/empty-state";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -47,16 +48,16 @@ export function AgentSkillsSection({ agent }: { agent: Agent }) {
       </CardHeader>
       <CardContent>
         {skills.isError ? (
-          <p className="text-sm text-destructive">Impossibile caricare le skill: {apiErrorMessage(skills.error)}</p>
+          <p className="text-sm text-danger">Impossibile caricare le skill: {apiErrorMessage(skills.error)}</p>
         ) : skills.isLoading ? (
           <div className="space-y-2">
             <Skeleton className="h-12 w-full" />
             <Skeleton className="h-12 w-full" />
           </div>
         ) : sorted.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
+          <EmptyState bare>
             Nessuna skill. Le skill si aggiungono approvandole nella revisione di un'analisi dell'app.
-          </p>
+          </EmptyState>
         ) : (
           <ul className="divide-y rounded-md border">
             {sorted.map((skill) => (
@@ -89,7 +90,7 @@ export function AgentSkillsSection({ agent }: { agent: Agent }) {
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="shrink-0 text-destructive"
+                  className="shrink-0 text-danger"
                   aria-label={`Elimina la skill ${skill.name}`}
                   onClick={() => {
                     setToDelete(skill);

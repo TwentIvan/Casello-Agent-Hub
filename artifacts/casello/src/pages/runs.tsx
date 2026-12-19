@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import {
   type ListRunsParams,
+  type Run,
   RunStatus,
   getListAgentsQueryKey,
   getListRunsQueryKey,
@@ -13,12 +14,16 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { EmptyState } from "@/components/empty-state";
+import { PageHeader } from "@/components/layout/page-header";
+import { ListCard, ListCards } from "@/components/list-card";
 import { RUN_STATUS_LABELS, RunStatusBadge } from "@/components/run-status-badge";
 import { listRefetchInterval } from "@/components/runs/run-queries";
 import { useLiveConnected } from "@/components/live/live-updates";
 import { livePollInterval } from "@/lib/live-updates";
 import { apiErrorMessage } from "@/lib/api-errors";
 import { formatDuration, formatRelative } from "@/lib/format";
+import { cn } from "@/lib/utils";
 
 const ALL = "all";
 const PAGE_SIZE = 50;
@@ -75,15 +80,13 @@ export default function RunsPage() {
     [agents.data],
   );
   const agentNames = useMemo(() => new Map(sortedAgents.map((a) => [a.id, a.name])), [sortedAgents]);
+  const agentName = (run: Run) => agentNames.get(run.agentId) ?? `Agente #${run.agentId}`;
+  // Con delle righe da mostrare, sotto i 768 px al posto della tabella c'è l'elenco di schede.
+  const rows = !runs.isError && !runs.isLoading ? (runs.data ?? []) : [];
 
   return (
     <div className="mx-auto max-w-screen-2xl space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-h2">Run</h2>
-          <p className="text-sm text-muted-foreground">Le esecuzioni degli agenti, dalla più recente.</p>
-        </div>
-      </div>
+      <PageHeader title="Run" description="Le esecuzioni degli agenti, dalla più recente." />
 
       <div className="flex flex-wrap gap-3">
         <Select value={agentFilter} onValueChange={(value) => setFilter("agentId", value)}>
@@ -114,10 +117,31 @@ export default function RunsPage() {
         </Select>
       </div>
 
-      <Card>
+      {rows.length > 0 && (
+        <ListCards label="Run">
+          {rows.map((run) => (
+            <ListCard
+              key={run.id}
+              href={`/runs/${run.id}`}
+              title={
+                <>
+                  <span className="font-mono tabular-nums text-muted-foreground">#{run.id}</span> {agentName(run)}
+                </>
+              }
+              status={<RunStatusBadge status={run.status} />}
+              fields={[
+                { label: "Input", value: <span className="line-clamp-2">{run.input || "—"}</span> },
+                { label: "Durata", value: formatDuration(run.durationMs), mono: true },
+                { label: "Avviata", value: formatRelative(run.createdAt) },
+              ]}
+            />
+          ))}
+        </ListCards>
+      )}
+      <Card className={cn(rows.length > 0 && "hidden md:block")}>
         <CardContent className="p-0">
           {runs.isError ? (
-            <p className="p-6 text-sm text-destructive">Impossibile caricare le run: {apiErrorMessage(runs.error)}</p>
+            <p className="p-6 text-sm text-danger">Impossibile caricare le run: {apiErrorMessage(runs.error)}</p>
           ) : runs.isLoading ? (
             <div className="space-y-2 p-4">
               {Array.from({ length: 4 }, (_, i) => (
@@ -125,9 +149,9 @@ export default function RunsPage() {
               ))}
             </div>
           ) : !runs.data?.length ? (
-            <p className="px-4 py-12 text-center text-sm text-muted-foreground">
+            <EmptyState bare>
               {hasFilters ? "Nessuna run corrisponde ai filtri." : "Nessuna run ancora: si lanciano dalla scheda di un agente."}
-            </p>
+            </EmptyState>
           ) : (
             <Table>
               <TableHeader>
@@ -149,7 +173,7 @@ export default function RunsPage() {
                         {run.id}
                       </Link>
                     </TableCell>
-                    <TableCell className="font-medium">{agentNames.get(run.agentId) ?? `Agente #${run.agentId}`}</TableCell>
+                    <TableCell className="font-medium">{agentName(run)}</TableCell>
                     <TableCell>
                       <RunStatusBadge status={run.status} />
                     </TableCell>

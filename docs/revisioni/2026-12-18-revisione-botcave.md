@@ -8,6 +8,12 @@ Revisione dell'intero repository al commit `957d2887` (branch `main`). La revisi
 > - **B5, in parte**: i compiti sul nodo partono con `--strict-mcp-config` (nodo 0.5.1); `.claude/`, `.mcp.json` e `.github/actions/` non si scrivono dai ruoli e non si uniscono da soli.
 >
 > Di B5 restano aperti la sandbox sul Mac, il token del nodo leggibile dallo stesso utente e gli hook di progetto già presenti in un repository. Il resto del documento descrive lo stato prima di queste correzioni.
+>
+> **Aggiornamento del 19 dicembre 2026 (parte 5, layout).** Nel branch `feat/revisione-layout`:
+> - **Bug d'uso**: corretti U1–U12 e U14; U13 con le ancore di Account (le sottopagine vere restano da fare).
+> - **Layout**: menu a gruppi, barra fissa da 56 px con il percorso e il titolo del browser per pagina, «Oggi» nei tre blocchi con i primi passi. «Modelli AI» è diventato «Catalogo modelli»; «Modelli di squadra» ha tenuto il nome (il termine è ovunque, anche nei messaggi del server).
+> - **Seconda parte, stesso branch**: componenti comuni (`PageHeader`, `EmptyState`, `ListCard`), scheda App a cinque schede con squadre e voci da confermare in Panoramica, Account in sottopagine con indirizzo, Flotta come scheda «Salute» di Agenti, pannello agganciato a lato da 1440 px (non 1280: con il menu aperto alla pagina restava troppo poco), Squadre, Run e Agenti a schede sul telefono, icone al tratto del manuale, stati con i LED al posto di sei badge, un solo nome per il colore d'errore, «Chiudi la squadra» e «Annulla la run».
+> - **Restano**: un `DataTable` comune (le tabelle hanno ancora regole proprie), i «Salva» generici, le tabelle delle pagine minori sul telefono.
 
 ## In breve
 

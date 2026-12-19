@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alfredPageContext, leadHostPage, badgeIntervalMs, cleanAppSlug, consoleUrl, findAppBySlug, isPanelOpen, nextBadge, VISITOR_BADGE_CLOSED_MS, VISITOR_BADGE_OPEN_MS } from "./panel-helpers";
+import { alfredPageContext, leadHostPage, badgeIntervalMs, cleanAppSlug, consoleUrl, findAppBySlug, isClosePanelKey, isPanelOpen, nextBadge, VISITOR_BADGE_CLOSED_MS, VISITOR_BADGE_OPEN_MS } from "./panel-helpers";
 
 describe("alfredPageContext", () => {
   it("senza contesto della pagina ospite: console", () => {
@@ -93,5 +93,20 @@ describe("intervalli del contatore del visitatore", () => {
   it("10 s a pannello aperto, 60 s chiuso", () => {
     expect(VISITOR_BADGE_OPEN_MS).toBe(10_000);
     expect(VISITOR_BADGE_CLOSED_MS).toBe(60_000);
+  });
+});
+
+describe("isClosePanelKey", () => {
+  it("Esc chiude il pannello", () => {
+    expect(isClosePanelKey({ key: "Escape", defaultPrevented: false })).toBe(true);
+    expect(isClosePanelKey({ key: "Escape", defaultPrevented: false, isComposing: false })).toBe(true);
+  });
+  it("non gli altri tasti", () => {
+    expect(isClosePanelKey({ key: "Enter", defaultPrevented: false })).toBe(false);
+    expect(isClosePanelKey({ key: "Esc", defaultPrevented: false })).toBe(false);
+  });
+  it("non se un dialogo o un menu ha già consumato il tasto, né durante la composizione di un carattere", () => {
+    expect(isClosePanelKey({ key: "Escape", defaultPrevented: true })).toBe(false);
+    expect(isClosePanelKey({ key: "Escape", defaultPrevented: false, isComposing: true })).toBe(false);
   });
 });

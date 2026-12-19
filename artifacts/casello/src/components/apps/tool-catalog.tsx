@@ -12,6 +12,7 @@ import {
   useRefreshAppMcpTools,
   useUpdateAppTool,
 } from "@workspace/api-client-react";
+import { EmptyState } from "@/components/empty-state";
 import { Led, type LedState } from "@/components/brand/led";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -141,7 +142,7 @@ export function ToolCatalog({ appId }: { appId: number }) {
       <Card>
         <CardContent className="p-0">
           {tools.isError ? (
-            <p className="p-6 text-sm text-destructive">Impossibile caricare i tool: {apiErrorMessage(tools.error)}</p>
+            <p className="p-6 text-sm text-danger">Impossibile caricare i tool: {apiErrorMessage(tools.error)}</p>
           ) : tools.isLoading ? (
             <div className="space-y-2 p-4">
               {Array.from({ length: 3 }, (_, i) => (
@@ -149,13 +150,17 @@ export function ToolCatalog({ appId }: { appId: number }) {
               ))}
             </div>
           ) : sorted.length === 0 ? (
-            <div className="flex flex-col items-center gap-3 px-4 py-12 text-center">
-              <p className="text-sm text-muted-foreground">Nessun tool nel catalogo.</p>
-              <Button variant="outline" size="sm" onClick={() => openForm()}>
-                <Plus />
-                Aggiungi il primo tool
-              </Button>
-            </div>
+            <EmptyState
+              bare
+              action={
+                <Button variant="outline" size="sm" onClick={() => openForm()}>
+                  <Plus />
+                  Aggiungi il primo tool
+                </Button>
+              }
+            >
+              Nessun tool nel catalogo.
+            </EmptyState>
           ) : (
             <Table>
               <TableHeader>
@@ -243,7 +248,7 @@ export function ToolCatalog({ appId }: { appId: number }) {
                             {tool.status === "active" ? "Disattiva" : "Attiva"}
                           </DropdownMenuItem>
                           <DropdownMenuItem
-                            className="text-destructive focus:text-destructive"
+                            className="text-danger focus:text-danger"
                             onSelect={() => {
                               setToDelete(tool);
                               setDeleteOpen(true);

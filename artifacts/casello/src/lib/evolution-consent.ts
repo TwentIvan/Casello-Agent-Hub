@@ -74,6 +74,21 @@ export function cycleLed(view: Pick<EvolutionCycleView, "status" | "pausedReason
   return view.pausedReason && view.pausedReason !== USER_PAUSE_REASON ? "ko" : "idle";
 }
 
+/** Aggiornamento della carta con un giro aperto. */
+export const CYCLE_ROUND_POLL_MS = 5_000;
+/** Aggiornamento di fondo di un ciclo attivo: un giro parte da solo alla sua scadenza. */
+export const CYCLE_IDLE_POLL_MS = 30_000;
+
+/**
+ * Ogni quanto rileggere ciclo e giri: 5 s con un giro aperto, 30 s con il ciclo attivo in attesa del prossimo giro, mai
+ * senza ciclo o con il ciclo in pausa e nessun giro aperto.
+ */
+export function cyclePollMs(view: Pick<EvolutionCycleView, "status" | "openRound"> | null | undefined): number | false {
+  if (!view) return false;
+  if (view.openRound) return CYCLE_ROUND_POLL_MS;
+  return view.status === "active" ? CYCLE_IDLE_POLL_MS : false;
+}
+
 export function budgetError(value: string): string | null {
   const n = Number(value);
   if (value.trim() === "" || !Number.isFinite(n) || n <= 0 || n > MAX_MONTHLY_BUDGET_USD)

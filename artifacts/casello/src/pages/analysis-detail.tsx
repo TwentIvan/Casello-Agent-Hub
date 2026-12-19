@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePanelSubject } from "@/components/panel/panel-context";
 import { Link, useParams } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, ArrowLeft } from "lucide-react";
+import { AlertCircle } from "lucide-react";
 import {
   ApiError,
   type AnalysisDetail,
@@ -33,6 +33,8 @@ import { ANALYSIS_STATUS_LABELS, ANALYSIS_STATUS_LED } from "@/components/apps/a
 import { apiErrorMessage } from "@/lib/api-errors";
 import { formatCost, formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { usePageCrumbs } from "@/components/layout/page-crumbs";
+import { SECTION_LABELS } from "@/lib/crumbs";
 
 const POLL_MS = 2000;
 
@@ -311,7 +313,7 @@ function LocalExecutionCard({ analysis }: { analysis: AnalysisDetail }) {
                 {release.isPending ? "Rilascio…" : "Rilascia"}
               </Button>
             )}
-            <Button variant="outline" size="sm" className="text-destructive" onClick={() => setConfirmCancel(true)}>
+            <Button variant="outline" size="sm" className="text-danger" onClick={() => setConfirmCancel(true)}>
               Annulla
             </Button>
           </div>
@@ -349,6 +351,11 @@ export default function AnalysisDetailPage() {
   const appId = analysis.data?.appId ?? 0;
   usePanelSubject({ lucius: analysis.data ? { kind: "plan", appId } : null });
   const app = useGetApp(appId, { query: { queryKey: getGetAppQueryKey(appId), enabled: appId > 0 } });
+  usePageCrumbs(
+    app.data
+      ? [{ label: SECTION_LABELS.apps, href: "/apps" }, { label: app.data.name, href: `/apps/${appId}` }, { label: `Analisi #${analysisId}` }]
+      : null,
+  );
 
   // A fine analisi lo storico nella scheda dell'app va aggiornato.
   const wasActive = useRef(false);
@@ -360,20 +367,9 @@ export default function AnalysisDetailPage() {
     wasActive.current = active;
   }, [active, appId, queryClient]);
 
-  const backLink = (
-    <Link
-      href={appId > 0 ? `/apps/${appId}` : "/apps"}
-      className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
-    >
-      <ArrowLeft className="size-4" />
-      {app.data?.name ?? "App"}
-    </Link>
-  );
-
   if (!Number.isInteger(analysisId) || (analysis.error instanceof ApiError && analysis.error.status === 404)) {
     return (
       <div className="mx-auto max-w-screen-2xl space-y-4">
-        {backLink}
         <p className="text-sm text-muted-foreground">Analisi non trovata: potrebbe essere stata eliminata con la sua app.</p>
       </div>
     );
@@ -381,15 +377,13 @@ export default function AnalysisDetailPage() {
   if (analysis.isError && !analysis.data) {
     return (
       <div className="mx-auto max-w-screen-2xl space-y-4">
-        {backLink}
-        <p className="text-sm text-destructive">Impossibile caricare l'analisi: {apiErrorMessage(analysis.error)}</p>
+        <p className="text-sm text-danger">Impossibile caricare l'analisi: {apiErrorMessage(analysis.error)}</p>
       </div>
     );
   }
   if (!analysis.data) {
     return (
       <div className="mx-auto max-w-screen-2xl space-y-4">
-        {backLink}
         <Skeleton className="h-8 w-48" />
         <Skeleton className="h-64 w-full" />
       </div>
@@ -414,7 +408,6 @@ export default function AnalysisDetailPage() {
   return (
     <div className="mx-auto max-w-screen-2xl space-y-6">
       <div className="space-y-3">
-        {backLink}
         <div className="flex flex-wrap items-center gap-3">
           <LuciusMark size={22} alt="Lucius" />
           <h2 className="text-h2">Analisi #{a.id}</h2>

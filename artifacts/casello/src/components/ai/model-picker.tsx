@@ -2,7 +2,6 @@ import { useState } from "react";
 import { Link } from "wouter";
 import type { AiModel } from "@workspace/api-client-react";
 import { Check, ChevronsUpDown } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -21,6 +20,7 @@ import { otherModels } from "@/lib/audio-models";
 import { isNodeAccount, withoutNodeModels } from "@/lib/node-models";
 import { cn } from "@/lib/utils";
 import { useAiModelGroups } from "./ai-queries";
+import { Led } from "@/components/brand/led";
 
 const NONE_LABEL = "Nessun modello";
 
@@ -77,7 +77,7 @@ export function ModelPicker({ value, onChange, disabled, allowNone, noneLabel = 
   const [open, setOpen] = useState(false);
 
   if (groups.isError) {
-    return <p className="text-sm text-destructive">Impossibile caricare i modelli: {apiErrorMessage(groups.error)}</p>;
+    return <p className="text-sm text-danger">Impossibile caricare i modelli: {apiErrorMessage(groups.error)}</p>;
   }
   if (!groups.data) return <Skeleton className="h-9 w-full" />;
 
@@ -101,7 +101,7 @@ export function ModelPicker({ value, onChange, disabled, allowNone, noneLabel = 
     return (
       <p id={id} className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">
         Nessun modello: aggiungi un account AI dalla{" "}
-        <Link href="/account" className="font-medium text-foreground underline underline-offset-2">
+        <Link href="/account/modelli" className="font-medium text-foreground underline underline-offset-2">
           pagina Account
         </Link>
       </p>
@@ -178,7 +178,7 @@ export function ModelPicker({ value, onChange, disabled, allowNone, noneLabel = 
                     heading={
                       <span className="flex items-center gap-2">
                         <span className="truncate">{group.account.name}</span>
-                        {group.account.status === "error" && <Badge variant="destructive">errore</Badge>}
+                        {group.account.status === "error" && <Led state="ko" label="errore" />}
                       </span>
                     }
                   >

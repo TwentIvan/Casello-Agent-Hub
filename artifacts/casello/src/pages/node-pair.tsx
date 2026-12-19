@@ -84,7 +84,7 @@ export default function NodePairPage() {
       <CardContent className="space-y-3">
         <Led state="ok" label="Mac collegato: torna a Botcave Nodo" />
         <Button asChild variant="outline" size="sm">
-          <Link href="/account">Apri Account → Nodi</Link>
+          <Link href="/account/mac">Apri i Mac in Account</Link>
         </Button>
       </CardContent>
     );

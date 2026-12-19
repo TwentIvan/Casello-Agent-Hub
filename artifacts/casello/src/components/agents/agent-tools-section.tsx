@@ -10,6 +10,7 @@ import {
   useListAppTools,
   useSetAgentTools,
 } from "@workspace/api-client-react";
+import { EmptyState } from "@/components/empty-state";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -106,13 +107,13 @@ export function AgentToolsSection({ agent, dirtyRef }: { agent: Agent; dirtyRef?
       </CardHeader>
       <CardContent>
         {tools.isError ? (
-          <p className="text-sm text-destructive">Impossibile caricare i tool: {apiErrorMessage(tools.error)}</p>
+          <p className="text-sm text-danger">Impossibile caricare i tool: {apiErrorMessage(tools.error)}</p>
         ) : tools.isLoading ? (
           <Skeleton className="h-10 w-full" />
         ) : visible.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
+          <EmptyState bare>
             {isGeneral ? "Nessun tool attivo nel catalogo dell'app." : "Il catalogo dell'app non ha ancora tool."}
-          </p>
+          </EmptyState>
         ) : isGeneral ? (
           <ul className="divide-y">
             {visible.map((tool) => (

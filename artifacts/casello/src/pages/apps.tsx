@@ -24,6 +24,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AppFormDialog } from "@/components/apps/app-form-dialog";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { EmptyState } from "@/components/empty-state";
+import { PageHeader } from "@/components/layout/page-header";
 import { StatusBadge } from "@/components/status-badge";
 import { useToast } from "@/hooks/use-toast";
 import { apiErrorMessage } from "@/lib/api-errors";
@@ -79,21 +81,21 @@ export default function AppsPage() {
 
   return (
     <div className="mx-auto max-w-screen-2xl space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h2 className="text-h2">App</h2>
-          <p className="text-sm text-muted-foreground">Le applicazioni registrate, che gli agenti possono chiamare.</p>
-        </div>
-        <Button onClick={() => openForm()}>
-          <Plus />
-          Nuova app
-        </Button>
-      </div>
+      <PageHeader
+        title="App"
+        description="Le applicazioni registrate, che gli agenti possono chiamare."
+        actions={
+          <Button onClick={() => openForm()}>
+            <Plus />
+            Nuova app
+          </Button>
+        }
+      />
 
       <Card>
         <CardContent className="p-0">
           {apps.isError ? (
-            <p className="p-6 text-sm text-destructive">Impossibile caricare le app: {apiErrorMessage(apps.error)}</p>
+            <p className="p-6 text-sm text-danger">Impossibile caricare le app: {apiErrorMessage(apps.error)}</p>
           ) : apps.isLoading ? (
             <div className="space-y-2 p-4">
               {Array.from({ length: 3 }, (_, i) => (
@@ -101,13 +103,17 @@ export default function AppsPage() {
               ))}
             </div>
           ) : sortedApps.length === 0 ? (
-            <div className="flex flex-col items-center gap-3 px-4 py-12 text-center">
-              <p className="text-sm text-muted-foreground">Nessuna app registrata.</p>
-              <Button variant="outline" size="sm" onClick={() => openForm()}>
-                <Plus />
-                Registra la prima app
-              </Button>
-            </div>
+            <EmptyState
+              bare
+              action={
+                <Button variant="outline" size="sm" onClick={() => openForm()}>
+                  <Plus />
+                  Registra la prima app
+                </Button>
+              }
+            >
+              Nessuna app registrata.
+            </EmptyState>
           ) : (
             <Table>
               <TableHeader>
@@ -154,7 +160,7 @@ export default function AppsPage() {
                             Modifica
                           </DropdownMenuItem>
                           <DropdownMenuItem
-                            className="text-destructive focus:text-destructive"
+                            className="text-danger focus:text-danger"
                             onSelect={() => setToDelete(app)}
                           >
                             <Trash2 />

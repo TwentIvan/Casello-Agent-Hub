@@ -17,6 +17,8 @@ export const TURN_REASON_TYPES = {
   pr_closed: true,
   merge_failed: true,
   release_failed: true,
+  retry: true,
+  nudge: true,
 } as const satisfies Record<TeamTurnReason["type"], true>;
 
 const ReasonSchema = ListTeamTurnsResponseItem.shape.reasons.element;

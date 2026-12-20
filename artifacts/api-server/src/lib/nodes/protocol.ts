@@ -576,8 +576,9 @@ export async function taskAttachment(nodeId: number, taskId: number, leaseToken:
 }
 
 /**
- * Chiude il compito con l'esito del nodo, come i compiti cloud (PLAN, evento, turno del capo). Il costo riferito si
- * registra con `ai_model_id` null: conta solo nel tetto della squadra. Lease non valida o scaduta → 409, nulla salvato.
+ * Chiude il compito con l'esito del nodo, come i compiti cloud: riga, PLAN, evento e turno del capo in una sola transazione
+ * (`finishTaskExecution`), dopo l'adozione della PR, che parla con GitHub e resta fuori. Il costo riferito si registra con
+ * `ai_model_id` null: conta solo nel tetto della squadra. Lease non valida o scaduta → 409, nulla salvato.
  */
 export async function reportTask(nodeId: number, taskId: number, input: NodeReport): Promise<void> {
   const [task] = await db.select().from(teamTasksTable).where(eq(teamTasksTable.id, taskId)).limit(1);

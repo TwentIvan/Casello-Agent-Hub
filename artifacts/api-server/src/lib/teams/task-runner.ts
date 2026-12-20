@@ -17,6 +17,7 @@ import {
 } from "@workspace/db";
 import { runAgentLoop, type LoopDeps, type LoopLimits, type LoopOutcome } from "../agent-loop";
 import { getCodeTask } from "../code-writer/code-tasks";
+import { adoptCloudPull } from "../code-writer/node-git";
 import { CodeTaskSession, codeErrorMessage } from "../code-writer/session";
 import { CODE_READ_TOOLS, CODE_WRITE_TOOLS } from "../code-writer/tools";
 import { MERGE_TOOL, mergeTeamPull } from "../code-writer/merge";
@@ -45,12 +46,13 @@ import { isRoleLinkTool, linkTargets, linksInstruction, roleLinkTools, runRoleLi
 import { TeamRuleError } from "./rules";
 import { teamBudgetBlock } from "./team-budget";
 import { cyclePausedForTeam } from "../evolution/cycle-team";
-import { enqueueTurnReason } from "./turn-queue";
+import { enqueueTurnReason, notifyTurnQueued } from "./turn-queue";
+import type { Executor } from "./skills";
 
 // Compiti dei ruoli cloud: ogni compito esegue il ciclo dell'agente con il prompt del ruolo, le sue skill, il PLAN
 // in sola lettura e gli strumenti del ruolo (di più app), più `riferisci` per chiudere con l'esito. Al massimo 3
 // compiti `running` per squadra (presa in carico con la riga della squadra bloccata), gli altri restano `queued`.
-// Alla fine: stato ed esito nel compito e nel PLAN, evento, turno del capo con motivo `task_finished`.
+// Alla fine, in una sola transazione: stato ed esito nel compito e nel PLAN, evento, turno del capo con motivo `task_finished`.
 // L'esecuzione è in background nel processo dell'API: nessun errore esce come promise rifiutata.
 
 export const TASK_LIMITS: LoopLimits = { maxRounds: 8, maxActiveMs: 120_000, maxTokens: 60_000 };
@@ -529,6 +531,10 @@ async function executeTask(task: TeamTaskRow, usage: LoopUsage): Promise<TaskRes
   try {
     const message = await codeTaskMessage(instance.id, task.planTaskId, session, opened.repo, issue);
     const result = await runTaskLoop({ task, usage, instance, activatedBy, role, aiModelId, skills, plan, title, roleTools, notes, code: { mode: codeMode, session, message } });
+    // Compito `done` con commit sul branch ma senza PR (il ruolo ha dimenticato `apri_pr`): la apre Botcave in bozza, come per
+    // i nodi, prima della chiusura del compito (la fila del lavoro non resta libera). Non solleva mai: se GitHub non risponde
+    // la sorveglianza riprova (`pull-recovery.ts`). Con `blocked` o `failed` niente PR: il compito riassegnato riparte dal branch
+    if (codeMode !== "read" && result.status === "done" && session.hasBranch()) await adoptCloudPull(task, { outcome: result.outcome });
     // Le modifiche non committate si scartano: l'esito lo dice al capo (letto prima di chiudere la sessione)
     return withDiscardedNote(result, session.discardedCount());
   } finally {
@@ -685,7 +691,8 @@ const formatCost = (costUsd: number | null): string | null =>
 
 /**
  * Solo l'UPDATE condizionato allo stato e alla guardia (anche dentro una transazione): true se ha chiuso il compito.
- * Dopo, fuori dalla transazione, `notifyTaskClosed`.
+ * Da sola non basta: PLAN, evento e turno del capo li scrive `writeTaskClosed` nella stessa transazione
+ * (`finishTaskExecution`) oppure, subito dopo il commit, `notifyTaskClosed`.
  */
 export async function closeTaskRow(
   executor: Pick<typeof db, "update">,
@@ -714,28 +721,64 @@ export async function closeTaskRow(
   return closed !== undefined;
 }
 
-/** Dopo la chiusura (e dopo il commit): stato ed esito nel PLAN, evento e turno del capo. */
-export async function notifyTaskClosed(task: TeamTaskRow, result: TaskResult): Promise<void> {
-  await patchPlan(task.instanceId, { tasks: [{ id: task.planTaskId, status: result.status, outcome: result.outcome }] });
-  await emitEvent({
-    instanceId: task.instanceId,
-    type: result.status === "done" ? "compito_finito" : "bloccato",
-    taskId: task.id,
-    bulletin: `Compito ${task.planTaskId} (${task.roleKey}) ${EVENT_TEXT[result.status]}: ${result.outcome}`,
-    ...(result.error ? { detail: result.error } : {}),
-  });
-  await enqueueTurnReason(task.instanceId, { type: "task_finished", taskId: task.id });
+/**
+ * Le tre scritture che seguono la chiusura di un compito, tutte nell'`executor` dato (una transazione): stato ed esito nel
+ * PLAN, evento e motivo `task_finished` per il capo. Chi chiama usa `notifyTurnQueued` dopo il commit.
+ */
+export async function writeTaskClosed(
+  task: Pick<TeamTaskRow, "id" | "instanceId" | "planTaskId" | "roleKey">,
+  result: TaskResult,
+  executor: Executor,
+): Promise<void> {
+  await patchPlan(task.instanceId, { tasks: [{ id: task.planTaskId, status: result.status, outcome: result.outcome }] }, executor);
+  await emitEvent(
+    {
+      instanceId: task.instanceId,
+      type: result.status === "done" ? "compito_finito" : "bloccato",
+      taskId: task.id,
+      bulletin: `Compito ${task.planTaskId} (${task.roleKey}) ${EVENT_TEXT[result.status]}: ${result.outcome}`,
+      ...(result.error ? { detail: result.error } : {}),
+    },
+    executor,
+  );
+  await enqueueTurnReason(task.instanceId, { type: "task_finished", taskId: task.id }, executor);
 }
 
 /**
- * Chiude il compito (UPDATE condizionato allo stato e alla guardia), poi stato ed esito nel PLAN, evento e turno
- * del capo. Un compito non più nello stato atteso o con la lease cambiata o scaduta (chiuso da altri nel frattempo)
- * non si tocca: restituisce false e non produce eventi né turni. Usata dai compiti cloud e dai compiti dei nodi.
+ * Per chi ha già chiuso la riga in una propria transazione (nodo disattivato): PLAN, evento e turno del capo in una sola
+ * transazione, poi l'avvio del turno. Se non riesce, li scrive il riconciliatore (`task-reconcile.ts`).
+ */
+export async function notifyTaskClosed(task: TeamTaskRow, result: TaskResult): Promise<void> {
+  await db.transaction((tx) => writeTaskClosed(task, result, tx));
+  notifyTurnQueued(task.instanceId);
+}
+
+/**
+ * Chiude il compito in UNA transazione: riga della squadra bloccata (ordine dei lock: squadra → compito → PLAN), UPDATE
+ * condizionato allo stato e alla guardia, poi stato ed esito nel PLAN, evento e turno del capo; il turno parte dopo il
+ * commit. Un compito non più nello stato atteso o con la lease cambiata o scaduta (chiuso da altri nel frattempo) non si
+ * tocca: restituisce false e non produce eventi né turni. Usata dai compiti cloud, dal report dei nodi e dagli sweep.
+ * Se la transazione non passa nemmeno al secondo tentativo (errore del DB su PLAN, evento o turno) si chiude almeno la riga,
+ * così il compito non resta `running` senza esecutore: PLAN, evento e turno li scrive poi il riconciliatore.
  */
 export async function finishTaskExecution(task: TeamTaskRow, result: TaskResult, usage: TaskUsage, guard?: TaskCloseGuard): Promise<boolean> {
-  if (!(await closeTaskRow(db, task, result, usage, guard))) return false;
-  await notifyTaskClosed(task, result);
-  return true;
+  const atomic = () =>
+    db.transaction(async (tx) => {
+      await tx.select({ id: teamInstancesTable.id }).from(teamInstancesTable).where(eq(teamInstancesTable.id, task.instanceId)).for("update");
+      if (!(await closeTaskRow(tx, task, result, usage, guard))) return false;
+      await writeTaskClosed(task, result, tx);
+      return true;
+    });
+  let closed: boolean;
+  try {
+    // Un secondo tentativo copre gli errori passeggeri (connessione caduta, transazione annullata per un conflitto di lock)
+    closed = await atomic().catch(() => atomic());
+  } catch (err) {
+    logger.error({ teamTaskId: task.id, errName: errName(err) }, "Chiusura atomica del compito non riuscita: chiudo la riga, il resto al riconciliatore");
+    return closeTaskRow(db, task, result, usage, guard);
+  }
+  if (closed) notifyTurnQueued(task.instanceId);
+  return closed;
 }
 
 /** Chiusura di un compito cloud con l'uso del ciclo dell'agente. */

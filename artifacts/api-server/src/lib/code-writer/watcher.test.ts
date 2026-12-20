@@ -7,7 +7,7 @@ import { resetGithubConfigForTests } from "../github/config";
 import { planForModel, taskPulls } from "../teams/lead-tools";
 import { getPlan, writePlanVersion } from "../teams/plan";
 import { setLogHostsForTests } from "./github-git";
-import { watchCodeTasksOnce } from "./watcher";
+import { resetWatcherForTests, watchCodeTasksOnce } from "./watcher";
 
 // Sorveglianza della CI: PGlite + finto GitHub, configurazione GitHub dall'ambiente
 
@@ -52,6 +52,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   clearInstallationTokenCache();
+  resetWatcherForTests();
   gh.pulls.clear();
   gh.checkRuns.clear();
   gh.jobLogs.clear();
@@ -329,5 +330,129 @@ describe("sorveglianza della CI", () => {
     await watchCodeTasksOnce(at(60_000));
     expect(await events()).toHaveLength(0);
     expect((await row()).ciCheckedAt!.getTime()).toBe(at(60_000).getTime());
+  });
+});
+
+describe("I16: errori persistenti di GitHub nel bollettino", () => {
+  const PERMS = { contents: "write", pull_requests: "write", checks: "read", statuses: "read", actions: "read", issues: "write", metadata: "read" };
+  const { pull_requests: _, ...NO_PULLS } = PERMS;
+  const setPerms = (p: Record<string, string>) => {
+    gh.installationPermissions.set(7, p);
+    clearInstallationTokenCache();
+  };
+
+  it("permesso non accettato: dopo 5 minuti di errori un evento bloccato una volta sola, col messaggio fisso", async () => {
+    setPerms(NO_PULLS);
+    await watchCodeTasksOnce(at(60_000));
+    expect(await row()).toMatchObject({ watchErrorNotified: false });
+    expect((await row()).watchFailedSince!.getTime()).toBe(at(60_000).getTime());
+    await watchCodeTasksOnce(at(4 * 60_000));
+    expect(await events()).toHaveLength(0);
+    // Il primo errore resta la data di riferimento
+    expect((await row()).watchFailedSince!.getTime()).toBe(at(60_000).getTime());
+
+    await watchCodeTasksOnce(at(6 * 60_000));
+    await watchCodeTasksOnce(at(7 * 60_000));
+    await watchCodeTasksOnce(at(60 * 60_000));
+    const ev = await events();
+    expect(ev).toHaveLength(1);
+    expect(ev[0]).toMatchObject({ type: "bloccato", bulletin: "Compito t1: non riesco a controllare la PR #5 su GitHub" });
+    expect(ev[0]!.detail).toContain("l'App GitHub non ha il permesso");
+    expect(ev[0]!.detail).toContain("pull_requests");
+    expect(await reasons()).toEqual([]);
+    expect(await row()).toMatchObject({ watchErrorNotified: true, prState: "open" });
+  });
+
+  it("al primo controllo riuscito il conto si azzera: un errore successivo riparte da capo", async () => {
+    setPerms(NO_PULLS);
+    await watchCodeTasksOnce(at(60_000));
+    await watchCodeTasksOnce(at(7 * 60_000));
+    expect(await events()).toHaveLength(1);
+
+    setPerms(PERMS);
+    run("build", "in_progress", null);
+    await watchCodeTasksOnce(at(8 * 60_000));
+    expect(await row()).toMatchObject({ watchFailedSince: null, watchErrorNotified: false, ciState: "pending" });
+
+    setPerms(NO_PULLS);
+    await watchCodeTasksOnce(at(9 * 60_000));
+    await watchCodeTasksOnce(at(11 * 60_000));
+    expect(await events()).toHaveLength(1);
+    await watchCodeTasksOnce(at(15 * 60_000));
+    expect(await events()).toHaveLength(2);
+  });
+
+  it("un errore breve non arriva al bollettino", async () => {
+    gh.failWith = () => 502;
+    try {
+      await watchCodeTasksOnce(at(60_000));
+      await watchCodeTasksOnce(at(2 * 60_000));
+    } finally {
+      gh.failWith = null;
+    }
+    run("build");
+    await watchCodeTasksOnce(at(10 * 60_000));
+    expect((await events()).map((e) => e.bulletin)).toEqual(["Compito t1: CI verde, PR #5 pronta per la revisione"]);
+    expect(await row()).toMatchObject({ watchFailedSince: null, watchErrorNotified: false });
+  });
+});
+
+describe("I13: PR unita dopo un blocco", () => {
+  const merge = () => {
+    gh.pulls.get(REPO)![0]!.state = "closed";
+    gh.pulls.get(REPO)![0]!.merged = true;
+  };
+  const execution = (status: "done" | "blocked" | "running") =>
+    db.insert(teamTasksTable).values({ instanceId, planTaskId: "t1", roleKey: "dev", instructions: "", status, outcome: status === "running" ? null : "esito", finishedAt: status === "running" ? null : T0 });
+  const planTask = async () => (await getPlan(instanceId)).tasks[0]!;
+
+  it("compito bloccato dalla CI rossa, poi PR unita: il PLAN torna done con «PR #5 unita»", async () => {
+    await execution("done");
+    run("test", "completed", "failure");
+    await watchCodeTasksOnce(at(60_000));
+    expect(await planTask()).toMatchObject({ status: "blocked", outcome: "CI non superata: test" });
+    merge();
+    await watchCodeTasksOnce(at(120_000));
+    await watchCodeTasksOnce(at(180_000));
+    expect(await planTask()).toMatchObject({ status: "done", outcome: "PR #5 unita" });
+    expect((await reasons()).filter((r) => r.type === "pr_closed")).toEqual([{ type: "pr_closed", taskCodeId: codeId, merged: true }]);
+  });
+
+  it("compito già done: l'esito del ruolo resta", async () => {
+    await execution("done");
+    merge();
+    await watchCodeTasksOnce(at(60_000));
+    expect(await planTask()).toMatchObject({ status: "done", outcome: "ok" });
+  });
+
+  it("compito rimesso planned dal capo, o con un'esecuzione attiva: il PLAN non si tocca", async () => {
+    await execution("done");
+    const plan = await getPlan(instanceId);
+    await writePlanVersion(instanceId, { ...plan, tasks: [{ ...plan.tasks[0]!, status: "planned", outcome: null }] }, "approved");
+    merge();
+    await watchCodeTasksOnce(at(60_000));
+    expect(await planTask()).toMatchObject({ status: "planned" });
+
+    await db.update(teamCodeTasksTable).set({ prState: "open" }).where(eq(teamCodeTasksTable.id, codeId));
+    await writePlanVersion(instanceId, { ...plan, tasks: [{ ...plan.tasks[0]!, status: "blocked", outcome: "CI non superata: test" }] }, "approved");
+    await execution("running");
+    await watchCodeTasksOnce(at(120_000));
+    expect(await planTask()).toMatchObject({ status: "blocked", outcome: "CI non superata: test" });
+  });
+
+  it("bloccato dal ruolo stesso (ultima esecuzione blocked) o PR chiusa senza merge: il PLAN non si tocca", async () => {
+    await execution("blocked");
+    const plan = await getPlan(instanceId);
+    await writePlanVersion(instanceId, { ...plan, tasks: [{ ...plan.tasks[0]!, status: "blocked", outcome: "manca un dato" }] }, "approved");
+    merge();
+    await watchCodeTasksOnce(at(60_000));
+    expect(await planTask()).toMatchObject({ status: "blocked", outcome: "manca un dato" });
+
+    await db.delete(teamTasksTable).where(eq(teamTasksTable.instanceId, instanceId));
+    await execution("done");
+    await db.update(teamCodeTasksTable).set({ prState: "open" }).where(eq(teamCodeTasksTable.id, codeId));
+    gh.pulls.get(REPO)![0]!.merged = false;
+    await watchCodeTasksOnce(at(120_000));
+    expect(await planTask()).toMatchObject({ status: "blocked", outcome: "manca un dato" });
   });
 });

@@ -10,7 +10,7 @@ import type { TeamTurnReasonSource } from './teamTurnReasonSource';
 import type { TeamTurnReasonType } from './teamTurnReasonType';
 
 /**
- * Motivo di un turno del capo. `outcome` vale approved|rejected per `decision` e success|failure|none per `ci_finished`; `taskCodeId` è la riga del compito con codice (CI, PR, merge), `workId` il lavoro (rilascio). `unknown` è un motivo salvato che la risposta non sa descrivere (tipo nuovo o campi non validi): `originalType` ne riporta il tipo, così l'attività si legge comunque. `source` (solo `request`) dice chi ha scritto il testo: `user` un messaggio dell'utente al capo, `system` un testo generato da Botcave; assente nei turni più vecchi.
+ * Motivo di un turno del capo. `outcome` vale approved|rejected per `decision` e success|failure|none per `ci_finished`; `taskCodeId` è la riga del compito con codice (CI, PR, merge), `workId` il lavoro (rilascio). `unknown` è un motivo salvato che la risposta non sa descrivere (tipo nuovo o campi non validi): `originalType` ne riporta il tipo, così l'attività si legge comunque. `source` (solo `request`) dice chi ha scritto il testo: `user` un messaggio dell'utente al capo, `system` un testo generato da Botcave; assente nei turni più vecchi. `retry` è il ritento automatico dopo un turno fallito per un errore temporaneo, `nudge` il sollecito automatico a una squadra ferma (compiti pronti o lavoro aperto, e nessuno al lavoro).
  */
 export interface TeamTurnReason {
   type: TeamTurnReasonType;

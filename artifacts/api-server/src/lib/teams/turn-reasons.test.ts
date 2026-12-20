@@ -17,6 +17,8 @@ describe("motivi dei turni nella risposta dell'API", () => {
       { type: "decision", number: 3, outcome: "rejected", note: null },
       { type: "ci_finished", taskCodeId: 2, outcome: "none" },
       { type: "release_failed", workId: 1, message: "conflitto" },
+      { type: "retry" },
+      { type: "nudge" },
     ];
     expect(publicTurnReasons(1, reasons)).toEqual(reasons);
   });

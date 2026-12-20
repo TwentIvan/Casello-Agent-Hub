@@ -2,6 +2,8 @@
 // più raggiungibile») con evento e turno del capo; compiti in attesa da oltre 10 minuti senza alcun nodo vivo
 // adatto → evento `bloccato` una sola volta per compito (`no_node_notified`), il compito resta in attesa; compiti in
 // attesa di squadre oltre il tetto di spesa → `blocked` (come al claim: il nodo non chiede il claim se `pending` è 0).
+// Nello stesso giro il riconciliatore dei compiti chiusi col PLAN rimasto in corso (`teams/task-reconcile.ts`): questo è il
+// controllo periodico dei compiti che gira sempre, anche senza GitHub configurato e per le squadre senza codice.
 
 import { and, eq, gte, isNotNull, isNull, lte, or } from "drizzle-orm";
 import { db, nodesTable, teamInstancesTable, teamTasksTable } from "@workspace/db";
@@ -9,6 +11,7 @@ import { logger } from "../logger";
 import { purgeDeletedAttachments } from "../teams/attachments";
 import { emitEvent } from "../teams/events";
 import { InstanceRoleSchema } from "../teams/manifest";
+import { reconcileStuckTasks } from "../teams/task-reconcile";
 import { errName, finishTaskExecution } from "../teams/task-runner";
 import { NODE_ONLINE_WINDOW_MS } from "./nodes";
 import { teamCapBlock } from "../teams/team-budget";
@@ -157,6 +160,13 @@ export async function sweepNodeTasks(now: Date = new Date(), upSince: Date = PRO
     if (blocked > 0) logger.warn({ count: blocked }, "Compiti dei nodi bloccati dal tetto di spesa della squadra");
   } catch (err) {
     logger.error({ errName: errName(err) }, "Controllo del tetto dei compiti dei nodi non riuscito");
+  }
+  try {
+    // Compiti chiusi (cloud o dei nodi) col PLAN rimasto `running` o `waiting_node`: PLAN, evento e turno del capo
+    const reconciled = await reconcileStuckTasks(now);
+    if (reconciled > 0) logger.warn({ count: reconciled }, "Compiti chiusi riallineati nel PLAN");
+  } catch (err) {
+    logger.error({ errName: errName(err) }, "Riallineamento dei compiti chiusi non riuscito");
   }
   try {
     await purgeDeletedAttachments();

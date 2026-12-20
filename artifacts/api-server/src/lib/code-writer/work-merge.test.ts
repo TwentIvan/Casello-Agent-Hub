@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { appsTable, db, pool, teamCodeTasksTable, teamEventsTable, teamInstancesTable, teamWorksTable, usersTable } from "@workspace/db";
+import { appsTable, db, pool, teamCodeTasksTable, teamEventsTable, teamInstancesTable, teamTasksTable, teamTurnsTable, teamWorksTable, usersTable } from "@workspace/db";
 import { startFakeGithub, type FakeGithub } from "../../../test/fake-github";
 import { clearInstallationTokenCache } from "../github/app";
 import { githubConfig, resetGithubConfigForTests } from "../github/config";
@@ -8,7 +8,7 @@ import { getPlan, writePlanVersion } from "../teams/plan";
 import { WORK_MESSAGES } from "../teams/works";
 import { commitFiles, createBranch, createDraftPull, getCommitTree, type RepoRef } from "./github-git";
 import { MERGE_MESSAGES, mergeTeamPull } from "./merge";
-import { watchCodeTasksOnce } from "./watcher";
+import { resetWatcherForTests, watchCodeTasksOnce } from "./watcher";
 
 // Merge automatico delle PR dei compiti sul branch del lavoro con la CI verde, CI obbligatoria (PGlite + finto GitHub)
 
@@ -73,11 +73,13 @@ async function taskPull(files: Record<string, string>): Promise<void> {
 
 const ciGreen = () => gh.checkRuns.set(prHead, [{ id: 1, name: "test", status: "completed", conclusion: "success", annotations: [] }]);
 const events = async () => (await db.select().from(teamEventsTable).where(eq(teamEventsTable.instanceId, instanceId))).sort((a, b) => a.id - b.id);
+const reasons = async () => (await db.select().from(teamTurnsTable).where(eq(teamTurnsTable.instanceId, instanceId))).flatMap((t) => t.reasons);
 const codeRow = async () => (await db.select().from(teamCodeTasksTable).where(eq(teamCodeTasksTable.id, codeId)))[0]!;
 const workRow = async () => (await db.select().from(teamWorksTable).where(eq(teamWorksTable.id, workId)))[0]!;
 
 beforeEach(async () => {
   clearInstallationTokenCache();
+  resetWatcherForTests();
   gh.pulls.clear();
   gh.checkRuns.clear();
   gh.statuses.clear();
@@ -207,5 +209,113 @@ describe("I1: merge ritentato", () => {
     await watchCodeTasksOnce(at(120_000));
     const ev = await events();
     expect(ev.filter((e) => e.type === "bloccato" && e.detail === MERGE_MESSAGES.workflows)).toHaveLength(1);
+  });
+});
+
+describe("I13: errori temporanei di GitHub al merge", () => {
+  const failing = (match: (req: { method: string; path: string }) => boolean, status: number) => {
+    gh.failWith = (req) => (match(req) ? status : null);
+  };
+  const isMerge = (req: { method: string; path: string }) => req.method === "PUT" && /\/pulls\/\d+\/merge$/.test(req.path);
+  const isFiles = (req: { method: string; path: string }) => req.method === "GET" && /\/pulls\/\d+\/files/.test(req.path);
+  const restore = () => {
+    gh.failWith = null;
+    gh.failHeaders = {};
+  };
+
+  it("GitHub risponde 502 al merge: nessun blocco né turno, il merge riesce al giro dopo", async () => {
+    await taskPull({ "b.txt": "due" });
+    ciGreen();
+    failing(isMerge, 502);
+    try {
+      await watchCodeTasksOnce(at(60_000));
+    } finally {
+      restore();
+    }
+    expect(gh.pulls.get(REPO)![0]!.merged).toBe(false);
+    expect((await events()).filter((e) => e.type === "bloccato")).toHaveLength(0);
+    expect((await getPlan(instanceId)).tasks[0]).toMatchObject({ status: "done", outcome: "ok" });
+    expect((await reasons()).filter((r) => r.type === "merge_failed")).toHaveLength(0);
+    // La prenotazione del merge è stata tolta: il giro dopo unisce
+    expect((await codeRow()).botcaveMergedAt).toBeNull();
+
+    await watchCodeTasksOnce(at(120_000));
+    expect(gh.pulls.get(REPO)![0]!.merged).toBe(true);
+    expect((await events()).filter((e) => e.type === "bloccato")).toHaveLength(0);
+  });
+
+  it("limite di richieste di GitHub (403 con x-ratelimit-remaining 0): vale come errore temporaneo", async () => {
+    await taskPull({ "b.txt": "due" });
+    ciGreen();
+    failing(isFiles, 403);
+    gh.failHeaders = { "x-ratelimit-remaining": "0" };
+    try {
+      await watchCodeTasksOnce(at(60_000));
+    } finally {
+      restore();
+    }
+    expect(gh.pulls.get(REPO)![0]!.merged).toBe(false);
+    expect((await events()).filter((e) => e.type === "bloccato")).toHaveLength(0);
+    expect((await reasons()).filter((r) => r.type === "merge_failed")).toHaveLength(0);
+    await watchCodeTasksOnce(at(120_000));
+    expect(gh.pulls.get(REPO)![0]!.merged).toBe(true);
+  });
+
+  it("rifiuto vero dopo un primo giro andato a vuoto: riferito comunque, e una volta sola", async () => {
+    await taskPull({ ".github/workflows/ci.yml": "on: push" });
+    ciGreen();
+    failing(isFiles, 500);
+    try {
+      await watchCodeTasksOnce(at(60_000));
+    } finally {
+      restore();
+    }
+    expect((await events()).filter((e) => e.type === "bloccato")).toHaveLength(0);
+
+    await watchCodeTasksOnce(at(120_000));
+    await watchCodeTasksOnce(at(180_000));
+    // Dopo un riavvio (memoria vuota) fa fede l'esito già scritto nel PLAN: nessun secondo avviso
+    resetWatcherForTests();
+    await watchCodeTasksOnce(at(240_000));
+    expect((await events()).filter((e) => e.type === "bloccato" && e.detail === MERGE_MESSAGES.workflows)).toHaveLength(1);
+    expect((await getPlan(instanceId)).tasks[0]).toMatchObject({ status: "blocked", outcome: MERGE_MESSAGES.workflows });
+    expect((await reasons()).filter((r) => r.type === "merge_failed")).toEqual([{ type: "merge_failed", taskCodeId: codeId, message: MERGE_MESSAGES.workflows }]);
+  });
+
+  it("un'esecuzione del compito è ripartita: il merge ritentato aspetta la sua fine", async () => {
+    await taskPull({ "b.txt": "due" });
+    ciGreen();
+    await db.update(teamWorksTable).set({ status: "awaiting_release" }).where(eq(teamWorksTable.id, workId));
+    await watchCodeTasksOnce(at(60_000));
+    await db.update(teamWorksTable).set({ status: "open" }).where(eq(teamWorksTable.id, workId));
+    const [exec] = await db.insert(teamTasksTable).values({ instanceId, planTaskId: "t1", roleKey: "dev", instructions: "", status: "running" }).returning();
+    await watchCodeTasksOnce(at(120_000));
+    expect(gh.pulls.get(REPO)![0]!.merged).toBe(false);
+    await db.update(teamTasksTable).set({ status: "done", finishedAt: at(150_000) }).where(eq(teamTasksTable.id, exec!.id));
+    await watchCodeTasksOnce(at(180_000));
+    expect(gh.pulls.get(REPO)![0]!.merged).toBe(true);
+  });
+
+  it("PR unita dopo un rifiuto: il PLAN torna done con «PR #n unita»", async () => {
+    await taskPull({ "b.txt": "due" });
+    ciGreen();
+    await db.insert(teamTasksTable).values({ instanceId, planTaskId: "t1", roleKey: "dev", instructions: "", status: "done", outcome: "ok", finishedAt: T0 });
+    // GitHub rifiuta davvero il merge (regole del branch): compito bloccato e turno del capo
+    failing(isMerge, 405);
+    try {
+      await watchCodeTasksOnce(at(60_000));
+    } finally {
+      restore();
+    }
+    expect((await getPlan(instanceId)).tasks[0]).toMatchObject({ status: "blocked" });
+    expect((await reasons()).filter((r) => r.type === "merge_failed")).toHaveLength(1);
+
+    // Al giro dopo il merge passa, poi la sorveglianza vede la PR unita
+    await watchCodeTasksOnce(at(120_000));
+    const n = gh.pulls.get(REPO)![0]!.number;
+    expect(gh.pulls.get(REPO)![0]!.merged).toBe(true);
+    await watchCodeTasksOnce(at(180_000));
+    expect((await codeRow()).prState).toBe("merged");
+    expect((await getPlan(instanceId)).tasks[0]).toMatchObject({ status: "done", outcome: `PR #${n} unita` });
   });
 });

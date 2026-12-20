@@ -21,6 +21,7 @@ import { startReanalysisScheduler } from "./lib/reanalysis/service";
 import { startCodeWatcher } from "./lib/code-writer/watcher";
 import { startCollaudoScheduler } from "./lib/collaudo/scheduler";
 import { startEvolutionScheduler } from "./lib/evolution/scheduler";
+import { startTeamStallWatcher } from "./lib/teams/stalled";
 import { failInterruptedTeamWork } from "./lib/teams/task-runner";
 import { pumpTurnInBackground, resumeQueuedTurns } from "./lib/teams/turn-runner";
 import { setOnTurnQueued } from "./lib/teams/turn-queue";
@@ -101,6 +102,8 @@ failInterruptedRuns()
     startEvolutionScheduler();
     // Sorveglianza della CI delle PR dei compiti con codice.
     startCodeWatcher();
+    // Squadre che non devono fermarsi in silenzio: ritento dei turni del capo falliti per un errore temporaneo e sollecito alle squadre ferme, ogni 60 s.
+    startTeamStallWatcher();
     // Collaudo dei lavori: claim e report del runner, collaudi appesi chiusi e collaudi in coda lanciati ogni 60 s.
     startCollaudoScheduler();
     // App nate da zero: controllo di healthz sul loro dominio, primo giro dopo 60 s.

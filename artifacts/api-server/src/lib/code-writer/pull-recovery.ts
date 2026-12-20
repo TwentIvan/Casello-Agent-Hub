@@ -1,4 +1,4 @@
-import { and, eq, gte, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { db, teamCodeTasksTable, teamEventsTable, teamInstancesTable, teamTasksTable, teamWorksTable, type TeamTaskRow } from "@workspace/db";
 import { GithubError } from "../github/app";
 import { logger } from "../logger";
@@ -8,9 +8,10 @@ import { clearMissingPull, markMissingPull, missingPullIds } from "./missing-pul
 import { PullAccessError, adoptPull } from "./node-git";
 
 /**
- * Recupero delle PR dei compiti node: al report `done` Botcave prova una volta ad aprire o adottare la PR; se non ci riesce
- * (GitHub momentaneamente giù, branch non ancora visibile) il compito resterebbe finito senza PR e la squadra ferma. La
- * sorveglianza riprova a ogni giro, con attese crescenti, e dopo qualche minuto dice il motivo nel bollettino.
+ * Recupero delle PR dei compiti con codice: alla fine di un compito `done` (report del nodo, o ruolo cloud che ha committato
+ * senza `apri_pr`) Botcave prova una volta ad aprire o adottare la PR; se non ci riesce (GitHub momentaneamente giù, branch non
+ * ancora visibile) il compito resterebbe finito senza PR e la squadra ferma. La sorveglianza riprova a ogni giro, con attese
+ * crescenti, e dopo qualche minuto dice il motivo nel bollettino.
  */
 
 /** Compiti finiti da più tempo non si recuperano. */
@@ -34,9 +35,14 @@ export function resetPullRecoveryForTests(): void {
 /** Motivo per l'utente: solo messaggi fissi, mai il testo di GitHub o del DB. */
 const reason = (err: unknown) => (err instanceof CodeWriteError || err instanceof GithubError || err instanceof PullAccessError ? err.message : "errore interno");
 
-/** Ultima esecuzione dei compiti node finiti di recente, di squadre attive, senza una PR seguita. */
+/**
+ * Ultima esecuzione dei compiti finiti `done` di recente, di squadre attive, senza una PR seguita: i compiti dei nodi senza
+ * riga in `team_code_tasks`, e quelli cloud che hanno scritto codice, cioè con la riga dei commit ancora senza PR o segnati
+ * a fine compito (`missing-pulls.ts`). Un compito cloud senza commit non ha riga e non è un candidato.
+ */
 async function candidates(now: Date): Promise<TeamTaskRow[]> {
   const t = teamTasksTable;
+  const marked = missingPullIds();
   const rows = await db
     .select({ task: t })
     .from(t)
@@ -46,9 +52,9 @@ async function candidates(now: Date): Promise<TeamTaskRow[]> {
       and(
         eq(teamInstancesTable.status, "active"),
         eq(t.status, "done"),
-        isNotNull(t.nodeId),
         gte(t.finishedAt, new Date(now.getTime() - PULL_RECOVERY_WINDOW_MS)),
-        isNull(teamCodeTasksTable.id),
+        or(isNull(teamCodeTasksTable.id), isNull(teamCodeTasksTable.prNumber)),
+        or(isNotNull(t.nodeId), isNotNull(teamCodeTasksTable.id), ...(marked.length > 0 ? [inArray(t.id, marked)] : [])),
         sql`not exists (select 1 from team_tasks later where later.instance_id = ${t.instanceId} and later.plan_task_id = ${t.planTaskId} and later.id > ${t.id})`,
       ),
     )
@@ -89,7 +95,7 @@ export async function recoverMissingPulls(now: Date = new Date()): Promise<void>
     try {
       if (!(await rightWork(task))) continue;
       const result = await adoptPull(task, { outcome: task.outcome ?? "" }, { recovery: true });
-      if (result === "adopted") logger.info({ instanceId: task.instanceId, taskId: task.id }, "PR del compito node recuperata");
+      if (result === "adopted") logger.info({ instanceId: task.instanceId, taskId: task.id }, "PR del compito recuperata");
       else if (age < PULL_SETTLE_MS) continue;
       else settled.add(task.id);
       attempts.delete(task.id);
@@ -98,7 +104,7 @@ export async function recoverMissingPulls(now: Date = new Date()): Promise<void>
       const failures = (attempts.get(task.id)?.failures ?? 0) + 1;
       attempts.set(task.id, { failures, next: now.getTime() + Math.min(RETRY_MS * 2 ** (failures - 1), RETRY_MAX_MS) });
       markMissingPull(task.id, task.instanceId);
-      logger.warn({ instanceId: task.instanceId, taskId: task.id, failures, reason: reason(err) }, "PR del compito node non ancora recuperata");
+      logger.warn({ instanceId: task.instanceId, taskId: task.id, failures, reason: reason(err) }, "PR del compito non ancora recuperata");
       if (age >= PULL_ALERT_MS) await alertOnce(task, reason(err));
     }
   }

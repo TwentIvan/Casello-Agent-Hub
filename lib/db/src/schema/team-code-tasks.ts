@@ -33,6 +33,9 @@ export const teamCodeTasksTable = pgTable(
     // Rilancio automatico della CI fallita per la rete o il runner: una volta per testa; `ci_retried_at` null = rilancio non accettato
     ciRetriedSha: text("ci_retried_sha"),
     ciRetriedAt: timestamp("ci_retried_at"),
+    // Sorveglianza che non riesce (errore persistente di GitHub): da quando, e se l'avviso nel bollettino è già stato dato
+    watchFailedSince: timestamp("watch_failed_since"),
+    watchErrorNotified: boolean("watch_error_notified").notNull().default(false),
     lastCommitAt: timestamp("last_commit_at"),
     // Merge fatto (o prenotato) da Botcave con `unisci_pr`: limite orario per squadra e niente merge doppi
     botcaveMergedAt: timestamp("botcave_merged_at"),

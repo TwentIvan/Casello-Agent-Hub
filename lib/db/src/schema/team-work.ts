@@ -39,7 +39,11 @@ export type TeamTurnReason =
   | { type: "ci_finished"; taskCodeId: number; outcome: "success" | "failure" | "none" }
   | { type: "pr_closed"; taskCodeId: number; merged: boolean }
   | { type: "merge_failed"; taskCodeId: number; message: string }
-  | { type: "release_failed"; workId: number; message: string };
+  | { type: "release_failed"; workId: number; message: string }
+  // Motivi generati dal controllo periodico delle squadre: ritento dopo un turno fallito per un errore temporaneo e
+  // sollecito a una squadra ferma (compiti pronti o lavoro aperto, e nessuno al lavoro)
+  | { type: "retry" }
+  | { type: "nudge" };
 
 // Esecuzione di un compito del PLAN da parte di un ruolo
 export const teamTasksTable = pgTable(

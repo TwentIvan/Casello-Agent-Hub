@@ -5,7 +5,7 @@ import { catalogSkill, ensureUser, nodeRole, seedNodeTeam } from "../../../test/
 import { getPlan } from "../teams/plan";
 import { failInterruptedTeamWork, startTask } from "../teams/task-runner";
 import { createNode } from "./nodes";
-import { claimTask, heartbeat } from "./protocol";
+import { claimTask, heartbeat, reportTask } from "./protocol";
 import { notifyNodelessTasks, sweepExpiredLeases, sweepNodeTasks } from "./lease-sweeper";
 
 // Scadenza delle lease e avviso «nessun nodo adatto», chiamati con un orologio esplicito.
@@ -57,6 +57,53 @@ describe("scadenza delle lease", () => {
     await claimTask(node.id);
     await failInterruptedTeamWork();
     expect((await taskRow(started.id)).status).toBe("running");
+  });
+});
+
+describe("compiti chiusi col PLAN rimasto in corso", () => {
+  it("il giro dei controlli riallinea il PLAN, con evento e turno del capo, dopo 2 minuti dalla chiusura", async () => {
+    const instanceId = await seedNodeTeam({ userId, roles: [sapRole()] });
+    const started = await startTask(instanceId, "t1");
+    // Riga chiusa senza PLAN, evento né turno (come dopo un processo fermato a metà della chiusura)
+    await db.update(teamTasksTable).set({ status: "done", outcome: "fatto sul Mac", finishedAt: new Date() }).where(eq(teamTasksTable.id, started.id));
+    expect((await getPlan(instanceId)).tasks[0]).toMatchObject({ status: "waiting_node" });
+
+    await sweepNodeTasks(new Date(Date.now() + MIN));
+    expect((await getPlan(instanceId)).tasks[0]).toMatchObject({ status: "waiting_node" });
+
+    await sweepNodeTasks(new Date(Date.now() + 3 * MIN));
+    await sweepNodeTasks(new Date(Date.now() + 4 * MIN));
+    expect((await getPlan(instanceId)).tasks[0]).toMatchObject({ status: "done", outcome: "fatto sul Mac" });
+    expect((await events(instanceId)).map((e) => e.type)).toEqual(["compito_finito"]);
+    expect((await turns(instanceId)).flatMap((t) => t.reasons)).toEqual([{ type: "task_finished", taskId: started.id }]);
+  });
+});
+
+describe("report del nodo con un guasto del DB a metà della chiusura", () => {
+  it("il report riesce (nessun 409 al nuovo tentativo), nulla resta scritto a metà e il giro dei controlli completa", async () => {
+    const instanceId = await seedNodeTeam({ userId, roles: [sapRole()] });
+    const started = await startTask(instanceId, "t1");
+    const { node } = await createNode(userId, "Mac");
+    await heartbeat(node.id, caps(["sap:abap-developer"]));
+    const pkg = (await claimTask(node.id))!;
+    // Guasto sull'evento: sta nella stessa transazione della riga e del PLAN
+    await pool.query("create function test_fail_event() returns trigger language plpgsql as $$ begin raise exception 'guasto'; end $$");
+    await pool.query("create trigger test_fail_event before insert on team_events for each row execute function test_fail_event()");
+    try {
+      await reportTask(node.id, started.id, { leaseToken: pkg.leaseToken, status: "done", outcome: "fatto sul Mac" });
+    } finally {
+      await pool.query("drop trigger test_fail_event on team_events");
+      await pool.query("drop function test_fail_event()");
+    }
+    expect(await taskRow(started.id)).toMatchObject({ status: "done", outcome: "fatto sul Mac" });
+    expect((await getPlan(instanceId)).tasks[0]).toMatchObject({ status: "running" });
+    expect(await events(instanceId)).toHaveLength(0);
+    expect(await turns(instanceId)).toHaveLength(0);
+
+    await sweepNodeTasks(new Date(Date.now() + 3 * MIN));
+    expect((await getPlan(instanceId)).tasks[0]).toMatchObject({ status: "done", outcome: "fatto sul Mac" });
+    expect((await events(instanceId)).map((e) => e.type)).toEqual(["compito_finito"]);
+    expect((await turns(instanceId)).flatMap((t) => t.reasons)).toEqual([{ type: "task_finished", taskId: started.id }]);
   });
 });
 

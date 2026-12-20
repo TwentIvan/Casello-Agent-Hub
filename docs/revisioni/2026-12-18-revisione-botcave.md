@@ -28,6 +28,16 @@ Revisione dell'intero repository al commit `957d2887` (branch `main`). La revisi
 > - **I27**: job «Tipi e codegen» nella CI, richiesto dal deploy.
 > - **I4**: `packages: write` solo ai job che pubblicano, `persist-credentials: false` su ogni checkout. Resta che chi scrive il codice scrive anche i test che la CI esegue.
 > - **B9, in parte**: con un tetto attivo un modello senza prezzo non si usa; il costo parziale si salva come minimo noto invece di null. Restano l'indicatore `cost_partial` in console e il tetto predefinito non nullo per utenti e agenti nuovi (decisione di prodotto).
+>
+> **Aggiornamento del 21 dicembre 2026 (flussi delle squadre).** Nel branch `feat/squadre-non-ferme`, le voci I9–I16:
+> - **I9**: ritento dei turni falliti per un errore temporaneo (2, 5, 15 minuti) e controllo «squadra ferma» con un sollecito e poi un evento.
+> - **I10, I11**: il lavoro si chiude da solo soltanto se ogni compito con codice è `done` con la PR unita, dopo la revisione del ruolo in lettura e senza turni del capo aperti; il revisore legge il branch del lavoro anche in attesa di «Porta in produzione».
+> - **I12**: a fine compito cloud Botcave apre la PR se il ruolo l'ha dimenticata; il recupero periodico vale anche per i compiti cloud.
+> - **I13**: gli errori temporanei di GitHub al merge non sono più rifiuti; una PR unita dopo un blocco riporta il compito a `done`.
+> - **I14**: chiusura del compito, PLAN, evento e turno del capo in una transazione, più un riconciliatore ogni minuto.
+> - **I15**: i messaggi dell'utente e le note di un turno interrotto dal riavvio tornano al capo.
+> - **I16**: avviso nel bollettino dopo 5 minuti di controlli falliti su una PR o di voce «Porta in produzione» non accodata; scadenza del rilascio anche con GitHub illeggibile.
+> - **Restano**: il turno fallito scrive ancora un evento a ogni tentativo; nodo disattivato e riavvio chiudono i compiti a passi separati (copre il riconciliatore); un merge riuscito con risposta persa non aggiorna la testa del lavoro; I17–I24.
 
 ## In breve
 

@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { appsTable, db, pool, teamInstancesTable, usersTable } from "@workspace/db";
 import { startFakeGithub, type FakeGithub } from "../../../test/fake-github";
-import { clearInstallationTokenCache } from "../github/app";
+import { GithubError, clearInstallationTokenCache } from "../github/app";
 import { loadGithubConfig, type GithubConfig } from "../github/config";
 import { getCodeTask } from "./code-tasks";
 import { commitFiles, getBranchHead, getCommitTree, setLogHostsForTests, type RepoRef } from "./github-git";
 import { CODE_WRITE_MESSAGES, CodeWriteError } from "./messages";
-import { CodeTaskSession, codeBranch } from "./session";
+import { CodeTaskSession, codeBranch, isTransientGithubError } from "./session";
 import { CODE_READ_TOOLS, CODE_WRITE_TOOLS } from "./tools";
 import type { WorkingCopy } from "./working-copy";
 import { INTERNAL_TOOL_NAMES } from "../teams/role-tools";
@@ -96,6 +96,33 @@ beforeEach(async () => {
     .values({ name: "Squadra Mister", refAppId: app!.id, refType: "wi", refId: "1", refTitle: "WI 1", status: "active", roles: [], createdBy: u!.id, activatedBy: u!.id })
     .returning();
   instanceId = inst!.id;
+});
+
+describe("errori temporanei di GitHub", () => {
+  const unavailable = CODE_WRITE_MESSAGES.unavailable;
+
+  it("rete, timeout, 5xx e limite di richieste: temporanei", () => {
+    expect(isTransientGithubError(new GithubError(unavailable, null))).toBe(true);
+    expect(isTransientGithubError(new GithubError(unavailable, 503))).toBe(true);
+    expect(isTransientGithubError(new CodeWriteError(unavailable, null))).toBe(true);
+    expect(isTransientGithubError(new CodeWriteError(unavailable, 502))).toBe(true);
+    expect(isTransientGithubError(new CodeWriteError(unavailable, 429))).toBe(true);
+    // 403 del limite di richieste: il client lo segnala come «non risponde» (un 403 vero è il permesso mancante)
+    expect(isTransientGithubError(new CodeWriteError(unavailable, 403))).toBe(true);
+    // Risposta che il client di GitHub non è riuscito a leggere, qualunque stato
+    expect(isTransientGithubError(new CodeWriteError(unavailable, 422, { cause: new GithubError(unavailable, 422) }))).toBe(true);
+  });
+
+  it("rifiuti e accesso perso: non temporanei", () => {
+    expect(isTransientGithubError(new CodeWriteError(unavailable, 422))).toBe(false);
+    expect(isTransientGithubError(new CodeWriteError(unavailable, 409))).toBe(false);
+    expect(isTransientGithubError(new CodeWriteError(CODE_WRITE_MESSAGES.permission("contents: write"), 403))).toBe(false);
+    expect(isTransientGithubError(new CodeWriteError(CODE_WRITE_MESSAGES.noAccess, 404))).toBe(false);
+    expect(isTransientGithubError(new CodeWriteError(CODE_WRITE_MESSAGES.notMergeable, 405))).toBe(false);
+    expect(isTransientGithubError(new CodeWriteError(CODE_WRITE_MESSAGES.headMoved, 409))).toBe(false);
+    expect(isTransientGithubError(new GithubError(CODE_WRITE_MESSAGES.noAccess, 404))).toBe(false);
+    expect(isTransientGithubError(new Error("altro"))).toBe(false);
+  });
 });
 
 describe("strumenti del codice dei ruoli", () => {

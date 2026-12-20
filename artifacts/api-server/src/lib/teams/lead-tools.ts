@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { hasMissingPull } from "../code-writer/missing-pulls";
-import { WORK_MESSAGES, WorkError, closeWorkIfDone, codeQueueBlock, ensureWorkForCodeTask, getOpenWork, isLegacyCodeTask, roleWritesCode, workPullPending, workSummary, writerTaskActive, type WorkSummary } from "./works";
+import { WORK_MESSAGES, WorkError, closeWork as closeTeamWork, codeQueueBlock, ensureWorkForCodeTask, getOpenWork, isLegacyCodeTask, releaseBlockReason, roleWritesCode, workPullPending, workSummary, writerTaskActive, type WorkSummary } from "./works";
 import { codeErrorMessage } from "../code-writer/session";
 import { z } from "zod";
 import { db, pendingActionsTable, teamCodeTasksTable, teamInstancesTable, teamPlanVersionsTable, teamTasksTable } from "@workspace/db";
@@ -791,13 +791,13 @@ async function closeWork(ctx: LeadContext, args: Record<string, unknown>): Promi
     if (await workPullPending(work.id)) return fail(WORK_MESSAGES.closePullPending);
     if (hasMissingPull(ctx.instanceId)) return fail(WORK_MESSAGES.closePullMissing);
     await lockActiveInstanceOnce(ctx.instanceId);
-    const result = await closeWorkIfDone(ctx.instanceId, { fromLead: true, bulletin: parsed.data.bulletin });
+    const { result, release } = await closeTeamWork(ctx.instanceId, { fromLead: true, bulletin: parsed.data.bulletin });
     if (result === "already") return fail(WORK_MESSAGES.alreadyClosed);
-    return done(
-      result === "abandoned"
-        ? "lavoro chiuso senza compiti uniti: nessuna voce Porta in produzione"
-        : "lavoro chiuso: versione di prova aggiornata e voce Porta in produzione in «Da confermare»",
-    );
+    if (result === "abandoned") return done(WORK_MESSAGES.closedAbandoned);
+    // La voce può non essere entrata in coda (coda piena, accesso perso, GitHub fermo): il capo riceve il motivo vero,
+    // Botcave riprova a ogni giro della sorveglianza
+    const reason = release === null ? null : releaseBlockReason(release);
+    return done(reason === null ? WORK_MESSAGES.closedQueued : WORK_MESSAGES.releasePending(reason));
   }
   await db.transaction(async (tx) => {
     await lockActiveInstance(tx, ctx.instanceId);

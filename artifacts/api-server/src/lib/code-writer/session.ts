@@ -62,6 +62,21 @@ export function codeErrorMessage(err: unknown): string | null {
   return null;
 }
 
+/**
+ * Errore temporaneo di GitHub: rete, timeout, 5xx, limite di richieste (429, o 403 che il client segnala come «non
+ * risponde»), risposta illeggibile. Riprovando può passare: non è un rifiuto. Un 4xx con «GitHub non risponde» senza
+ * un errore del client dietro (422, 409…) è invece una risposta vera di GitHub.
+ */
+export function isTransientGithubError(err: unknown): boolean {
+  if (err instanceof GithubError) return err.message !== CODE_WRITE_MESSAGES.noAccess && transientStatus(err.status);
+  if (!(err instanceof CodeWriteError) || err.message !== CODE_WRITE_MESSAGES.unavailable) return false;
+  return err.cause instanceof GithubError || transientStatus(err.status);
+}
+
+function transientStatus(status: number | null): boolean {
+  return status === null || status < 400 || status >= 500 || status === 403 || status === 408 || status === 429;
+}
+
 async function loadTree(repo: RepoRef, sha: string): Promise<SourceTree> {
   const token = await installationToken(repo.cfg, repo.installationId, { repo: repo.repo });
   return fetchGithubTree({ repo: repo.repo, branch: sha, token, apiBase: repo.cfg.apiBase });
@@ -184,6 +199,11 @@ export class CodeTaskSession {
   /** Chiude gli alberi della sessione (worker della ricerca regex): da chiamare a fine esecuzione. */
   async dispose(): Promise<void> {
     await this.wc.dispose();
+  }
+
+  /** Il branch del compito esiste su GitHub (da questa esecuzione o da una precedente). */
+  hasBranch(): boolean {
+    return this.branchExists;
   }
 
   /** Modifiche non committate: a fine esecuzione si scartano. */

@@ -6,8 +6,10 @@ import { sql, type SQL } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 
 /**
- * Espressioni per `tokens_used` e `cost_usd`: costo parziale (null) se manca il prezzo di un turno con token; una
- * conversazione senza token parte da 0; un turno senza token lascia il costo com'è.
+ * Espressioni per `tokens_used` e `cost_usd`. Il costo è il minimo noto: un turno con token ma senza prezzo non lo
+ * cambia (resta null solo se nessun turno ha mai avuto un prezzo: «senza prezzo»), e i turni con prezzo si sommano
+ * sempre. Così un solo turno senza prezzo non toglie per sempre la conversazione dalla spesa del mese. Un turno senza
+ * token lascia il costo com'è.
  */
 export function turnTotals(
   tokensUsed: AnyPgColumn,
@@ -17,11 +19,6 @@ export function turnTotals(
 ): { tokensUsed: SQL; costUsd: SQL } {
   return {
     tokensUsed: sql`${tokensUsed} + ${tokens}`,
-    costUsd:
-      tokens === 0
-        ? sql`${costUsdColumn}`
-        : costUsd === null
-          ? sql`null`
-          : sql`case when ${tokensUsed} = 0 then 0 else ${costUsdColumn} end + ${costUsd}::numeric`,
+    costUsd: tokens === 0 || costUsd === null ? sql`${costUsdColumn}` : sql`coalesce(${costUsdColumn}, 0) + ${costUsd}::numeric`,
   };
 }

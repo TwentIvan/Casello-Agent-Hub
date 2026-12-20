@@ -42,11 +42,15 @@ export function addUsage(usage: LoopUsage, reply: ChatResult & { costUsd?: numbe
   }
 }
 
-/** Costo per la colonna numeric: null se nessuna chiamata ha consumato token o se il costo è parziale. */
+/**
+ * Costo per la colonna numeric: null se nessuna chiamata ha consumato token o se di nessuna si conosce il costo
+ * («senza prezzo»). Con un costo parziale (una chiamata senza prezzo o interrotta in volo) resta il costo delle
+ * chiamate note, come minimo: azzerarlo toglierebbe dai tetti anche ciò che è stato pagato di sicuro.
+ */
 export function usageCost(usage: LoopUsage): string | null {
-  if (usage.costPartial) return null;
   if (usage.promptTokens + usage.completionTokens === 0) return null;
   if (!Number.isFinite(usage.costUsd)) return null;
+  if (usage.costPartial && usage.costUsd === 0) return null;
   return String(Math.round(usage.costUsd * 1e8) / 1e8);
 }
 

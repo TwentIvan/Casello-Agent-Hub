@@ -6,9 +6,11 @@ on:
     branches: [main, "feat/**", "botcave/**"]
   workflow_dispatch:
 
+# Il minimo per tutti i job: solo lettura del codice. I job che eseguono il codice del repository (test, tipi, build del
+# nodo) girano anche sui branch botcave/** scritti dagli agenti: non devono poter pubblicare immagini. `packages: write`
+# lo hanno solo i job che pubblicano (build e deploy), che non eseguono script del repository fuori dalla build Docker.
 permissions:
   contents: read
-  packages: write
 
 # Un run alla volta per branch. Su main i run si accodano e non vengono mai annullati a metà
 # deploy: GitHub tiene in attesa solo il più recente, quindi in produzione vince l'ultimo merge.
@@ -29,12 +31,15 @@ jobs:
   test:
     name: Test API (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: pnpm/action-setup@v4
         with:
@@ -78,6 +83,43 @@ jobs:
             exit 1
           fi
 
+  # Tipi e client generato: Vitest, esbuild e Vite non controllano i tipi, quindi senza questo job un errore di tipo o un
+  # client non rigenerato dopo una modifica a openapi.yaml arriverebbero in produzione con la CI verde (che per le squadre
+  # autorizza i merge automatici). Il codegen si riesegue e non deve cambiare nessun file tracciato né crearne di nuovi.
+  typecheck:
+    name: Tipi e codegen
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Client e schemi generati allineati a openapi.yaml
+        run: |
+          set -euo pipefail
+          pnpm --filter @workspace/api-spec run codegen
+          if [ -n "$(git status --porcelain -- lib/api-client-react lib/api-zod)" ]; then
+            echo "::error::i file generati non sono allineati a lib/api-spec/openapi.yaml: esegui «pnpm --filter @workspace/api-spec run codegen» e committa i file generati"
+            git status --porcelain -- lib/api-client-react lib/api-zod
+            git diff --stat -- lib/api-client-react lib/api-zod
+            exit 1
+          fi
+
+      - name: Typecheck di tutti i pacchetti
+        run: pnpm run typecheck
+
   # Botcave Nodo: si ricostruisce su macOS solo se la versione (package.json) o la minima (min-version.txt) differiscono da
   # quelle pubblicate in produzione. Altrimenti si riusano zip, binario e manifest già pubblicati (verificati con sha256 e
   # dimensione del manifest): un deploy che non tocca il nodo non aspetta un runner macOS.
@@ -88,6 +130,8 @@ jobs:
       reuse: ${{ steps.plan.outputs.reuse }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # I file pubblicati hanno la versione nel nome e la cache immutable: codice del nodo cambiato senza alzare la versione
       # = i nodi non si aggiornerebbero (o prenderebbero un file vecchio dalla cache). Solo sui push dei branch diversi da main.
@@ -162,6 +206,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: pnpm/action-setup@v4
         with:
@@ -199,6 +245,10 @@ jobs:
       always() && needs.nodo-plan.result == 'success' &&
       (needs.build-nodo.result == 'success' || (needs.build-nodo.result == 'skipped' && needs.nodo-plan.outputs.reuse == 'true'))
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -211,6 +261,8 @@ jobs:
             image: ghcr.io/twentivan/casello-web
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # Zip, binario e manifest di Botcave Nodo dal job build-nodo, prima delle build delle immagini
       - uses: actions/download-artifact@v4
@@ -302,11 +354,16 @@ jobs:
 
   deploy:
     name: Deploy su Coolify
-    needs: [test, build]
-    # always(): build-nodo saltato più indietro nella catena non deve saltare il deploy; contano i test e la build
-    if: always() && github.ref == 'refs/heads/main' && needs.test.result == 'success' && needs.build.result == 'success'
+    needs: [test, typecheck, build]
+    # always(): build-nodo saltato più indietro nella catena non deve saltare il deploy; contano i test, i tipi e la build
+    if: >-
+      always() && github.ref == 'refs/heads/main' && needs.test.result == 'success' &&
+      needs.typecheck.result == 'success' && needs.build.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
     env:
       COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
       COOLIFY_WEBHOOK_API: ${{ secrets.COOLIFY_WEBHOOK_API }}

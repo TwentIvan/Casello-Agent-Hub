@@ -342,6 +342,9 @@ async function modelWithAccount(aiModelId: number) {
       accountName: aiAccountsTable.name,
       accountCap: aiAccountsTable.monthlyBudgetUsd,
       userId: aiAccountsTable.userId,
+      provider: aiAccountsTable.provider,
+      priceInput: aiModelsTable.priceInputPerMtok,
+      priceOutput: aiModelsTable.priceOutputPerMtok,
     })
     .from(aiModelsTable)
     .innerJoin(aiAccountsTable, eq(aiModelsTable.accountId, aiAccountsTable.id))
@@ -375,11 +378,26 @@ export function isExhausted(spentUsd: number, capUsd: number | null): boolean {
 const RAISE_IN_ACCOUNT = "Alzalo nella pagina Account o attendi il mese prossimo.";
 
 /**
+ * Provider che riferiscono il costo di ogni chiamata (OpenRouter in `usage.cost`, Claude Code sul nodo nel report del
+ * turno): i loro modelli si contano nei tetti anche senza un prezzo nel catalogo.
+ */
+const COST_REPORTING_PROVIDERS: ReadonlySet<string> = new Set(["openrouter", "claude_code_node"]);
+
+/** Messaggio fisso del blocco di un modello senza prezzo quando c'è un tetto attivo. */
+export function unpricedModelMessage(modelName: string): string {
+  return `Il modello "${modelName}" non ha un prezzo e c'è un tetto di spesa attivo: la sua spesa non si potrebbe contare. Inserisci il prezzo in Account → Modelli o scegli un altro modello.`;
+}
+
+/**
  * Motivo del blocco di un nuovo avvio che spende sul modello indicato, o null se si può partire. Controlla, in
  * ordine, il tetto del modello, quello del suo account AI e quello dell'utente che possiede l'account (chi paga).
  * Un account senza proprietario (il vecchio account del gateway, non più utilizzabile) non ha tetti.
+ *
+ * Poi il prezzo: con un tetto attivo (uno dei tre, o un tetto esterno che chi chiama dichiara con `capActive`:
+ * agente, personaggio, squadra, ciclo) un modello senza prezzo di input o di output non si usa, perché le sue
+ * chiamate avrebbero costo null e uscirebbero da tutti i tetti. Fanno eccezione i provider che riferiscono il costo.
  */
-export async function userBudgetBlock(aiModelId: number | null): Promise<string | null> {
+export async function userBudgetBlock(aiModelId: number | null, opts: { capActive?: boolean } = {}): Promise<string | null> {
   if (aiModelId === null) return null;
   const row = await modelWithAccount(aiModelId);
   if (!row || row.userId === null) return null;
@@ -398,10 +416,16 @@ export async function userBudgetBlock(aiModelId: number | null): Promise<string 
     }
   }
   const cap = await userCap(row.userId);
-  if (cap === null) return null;
-  const { spentUsd } = await userSpend(row.userId);
-  if (!isExhausted(spentUsd, cap)) return null;
-  return `Tetto di spesa mensile raggiunto: spesi ${usd(spentUsd)} su ${usd(cap)} USD. ${RAISE_IN_ACCOUNT}`;
+  if (cap !== null) {
+    const { spentUsd } = await userSpend(row.userId);
+    if (isExhausted(spentUsd, cap)) {
+      return `Tetto di spesa mensile raggiunto: spesi ${usd(spentUsd)} su ${usd(cap)} USD. ${RAISE_IN_ACCOUNT}`;
+    }
+  }
+  const anyCap = opts.capActive === true || row.modelCap !== null || row.accountCap !== null || cap !== null;
+  const unpriced = row.priceInput === null || row.priceOutput === null;
+  if (anyCap && unpriced && !COST_REPORTING_PROVIDERS.has(row.provider)) return unpricedModelMessage(row.modelName);
+  return null;
 }
 
 const CHARACTER_NAMES: Record<Character, string> = { alfred: "Alfred", lucius: "Lucius" };
@@ -421,7 +445,7 @@ export async function characterBudgetBlock(userId: number, character: Character,
       return `Tetto di spesa mensile di ${CHARACTER_NAMES[character]} raggiunto: spesi ${usd(spentUsd)} su ${usd(cap)} USD. ${RAISE_IN_ACCOUNT}`;
     }
   }
-  return userBudgetBlock(aiModelId);
+  return userBudgetBlock(aiModelId, { capActive: raw != null });
 }
 
 /** Motivo del blocco di una nuova run dell'agente: prima il tetto dell'agente, poi quello di chi paga il modello. */
@@ -437,7 +461,7 @@ export async function runBudgetBlock(agent: {
       return `Tetto di spesa mensile dell'agente raggiunto: spesi ${usd(spentUsd)} su ${usd(cap)} USD. Alzalo nella scheda dell'agente o attendi il mese prossimo.`;
     }
   }
-  return userBudgetBlock(agent.aiModelId);
+  return userBudgetBlock(agent.aiModelId, { capActive: agent.monthlyBudgetUsd !== null });
 }
 
 export interface AgentBudget extends Spend {

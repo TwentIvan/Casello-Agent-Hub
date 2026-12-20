@@ -1303,7 +1303,7 @@ describe("annullamento: uso registrato", () => {
     expect(run.durationMs).toBeGreaterThan(0);
   });
 
-  it("annullata con una chiamata al modello interrotta in volo: token noti, costo null (parziale)", async () => {
+  it("annullata con una chiamata al modello interrotta in volo: token noti e costo delle chiamate concluse (minimo noto)", async () => {
     const id = await seedRun(GET_ITEM);
     await linkAgent(id);
     const replies = [toolCall];
@@ -1322,7 +1322,8 @@ describe("annullamento: uso registrato", () => {
     expect(run.status).toBe("cancelled");
     expect(run.promptTokens).toBe(1000);
     expect(run.completionTokens).toBe(500);
-    expect(run.costUsd).toBeNull();
+    // La prima chiamata è stata pagata: annullare non la toglie dalla spesa del mese
+    expect(Number(run.costUsd)).toBeCloseTo(0.002, 8);
     expect(run.durationMs).toBeGreaterThan(0);
   });
 

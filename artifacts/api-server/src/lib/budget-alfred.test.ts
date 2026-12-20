@@ -27,7 +27,7 @@ async function setup(modelCap: string | null = null) {
     .returning();
   const [model] = await db
     .insert(aiModelsTable)
-    .values({ accountId: account!.id, modelId: "m-alfred", displayName: "Modello Alfred", monthlyBudgetUsd: modelCap })
+    .values({ accountId: account!.id, modelId: "m-alfred", displayName: "Modello Alfred", monthlyBudgetUsd: modelCap, priceInputPerMtok: "1", priceOutputPerMtok: "2" })
     .returning();
   return { userId: user!.id, accountId: account!.id, modelId: model!.id };
 }

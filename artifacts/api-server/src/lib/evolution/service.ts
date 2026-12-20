@@ -374,7 +374,8 @@ export async function startRound(cycleId: number, opts: { manual?: boolean } = {
   // 4. Tetto del ciclo; 5. tetti di modello, account e utente
   const cycleBlock = await cycleBudgetBlock(cycle);
   if (cycleBlock) await pauseAndThrow(cycleId, cycleBlock);
-  const userBlock = await userBudgetBlock(choice.aiModelId);
+  // Il ciclo ha sempre un tetto: un modello senza prezzo non lo rispetterebbe
+  const userBlock = await userBudgetBlock(choice.aiModelId, { capActive: true });
   if (userBlock) await pauseAndThrow(cycleId, userBlock);
 
   let created: { round: EvolutionRound; analysisId: number };

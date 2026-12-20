@@ -16,6 +16,7 @@ import {
 } from "@workspace/api-zod";
 import { currentUserId } from "../lib/auth";
 import { TeamRuleError } from "../lib/teams/rules";
+import { AGENT_MERGE_DENIED, isAgentRequest, mergeGrantAllowed } from "../lib/teams/merge-guard";
 import {
   TemplateError,
   createTemplate,
@@ -49,6 +50,10 @@ router.get("/team-templates", async (req, res) => {
 
 router.post("/team-templates", async (req, res) => {
   const body = parseRequest(CreateTeamTemplateBody, req.body);
+  if (!mergeGrantAllowed(req, body.roles, [])) {
+    res.status(403).json({ error: AGENT_MERGE_DENIED });
+    return;
+  }
   await guarded(res, async () => {
     res.status(201).json(CreateTeamTemplateResponse.parse(await createTemplate(currentUserId(req), body)));
   });
@@ -65,6 +70,10 @@ router.put("/team-templates/:id", async (req, res) => {
   const { id } = parseRequest(SaveTeamTemplateParams, req.params);
   const body = parseRequest(SaveTeamTemplateBody, req.body);
   await guarded(res, async () => {
+    if (isAgentRequest(req) && !mergeGrantAllowed(req, body.roles, (await getTemplate(id)).roles)) {
+      res.status(403).json({ error: AGENT_MERGE_DENIED });
+      return;
+    }
     res.json(SaveTeamTemplateResponse.parse(await saveTemplate(currentUserId(req), id, body)));
   });
 });

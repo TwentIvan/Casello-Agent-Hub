@@ -1235,6 +1235,11 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   saltano (`summarized_at` scritto comunque).
 - Ordine dei controlli: agente, modello, account AI, utente (il primo raggiunto dà il messaggio); per i compiti e i turni
   delle squadre prima il tetto della squadra, poi modello, account AI e utente (vedi "Squadre (esecuzione)"); per la squadra di un ciclo di evoluzione il tetto della squadra è quello del ciclo (vedi "Ciclo di evoluzione automatica").
+- **Modello senza prezzo** (B9, `userBudgetBlock` in `lib/budget.ts`): con un tetto attivo (utente, account, modello, oppure agente, personaggio, squadra o ciclo, che chi chiama dichiara con `capActive`) un modello senza prezzo di input o di output
+  non si usa: «Il modello "<nome>" non ha un prezzo e c'è un tetto di spesa attivo: la sua spesa non si potrebbe contare. Inserisci il prezzo in Account → Modelli o scegli un altro modello.» (stessi punti e stessi stati dei tetti raggiunti, detto dopo di loro).
+  Non vale per i provider che riferiscono il costo della chiamata (`openrouter`, `claude_code_node`) né senza alcun tetto. **Costo parziale = minimo noto**: una run, un compito o un turno con una chiamata senza prezzo o interrotta in volo salva il costo
+  delle chiamate note invece di null (`usageCost` in `loop-wiring.ts`, `totalCost` in `run-executor.ts`: una run annullata non esce dalla spesa del mese); nelle conversazioni un turno senza prezzo non cancella il costo già noto e i turni con prezzo si
+  sommano sempre (`turnTotals`). Il costo resta null solo se di nessuna chiamata si conosce il prezzo («senza prezzo»). Manca ancora un indicatore `cost_partial` per dire in console che l'importo è un minimo.
 - Raggiunto un tetto (spesa ≥ tetto) le nuove run, analisi cloud e messaggi della chat rispondono 409 con il motivo;
   le analisi locali e le riprese delle run in pausa no. `GET|PUT /api/budget`: riepilogo e tetto dell'utente; la
   console avvisa dall'80% e propone di annullare le run ancora attive su un tetto raggiunto (mai da sola).
@@ -1587,7 +1592,9 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   l'ambito per questa operazione»: `POST /pending-actions/:n/approve|reject`, `POST /plan-proposals|team-chat-proposals|character-proposals/:id/decision`, `PATCH /analysis-items/:id`,
   `PUT /team-instances/:id/plan` e `POST /team-instances/:id/plan/manual-actions/:actionId/done` (l'agente non decide mai al posto dell'utente), `POST /apps` e `PATCH /apps/:id`
   (configurazione delle app con indirizzi e segreti: un tool dell'App 4 riprogrammato non deve poter dirottare il segreto di servizio di un'altra app) `POST /apps/:id/bugs/:n/close`, `POST /apps/:id/bugs/:n/messages` e `PATCH /apps/:id/bug-settings` (l'agente legge le segnalazioni ma non le chiude, non scrive al segnalante e non cambia le impostazioni) e ogni `DELETE` (regola sul
-  metodo: le eliminazioni restano alla sessione dell'utente; vale anche sulle route `sessionOnly`, che con `agent` rispondono quindi 403 d'ambito). Le route `sessionOnly` restano 403, su `/mcp` 401. Durata
+  metodo: le eliminazioni restano alla sessione dell'utente; vale anche sulle route `sessionOnly`, che con `agent` rispondono quindi 403 d'ambito).
+  **Merge**: con il token `agent` un ruolo che non aveva `code: merge` non lo riceve (403 «il token non ha l'ambito per questa operazione: solo l'utente concede il merge a un ruolo», `lib/teams/merge-guard.ts`), per ogni strada che scrive i ruoli:
+  `POST` e `PUT /team-instances` (anche creando da un modello che ha ruoli che uniscono), `POST …/updates/apply` (cambio del campo «codice» verso `merge` o ruolo nuovo che unisce), `POST` e `PUT /team-templates`. Un ruolo che il merge l'aveva già lo tiene. Le route `sessionOnly` restano 403, su `/mcp` 401. Durata
   massima 90 giorni (come ogni token personale). In console: Account → «Token personali», casella «Agente di Botcave (segreto di servizio)», che spegne e disattiva le altre.
 - Il token OAuth `cao_…` con ambito `embed` (pannello incorporabile) vale invece su `/api` come `api:read` + `api:write`, con le eccezioni descritte in
   "Botcave incorporabile (app ospiti)".
@@ -2657,6 +2664,10 @@ modello del centralino: `GET|PUT /api/account/centralino-model`, solo login).
 
 - Push su `main` → GitHub Actions builda `ghcr.io/twentivan/casello-api` e `casello-web` e chiama i
   webhook Coolify. Push su `feat/**` e `botcave/**` (branch dei compiti delle squadre: la loro CI è quella che Botcave sorveglia) builda soltanto (collaudo), senza deploy.
+- Job «Tipi e codegen» (`typecheck`): riesegue il codegen (nessun file di `lib/api-client-react` e `lib/api-zod` deve cambiare) e `pnpm run typecheck` su tutti i pacchetti; il deploy lo richiede verde come i test. Vitest, esbuild e Vite non controllano i
+  tipi: senza questo job la «CI verde» che autorizza i merge automatici delle squadre lasciava passare errori di tipo e client non rigenerati.
+- Permessi del workflow: `contents: read` per tutti i job, `packages: write` solo per `build` e `deploy` (i job che eseguono il codice del repository, anche sui branch `botcave/**` scritti dagli agenti, non possono pubblicare immagini); ogni `actions/checkout` ha
+  `persist-credentials: false`.
 - I test dell'API girano in 4 job paralleli (`vitest --shard=n/4`, ognuno con il suo Postgres in memoria; la console nel primo) e le
   build delle immagini partono insieme ai test: ogni build pubblica solo il tag `:<sha>`. Il tag `:latest` (quello che deploya Coolify)
   lo scrive solo il job di deploy su `main`, dopo i test verdi, puntandolo all'immagine `:<sha>` (`docker buildx imagetools create`, nessuna nuova build). I run su `main` sono in coda uno alla volta e il job di deploy chiama i webhook con

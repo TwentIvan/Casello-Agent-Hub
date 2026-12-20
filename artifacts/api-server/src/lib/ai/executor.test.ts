@@ -9,6 +9,7 @@ import { encryptSecret } from "../secrets";
 import { logger } from "../logger";
 import { ProviderError } from "./discovery";
 import { LEGACY_GATEWAY_PROVIDER } from "./providers";
+import { NOT_FOUND_STREAK, resetAvailabilityMemory } from "./model-status";
 import { ensureLegacyGatewayProvider } from "../../../test/legacy-gateway";
 import { computeCost, errorLogFields, executorKindFor, modelChat, ModelAccessError, providerModelName, resolveModel, type ResolvedModel } from "./executor";
 
@@ -41,6 +42,7 @@ afterAll(() => {
 });
 
 beforeEach(async () => {
+  resetAvailabilityMemory();
   process.env["CASELLO_SECRET_KEY"] = "c".repeat(64);
   await pool.query("TRUNCATE users, ai_accounts RESTART IDENTITY CASCADE");
   const users = await db
@@ -591,7 +593,39 @@ describe("modelChat", () => {
     expect(fake.requests.at(-1)!.authorization).toBeUndefined();
   });
 
-  it("404 dal provider → modello segnato unavailable; 400 → availability invariata", async () => {
+  it("OpenRouter: il costo riferito in usage.cost prevale su quello calcolato dai prezzi", async () => {
+    fake.apiKey = null;
+    const r = { ...(await resolved({ apiKeyEnc: null })), provider: "openrouter" };
+    fake.chatReply = { content: "ok", toolCalls: [], usage: { prompt_tokens: 1000, completion_tokens: 500, extra: { cost: 0.0123 } } };
+    expect((await modelChat(r, { messages: MESSAGES, caller: "test" })).costUsd).toBe(0.0123);
+    // Anche senza prezzi nel catalogo
+    const unpriced = { ...(await resolved({ apiKeyEnc: null, priceIn: null, priceOut: null })), provider: "openrouter" };
+    expect((await modelChat(unpriced, { messages: MESSAGES, caller: "test" })).costUsd).toBe(0.0123);
+  });
+
+  it("OpenRouter con chiave propria (BYOK): il costo è la commissione più il costo del provider a monte, se riferito", async () => {
+    fake.apiKey = null;
+    const r = { ...(await resolved({ apiKeyEnc: null })), provider: "openrouter" };
+    const usage = { prompt_tokens: 1000, completion_tokens: 500 };
+    fake.chatReply = { content: "ok", toolCalls: [], usage: { ...usage, extra: { cost: 0.001, is_byok: true, cost_details: { upstream_inference_cost: 0.02 } } } };
+    expect((await modelChat(r, { messages: MESSAGES, caller: "test" })).costUsd).toBe(0.021);
+    // Senza il costo a monte la sola commissione sottostimerebbe: si calcola dai prezzi
+    fake.chatReply = { content: "ok", toolCalls: [], usage: { ...usage, extra: { cost: 0.001, is_byok: true } } };
+    expect((await modelChat(r, { messages: MESSAGES, caller: "test" })).costUsd).toBe(0.00082);
+  });
+
+  it("il costo riferito vale solo per OpenRouter e solo se è un numero valido", async () => {
+    fake.chatReply = { content: "ok", toolCalls: [], usage: { prompt_tokens: 1000, completion_tokens: 500, extra: { cost: 0.0123 } } };
+    expect((await modelChat(await resolved(), { messages: MESSAGES, caller: "test" })).costUsd).toBe(0.00082);
+    fake.apiKey = null;
+    const r = { ...(await resolved({ apiKeyEnc: null })), provider: "openrouter" };
+    for (const cost of [-1, "0.5", null, Number.NaN]) {
+      fake.chatReply = { content: "ok", toolCalls: [], usage: { prompt_tokens: 1000, completion_tokens: 500, extra: { cost } } };
+      expect((await modelChat(r, { messages: MESSAGES, caller: "test" })).costUsd, String(cost)).toBe(0.00082);
+    }
+  });
+
+  it("un 404 isolato non toglie il modello: serve una serie di 404 di fila; 400 → availability invariata", async () => {
     const { aiModelId } = await seed();
     const r = await resolveModel(aiModelId, { userId: alice, mustOwn: false });
     const availability = async () =>
@@ -600,10 +634,37 @@ describe("modelChat", () => {
     await caught(modelChat(r, { messages: MESSAGES, caller: "test", maxRetries: 0 }));
     expect(await availability()).toBe("unknown");
     fake.statusFor = { chat: 404 };
-    const err = await caught(modelChat(r, { messages: MESSAGES, caller: "test", maxRetries: 0 }));
-    // L'errore resta quello di sempre
-    expect(err).toMatchObject({ kind: "rejected", status: 404 });
+    for (let i = 1; i < NOT_FOUND_STREAK; i++) {
+      const err = await caught(modelChat(r, { messages: MESSAGES, caller: "test", maxRetries: 0 }));
+      // L'errore resta quello di sempre
+      expect(err).toMatchObject({ kind: "rejected", status: 404 });
+      expect(await availability()).toBe("unknown");
+    }
+    await caught(modelChat(r, { messages: MESSAGES, caller: "test", maxRetries: 0 }));
     expect(await availability()).toBe("unavailable");
+  });
+
+  it("una chiamata riuscita azzera la serie dei 404", async () => {
+    const { aiModelId } = await seed();
+    const r = await resolveModel(aiModelId, { userId: alice, mustOwn: false });
+    const availability = async () =>
+      (await db.select({ a: aiModelsTable.availability }).from(aiModelsTable).where(eq(aiModelsTable.id, aiModelId)))[0]!.a;
+    for (let round = 0; round < 2; round++) {
+      fake.statusFor = { chat: 404 };
+      for (let i = 1; i < NOT_FOUND_STREAK; i++) await caught(modelChat(r, { messages: MESSAGES, caller: "test", maxRetries: 0 }));
+      fake.statusFor = {};
+      await modelChat(r, { messages: MESSAGES, caller: "test" });
+    }
+    expect(await availability()).toBe("available");
+  });
+
+  it("una chiamata riuscita rimette disponibile un modello segnato unavailable", async () => {
+    const { aiModelId } = await seed();
+    await db.update(aiModelsTable).set({ availability: "unavailable" }).where(eq(aiModelsTable.id, aiModelId));
+    const r = await resolveModel(aiModelId, { userId: alice, mustOwn: false });
+    await modelChat(r, { messages: MESSAGES, caller: "test" });
+    const [row] = await db.select().from(aiModelsTable).where(eq(aiModelsTable.id, aiModelId));
+    expect(row!.availability).toBe("available");
   });
 
   it("codice model_not_found (anche con un 400) → unavailable", async () => {
@@ -620,6 +681,7 @@ describe("modelChat", () => {
     const { aiModelId } = await seed();
     const r = await resolveModel(aiModelId, { userId: alice, mustOwn: false });
     fake.statusFor = { chat: 404 };
+    fake.errorCode = "model_not_found";
     const error = vi.spyOn(logger, "error").mockImplementation(() => logger);
     vi.spyOn(db, "update").mockImplementation(() => {
       throw new Error("db giù");

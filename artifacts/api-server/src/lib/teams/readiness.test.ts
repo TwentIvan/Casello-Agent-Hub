@@ -195,3 +195,132 @@ describe("ci_missing (ruoli con codice, anche cloud)", () => {
     expect(await codes(id, "dev")).toEqual([]);
   });
 });
+
+describe("modello dei ruoli (ogni ruolo con un modello, anche cloud e capo)", () => {
+  const NOW = new Date("2026-11-24T10:00:00Z");
+  const DAY = 24 * 60 * 60 * 1000;
+
+  // DELETE e non TRUNCATE … CASCADE: quello arriverebbe fino a `users` (users → ai_models → model_offers)
+  const cleanCatalog = async () => {
+    await pool.query("DELETE FROM model_offers");
+    await pool.query("DELETE FROM models");
+  };
+  beforeEach(cleanCatalog);
+  afterAll(cleanCatalog);
+
+  /** Modello di un account dell'utente, con o senza offerta del catalogo. */
+  async function model(
+    name: string,
+    over: { availability?: "available" | "unavailable" | "unknown"; offer?: { status?: "available" | "deprecated" | "retired"; deprecationDate?: Date } } = {},
+  ): Promise<number> {
+    const { aiAccountsTable, aiModelsTable, modelOffersTable, modelsTable } = await import("@workspace/db");
+    const [account] = await db
+      .insert(aiAccountsTable)
+      .values({ userId, name: `Conto ${name}`, provider: "custom", baseUrl: "https://llm.example.com/v1", status: "ok" })
+      .returning();
+    let offerId: number | null = null;
+    if (over.offer) {
+      const [catalog] = await db.insert(modelsTable).values({ canonicalKey: `k-${name}`, author: "A", family: "F", version: "1" }).returning();
+      const [offer] = await db
+        .insert(modelOffersTable)
+        .values({ modelId: catalog!.id, provider: "custom", providerModelId: name, supportsTools: true, ...over.offer })
+        .returning();
+      offerId = offer!.id;
+    }
+    const [row] = await db
+      .insert(aiModelsTable)
+      .values({ accountId: account!.id, modelId: name, displayName: name, offerId, availability: over.availability ?? "unknown" })
+      .returning();
+    return row!.id;
+  }
+  const cloudRole = (aiModelId: number | null, over = {}) => nodeRole({ key: "analista", name: "Analista", runsOn: "cloud", aiModelId, ...over });
+  const withLeadModel = async (id: number, aiModelId: number) => {
+    const row = await instance(id);
+    await db
+      .update(teamInstancesTable)
+      .set({ roles: row.roles.map((r) => (r.isLead ? { ...r, aiModelId } : r)) })
+      .where(eq(teamInstancesTable.id, id));
+  };
+
+  it("modelli sani: una squadra di soli ruoli cloud senza codice resta senza ruoli in elenco", async () => {
+    const id = await seedNodeTeam({ userId, roles: [cloudRole(await model("sano", { offer: {} })), cloudRole(null, { key: "senza", name: "Senza" })] });
+    await withLeadModel(id, await model("capo", { availability: "available" }));
+    expect(await teamReadiness(await instance(id), userId, NOW)).toEqual({ roles: [] });
+  });
+
+  it("model_missing: il modello non esiste più (anche per il capo)", async () => {
+    const id = await seedNodeTeam({ userId, roles: [cloudRole(987654)] });
+    await withLeadModel(id, 987655);
+    const missing = {
+      code: "model_missing",
+      level: "error",
+      message: "Il modello del ruolo non esiste più: scegline un altro nelle impostazioni della squadra",
+      link: null,
+    };
+    expect(await teamReadiness(await instance(id), userId, NOW)).toEqual({
+      roles: [
+        { roleKey: "capo", roleName: "Capo", problems: [missing] },
+        { roleKey: "analista", roleName: "Analista", problems: [missing] },
+      ],
+    });
+  });
+
+  it("model_retired: offerta ritirata o dismissione passata", async () => {
+    const retired = await model("vecchio", { offer: { status: "retired" } });
+    const past = await model("scaduto", { offer: { status: "deprecated", deprecationDate: new Date(NOW.getTime() - DAY) } });
+    const id = await seedNodeTeam({ userId, roles: [cloudRole(retired), cloudRole(past, { key: "altro", name: "Altro" })] });
+    const r = await teamReadiness(await instance(id), userId, NOW);
+    expect(r.roles).toEqual([
+      {
+        roleKey: "analista",
+        roleName: "Analista",
+        problems: [{ code: "model_retired", level: "error", message: "Il modello vecchio è stato ritirato dal provider: scegline un altro", link: null }],
+      },
+      {
+        roleKey: "altro",
+        roleName: "Altro",
+        problems: [{ code: "model_retired", level: "error", message: "Il modello scaduto è stato ritirato dal provider: scegline un altro", link: null }],
+      },
+    ]);
+  });
+
+  it("model_unavailable: il provider non lo dà più, con il link ad Account → Modelli", async () => {
+    const id = await seedNodeTeam({ userId, roles: [cloudRole(await model("sparito", { availability: "unavailable" }))] });
+    const r = await teamReadiness(await instance(id), userId, NOW);
+    expect(r.roles).toEqual([
+      {
+        roleKey: "analista",
+        roleName: "Analista",
+        problems: [
+          {
+            code: "model_unavailable",
+            level: "error",
+            message: "Il modello sparito risulta non disponibile presso il provider: provalo da Account → Modelli o scegline un altro",
+            link: "/account/modelli",
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("model_deprecating: avviso entro 30 giorni, nulla oltre", async () => {
+    const soon = await model("presto", { offer: { status: "deprecated", deprecationDate: new Date("2026-12-04T00:00:00Z") } });
+    const far = await model("lontano", { offer: { status: "deprecated", deprecationDate: new Date(NOW.getTime() + 90 * DAY) } });
+    const id = await seedNodeTeam({ userId, roles: [cloudRole(soon), cloudRole(far, { key: "altro", name: "Altro" })] });
+    const r = await teamReadiness(await instance(id), userId, NOW);
+    expect(r.roles).toEqual([
+      {
+        roleKey: "analista",
+        roleName: "Analista",
+        problems: [{ code: "model_deprecating", level: "warning", message: "Il modello presto sarà dismesso il 04/12/2026: scegline un altro", link: null }],
+      },
+    ]);
+    expect(readinessText(r)).toContain("Analista (analista) [avviso]: Il modello presto sarà dismesso il 04/12/2026");
+  });
+
+  it("su un ruolo già in elenco il problema del modello si aggiunge agli altri", async () => {
+    const id = await seedNodeTeam({ userId, roles: [withSkill({ aiModelId: 987654 })], nodeWorkspace: null });
+    await addNode();
+    expect(await codes(id)).toEqual(["model_missing", "workspace_missing"]);
+  });
+});

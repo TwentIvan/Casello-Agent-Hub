@@ -1,37 +1,29 @@
 import { useEffect, useRef } from "react";
 import { RefreshCw } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
+import { Link } from "wouter";
 import {
   type AiProvider,
-  type CatalogRunView,
   getGetCatalogStatusQueryKey,
+  getListModelUseDeprecationsQueryKey,
   useGetCatalogStatus,
+  useListModelUseDeprecations,
   useRefreshCatalog,
 } from "@workspace/api-client-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Led, LedDot } from "@/components/brand/led";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { invalidateAiQueries } from "@/components/ai/ai-queries";
 import { useProviderLabel } from "@/components/account/ai-account-dialog";
 import { useToast } from "@/hooks/use-toast";
-import { agentDeprecationLine } from "@/lib/agent-deprecations";
+import { catalogHealthNotice, modelUseLine, runStatusLed, sourcesLine } from "@/lib/catalog-health";
 import { apiErrorMessage } from "@/lib/api-errors";
 import { formatModelPrice, formatRelative } from "@/lib/format";
 
 const MAX_ITEMS = 10;
 const POLL_MS = 3000;
-
-const STATUS_BADGE: Record<
-  CatalogRunView["status"],
-  { label: string; variant: "default" | "secondary" | "destructive" | "outline" }
-> = {
-  running: { label: "In corso", variant: "secondary" },
-  completed: { label: "Completato", variant: "default" },
-  partial: { label: "Parziale", variant: "outline" },
-  failed: { label: "Fallito", variant: "destructive" },
-};
 
 /** Data e ora assolute, es. "26/10/2026, 19:10". */
 function formatDateTime(value: string): string {
@@ -84,11 +76,15 @@ export function CatalogNews() {
   const providerLabel = useProviderLabel();
   const nameOf = (item: Parameters<typeof modelName>[0]) => modelName(item, providerLabel);
 
+  // Dove sono usati oggi i modelli ritirati o in dismissione (dal vivo, non dal riepilogo dell'ultimo aggiornamento)
+  const uses = useListModelUseDeprecations({ query: { queryKey: getListModelUseDeprecationsQueryKey() } });
+
   // Alla fine di un aggiornamento catalogo e modelli degli account sono cambiati
   const wasRunning = useRef(false);
   useEffect(() => {
     if (wasRunning.current && !running) {
       void queryClient.invalidateQueries({ queryKey: ["/api/catalog/models"] });
+      void queryClient.invalidateQueries({ queryKey: getListModelUseDeprecationsQueryKey() });
       void invalidateAiQueries(queryClient);
     }
     wasRunning.current = running;
@@ -110,16 +106,19 @@ export function CatalogNews() {
   const lastCompleted = status.data?.lastCompleted ?? null;
   const summary = lastCompleted?.summary ?? null;
   const olderNews = lastCompleted !== null && lastCompleted.id !== latest?.id;
-  const badge = latest ? STATUS_BADGE[latest.status] : null;
+  const led = latest ? runStatusLed(latest.status) : null;
+  const notice = status.data ? catalogHealthNotice(status.data.health) : null;
+  const sources = sourcesLine(latest?.summary?.sources);
+  const useItems = uses.data?.items ?? [];
 
   return (
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0">
         <div className="space-y-1">
           <CardTitle className="text-base">Novità del catalogo</CardTitle>
-          {latest && badge && (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Badge variant={badge.variant}>{badge.label}</Badge>
+          {latest && led && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+              <Led state={led.state} label={led.label} />
               <span>
                 Ultimo aggiornamento {formatRelative(latest.startedAt)} ({formatDateTime(latest.startedAt)})
               </span>
@@ -142,10 +141,34 @@ export function CatalogNews() {
           <p className="text-sm text-muted-foreground">Catalogo non ancora aggiornato</p>
         ) : (
           <>
-            {latest.error && (
-              <Alert variant="destructive">
-                <AlertDescription>{latest.error}</AlertDescription>
-              </Alert>
+            {notice ? (
+              <p className="flex items-start gap-2 text-sm text-muted-foreground">
+                <LedDot state={notice.led} className="mt-1.5" />
+                <span className="min-w-0">{notice.text}</span>
+              </p>
+            ) : (
+              latest.error && (
+                <Alert variant="destructive">
+                  <AlertDescription>{latest.error}</AlertDescription>
+                </Alert>
+              )
+            )}
+            {sources && <p className="text-sm text-muted-foreground">{sources}</p>}
+            {useItems.length > 0 && (
+              <div className="space-y-1">
+                <h4 className="text-sm font-medium">Dove usi modelli ritirati o in dismissione</h4>
+                <ul className="space-y-1 text-sm text-muted-foreground">
+                  {useItems.slice(0, MAX_ITEMS).map((u) => (
+                    <li key={`${u.kind}-${u.refId}-${u.roleKey ?? ""}`} className="flex flex-wrap items-baseline gap-x-2">
+                      <span className="min-w-0 break-words">{modelUseLine(u)}</span>
+                      <Link href={u.link} className="shrink-0 text-accent-text underline-offset-4 hover:underline">
+                        Cambia modello
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+                {useItems.length > MAX_ITEMS && <p className="text-sm text-muted-foreground">e altri {useItems.length - MAX_ITEMS}</p>}
+              </div>
             )}
             {summary && olderNews && lastCompleted && (
               <p className="text-sm text-muted-foreground">
@@ -164,10 +187,6 @@ export function CatalogNews() {
                   items={summary.deprecating.map(
                     (d) => `${nameOf(d)}, dal ${new Date(d.deprecationDate).toLocaleDateString("it-IT")}`,
                   )}
-                />
-                <NewsList
-                  title="Agenti con il modello in dismissione"
-                  items={summary.agents.map(agentDeprecationLine)}
                 />
                 <NewsList
                   title="Prezzi cambiati"

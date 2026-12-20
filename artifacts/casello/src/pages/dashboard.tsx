@@ -398,7 +398,7 @@ function StoppedBlock({ stats, teamNames }: { stats: DashboardStats | undefined;
   return (
     <Block title="Si è fermato, e perché" count={stopped.length + counters.length}>
       {counters.map((c) => (
-        <Row key={c.key} led="ko" text={c.text} href={c.href} action={c.action} />
+        <Row key={c.key} led={c.led} text={c.text} href={c.href} action={c.action} />
       ))}
       {shown.map((e) => (
         <Row

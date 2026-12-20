@@ -32,5 +32,10 @@ export interface CatalogOffer {
   status: CatalogOfferStatus;
   /** @nullable */
   deprecationDate: Date | null;
+  /**
+     * Ultimo aggiornamento del catalogo in cui una fonte ha elencato l'offerta; null = mai vista da quando il dato esiste. Un'offerta non più nelle fonti resta nel catalogo con i prezzi di allora.
+     * @nullable
+     */
+  lastSeenAt: Date | null;
   inMyAccounts: boolean;
 }

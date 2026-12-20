@@ -6,6 +6,8 @@ import {
   aiAccountsTable,
   aiModelsTable,
   analysesTable,
+  appsTable,
+  evolutionCyclesTable,
   modelOffersTable,
   modelsTable,
   nodesTable,
@@ -50,6 +52,7 @@ import { upsertDiscovered, verifyAccount, type Tx } from "../lib/ai/accounts";
 import { ModelAccessError } from "../lib/ai/executor";
 import { HttpError, NODE_PROVIDER, nodeTurnReady, validateFallback } from "../lib/ai/node-account";
 import { effectiveStatus, isSelectable, pickRecommended } from "../lib/ai/model-status";
+import { listModelUses } from "../lib/ai/model-usage";
 import { ProbeUnsupportedError, probeModel } from "../lib/ai/probe";
 import {
   LEGACY_GATEWAY_PROVIDER,
@@ -310,9 +313,11 @@ async function lockUser(tx: Tx, userId: number): Promise<void> {
 }
 
 /**
- * "account usato da: <agenti>, analisi #<id>": al massimo 10 nomi, poi "…"; null se libero.
- * Bloccano l'eliminazione gli agenti e le analisi in coda o in corso; le analisi concluse (completate,
- * fallite, interrotte) perdono solo il collegamento (ON DELETE SET NULL) e tengono `model` e `cost_usd`.
+ * "account usato da: <agenti>, squadra <nome>, evoluzione di <app>, analisi #<id>": al massimo 10 nomi, poi "…";
+ * null se libero. Bloccano l'eliminazione gli agenti, i ruoli delle squadre attive (una voce per squadra), i cicli
+ * di evoluzione attivi e le analisi in coda o in corso; le analisi concluse (completate, fallite, interrotte)
+ * perdono solo il collegamento (ON DELETE SET NULL) e tengono `model` e `cost_usd`. Non bloccano, perché degradano
+ * da sole: le impostazioni dell'utente, le squadre in bozza, i modelli di squadra e i ripieghi degli account nodo.
  */
 async function usedByMessage(accountId: number, executor: Tx | typeof db = db): Promise<string | null> {
   const modelIds = executor
@@ -331,7 +336,23 @@ async function usedByMessage(accountId: number, executor: Tx | typeof db = db): 
     .where(and(inArray(analysesTable.aiModelId, modelIds), inArray(analysesTable.status, ["queued", "running"])))
     .orderBy(asc(analysesTable.id))
     .limit(USED_BY_MAX_NAMES + 1);
-  const names = [...agents.map((a) => a.name), ...analyses.map((a) => `analisi #${a.id}`)];
+  const teams = new Map<number, string>();
+  for (const use of await listModelUses({ accountId }, executor)) {
+    if (use.kind === "team_role" && use.teamStatus === "active") teams.set(use.refId, use.refName);
+  }
+  const cycles = await executor
+    .select({ appName: appsTable.name })
+    .from(evolutionCyclesTable)
+    .innerJoin(appsTable, eq(evolutionCyclesTable.appId, appsTable.id))
+    .where(and(inArray(evolutionCyclesTable.analysisAiModelId, modelIds), eq(evolutionCyclesTable.status, "active")))
+    .orderBy(asc(appsTable.name), asc(evolutionCyclesTable.id))
+    .limit(USED_BY_MAX_NAMES + 1);
+  const names = [
+    ...agents.map((a) => a.name),
+    ...[...teams.values()].map((name) => `squadra ${name}`),
+    ...cycles.map((c) => `evoluzione di ${c.appName}`),
+    ...analyses.map((a) => `analisi #${a.id}`),
+  ];
   if (!names.length) return null;
   const shown = names.slice(0, USED_BY_MAX_NAMES);
   return `account usato da: ${shown.join(", ")}${names.length > USED_BY_MAX_NAMES ? ", …" : ""}`;

@@ -20,6 +20,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useProviderLabel } from "@/components/account/ai-account-dialog";
 import { MODE_LABEL } from "@/components/catalog/catalog-filters";
 import { apiErrorMessage } from "@/lib/api-errors";
+import { offerSeenNote } from "@/lib/catalog-health";
 import { formatModelPrice } from "@/lib/format";
 
 const STATUS_LABEL: Record<AiProviderStatus, string> = {
@@ -86,6 +87,7 @@ function Offers({ modelId, cheapest }: { modelId: number; cheapest: CatalogModel
             <TableCell>
               {OFFER_STATUS_LABEL[o.status]}
               {o.deprecationDate ? ` dal ${formatDate(o.deprecationDate)}` : ""}
+              {offerSeenNote(o.lastSeenAt) && <span className="block text-xs text-ink-muted">{offerSeenNote(o.lastSeenAt)}</span>}
             </TableCell>
           </TableRow>
         ))}

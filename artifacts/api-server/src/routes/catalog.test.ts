@@ -147,7 +147,41 @@ describe("aggiornamento", () => {
   });
 
   it("lo stato senza esecuzioni è vuoto", async () => {
-    expect((await api("GET", "/catalog/status")).json).toEqual({ running: false, latest: null, lastCompleted: null });
+    expect((await api("GET", "/catalog/status")).json).toEqual({
+      running: false,
+      latest: null,
+      lastCompleted: null,
+      health: { state: "ok", lastCompletedAt: null, lastError: null },
+    });
+  });
+
+  it("salute del catalogo: ok dopo un aggiornamento completo, degraded dopo uno parziale, con le fonti nel riepilogo", async () => {
+    await api("POST", "/catalog/refresh");
+    await waitIdle();
+    const ok = (await api("GET", "/catalog/status")).json;
+    expect(ok.health).toMatchObject({ state: "ok", lastError: null });
+    expect(ok.health.lastCompletedAt).toBe(ok.latest.finishedAt);
+    expect(ok.latest.summary.sources).toMatchObject({ openrouter: { status: "ok" }, litellm: { status: "ok" } });
+    expect((await api("GET", "/dashboard/stats", fullBase)).json.catalogState).toBe("ok");
+
+    currentFetch = fakeSourcesFetch({ litellm: 500 });
+    await api("POST", "/catalog/refresh");
+    await waitIdle();
+    const partial = (await api("GET", "/catalog/status")).json;
+    expect(partial.health).toEqual({
+      state: "degraded",
+      lastCompletedAt: ok.health.lastCompletedAt,
+      lastError: "aggiornamento parziale: fonte LiteLLM non raggiungibile: dati non aggiornati",
+    });
+    expect(partial.latest.summary.sources).toEqual({ openrouter: { status: "ok", entries: 6 }, litellm: { status: "unreachable", entries: null } });
+    expect((await api("GET", "/dashboard/stats", fullBase)).json.catalogState).toBe("degraded");
+  });
+
+  it("salute del catalogo: stale senza un aggiornamento completo da oltre 9 giorni", async () => {
+    const old = new Date(Date.now() - 10 * 24 * 3600_000);
+    await db.insert(catalogRunsTable).values({ trigger: "scheduled", status: "completed", startedAt: old, finishedAt: old });
+    expect((await api("GET", "/catalog/status")).json.health).toMatchObject({ state: "stale", lastError: null });
+    expect((await api("GET", "/dashboard/stats", fullBase)).json.catalogState).toBe("stale");
   });
 
   it("dopo un'esecuzione fallita le novità restano quelle dell'ultima riuscita", async () => {
@@ -445,6 +479,7 @@ describe("offerte di un modello", () => {
       supportsTools: null,
       status: "available",
       deprecationDate: null,
+      lastSeenAt: null,
       inMyAccounts: false,
     });
     expect(res.json[3]).toMatchObject({ status: "deprecated", deprecationDate: "2027-01-01T00:00:00.000Z", priceInput: null });
@@ -603,10 +638,14 @@ describe("agenti con il modello in dismissione", () => {
         { appId: app!.id, name: "Agente altrui", aiModelId: theirOld!.id },
       ])
       .returning();
-    return { me, myAgent: a1!, theirAgent: a2! };
+    return { me, other: other!.id, myOld: myOld!, theirOld: theirOld!, myAgent: a1!, theirAgent: a2! };
   }
 
   beforeEach(async () => {
+    // Squadre e modelli di squadra lasciati da altri file (DB di prova condiviso) hanno nei ruoli id di modelli che qui
+    // si ripetono: risulterebbero usi dei modelli di questo test
+    await pool.query("DELETE FROM team_instances");
+    await pool.query("DELETE FROM team_templates");
     await pool.query("DELETE FROM apps");
   });
 
@@ -644,5 +683,30 @@ describe("agenti con il modello in dismissione", () => {
     expect(items.map((i) => i.agentId).sort()).toEqual([s.myAgent.id, s.theirAgent.id].sort());
     expect(items.map((i) => i.replacement?.name)).toEqual(["Nuovo mio", "Nuovo mio"]);
     expect(res.text).not.toContain("ownerUserId");
+  });
+
+  it("GET /catalog/model-deprecations: tutte le sedi; le impostazioni personali solo dell'utente della richiesta", async () => {
+    const s = await seedDeprecations();
+    await db.update(usersTable).set({ defaultAiModelId: s.myOld.id, luciusAiModelId: s.myOld.id }).where(eq(usersTable.id, s.me));
+    await db.update(usersTable).set({ defaultAiModelId: s.theirOld.id }).where(eq(usersTable.id, s.other));
+    const res = await api("GET", "/catalog/model-deprecations");
+    expect(res.status, res.text).toBe(200);
+    const items = res.json.items as { kind: string; label: string; link: string; modelName: string; replacement: { name: string } | null }[];
+    // Gli agenti sono condivisi (anche quello con il modello altrui); il predefinito dell'altro utente non si vede
+    expect(items.map((i) => [i.kind, i.label, i.modelName]).sort()).toEqual(
+      [
+        ["agent", "Agente altrui", "Vecchio altrui"],
+        ["agent", "Mio agente", "Vecchio mio"],
+        ["default_model", "Modello predefinito", "Vecchio mio"],
+        ["lucius", "Lucius", "Vecchio mio"],
+      ].sort(),
+    );
+    expect(items.every((i) => i.replacement?.name === "Nuovo mio")).toBe(true);
+    expect(items.find((i) => i.kind === "default_model")!.link).toBe("/account/modelli");
+    expect(res.text).not.toContain("ownerUserId");
+    expect(res.text).not.toContain("userId");
+
+    // «Oggi» conta solo ciò che tocca l'utente: i suoi modelli (agente, predefinito, Lucius), non l'agente con il modello altrui
+    expect((await api("GET", "/dashboard/stats", fullBase)).json.modelDeprecations).toBe(3);
   });
 });

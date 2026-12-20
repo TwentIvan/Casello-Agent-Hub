@@ -13,6 +13,7 @@ import {
 } from "@workspace/db";
 import {
   GetCatalogStatusResponse,
+  ListModelUseDeprecationsResponse,
   GetProviderIssueParams,
   GetProviderIssueResponse,
   ListAgentModelDeprecationsResponse,
@@ -30,6 +31,8 @@ import { findDeprecatingAgents, type AgentDeprecation } from "../lib/catalog/age
 import { providerIssue } from "../lib/catalog/provider-issue";
 import { CatalogBusyError, startCatalogRefresh } from "../lib/catalog/refresh";
 import type { OfferSummary } from "../lib/catalog/summary";
+import { catalogHealth } from "../lib/catalog/health";
+import { findDeprecatingUses } from "../lib/catalog/model-deprecations";
 import { rateLimit } from "../middlewares/rate-limit";
 import { parseRequest } from "../middlewares/error-handler";
 
@@ -297,6 +300,7 @@ export function createCatalogRouter(opts: { refreshRateLimit?: RequestHandler; f
           supportsTools: offer.supportsTools,
           status: offer.status,
           deprecationDate: offer.deprecationDate,
+          lastSeenAt: offer.lastSeenAt,
           inMyAccounts: Boolean(inMyAccounts),
         })),
       ),
@@ -379,6 +383,7 @@ export function createCatalogRouter(opts: { refreshRateLimit?: RequestHandler; f
         running: Boolean(running),
         latest: latest ? toRunView(latest, userId) : null,
         lastCompleted: lastCompleted ? toRunView(lastCompleted, userId) : null,
+        health: await catalogHealth(),
       }),
     );
   });
@@ -387,6 +392,22 @@ export function createCatalogRouter(opts: { refreshRateLimit?: RequestHandler; f
   router.get("/catalog/agent-deprecations", async (req, res) => {
     const items = await findDeprecatingAgents({ candidatesFor: currentUserId(req) });
     res.json(ListAgentModelDeprecationsResponse.parse({ items: items.map(publicDeprecation) }));
+  });
+
+  // Tutte le sedi: gli oggetti condivisi (agenti, squadre, modelli di squadra) per tutti, le impostazioni personali
+  // (predefinito, personaggi, ciclo, ripiego) solo dell'utente della richiesta
+  router.get("/catalog/model-deprecations", async (req, res) => {
+    const userId = currentUserId(req);
+    const items = await findDeprecatingUses({ candidatesFor: userId });
+    res.json(
+      ListModelUseDeprecationsResponse.parse({
+        items: items
+          .filter((u) => u.userId === null || u.userId === userId)
+          .map(({ kind, label, link, refId, roleKey, aiModelId, modelName, deprecationDate, retired, replacement }) => ({
+            kind, label, link, refId, roleKey, aiModelId, modelName, deprecationDate, retired, replacement,
+          })),
+      }),
+    );
   });
 
   router.post("/catalog/refresh", refreshLimit, async (req, res) => {

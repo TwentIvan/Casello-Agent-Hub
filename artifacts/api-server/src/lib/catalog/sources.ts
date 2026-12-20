@@ -1,10 +1,12 @@
+import { z } from "zod";
 import { readBytesLimited } from "../http-read";
 import { cleanId, cleanName, contextTokens, perMillion } from "../ai/sanitize";
 
 /**
  * Fonti pubbliche del catalogo dei modelli: l'elenco di OpenRouter e il listino di LiteLLM.
  * Gli indirizzi sono fissi nel codice (mai forniti dagli utenti); nessun redirect seguito, risposta
- * limitata a 20 MB. Gli errori hanno testi fissi: mai URL o corpo della risposta nei messaggi.
+ * limitata a 20 MB. Gli errori hanno testi fissi: mai URL o corpo della risposta nei messaggi. Una risposta leggibile
+ * ma senza voci, o con troppe voci fuori dalla forma minima, è un errore `anomalous` (vedi anche `source-health.ts`).
  */
 
 export const OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models";
@@ -51,13 +53,38 @@ export interface SourceEntry {
 
 const SOURCE_LABELS: Record<SourceName, string> = { openrouter: "OpenRouter", litellm: "LiteLLM" };
 
+/** `unreachable`: rete, stato HTTP, JSON o forma della radice; `anomalous`: risposta leggibile ma con dati non credibili. */
+export type SourceFailure = "unreachable" | "anomalous";
+
 export class SourceError extends Error {
   readonly source: SourceName;
-  constructor(source: SourceName) {
-    super(`fonte ${SOURCE_LABELS[source]} non raggiungibile: dati non aggiornati`);
+  readonly failure: SourceFailure;
+  constructor(source: SourceName, failure: SourceFailure = "unreachable") {
+    super(
+      failure === "anomalous"
+        ? `fonte ${SOURCE_LABELS[source]} con dati anomali: dati non aggiornati`
+        : `fonte ${SOURCE_LABELS[source]} non raggiungibile: dati non aggiornati`,
+    );
     this.name = "SourceError";
     this.source = source;
+    this.failure = failure;
   }
+}
+
+// Forma minima di una voce: se una fonte rinomina un campo, le voci restano leggibili ma senza prezzi o provider, e
+// l'aggiornamento li cancellerebbe dal catalogo con esito «completato». Le voci fuori forma si leggono come prima
+// (campi mancanti = null); se sono troppe la fonte intera vale come caduta.
+const priceValue = z.union([z.string(), z.number()]);
+const OpenRouterItemShape = z.object({ id: z.string().min(1), pricing: z.object({ prompt: priceValue, completion: priceValue }) });
+const LiteLlmItemShape = z.object({ litellm_provider: z.string().min(1) });
+
+/** Sotto questa quota di voci con la forma attesa la fonte è anomala; con meno di `MIN_ITEMS_FOR_SHARE` voci non si giudica. */
+const VALID_SHARE_MIN = 0.7;
+export const MIN_ITEMS_FOR_SHARE = 20;
+
+function assertSane(source: SourceName, total: number, valid: number): void {
+  if (total === 0) throw new SourceError(source, "anomalous");
+  if (total >= MIN_ITEMS_FOR_SHARE && valid / total < VALID_SHARE_MIN) throw new SourceError(source, "anomalous");
 }
 
 function isObj(v: unknown): v is Record<string, unknown> {
@@ -96,7 +123,9 @@ export async function fetchOpenRouterSource(fetchImpl: typeof fetch = fetch): Pr
   const json = await fetchJson("openrouter", OPENROUTER_MODELS_URL, fetchImpl);
   if (!isObj(json) || !Array.isArray(json["data"])) throw new SourceError("openrouter");
   const entries: SourceEntry[] = [];
+  let valid = 0;
   for (const item of json["data"]) {
+    if (OpenRouterItemShape.safeParse(item).success) valid++;
     if (!isObj(item)) continue;
     const key = cleanId(item["id"]);
     if (key === null) continue;
@@ -117,13 +146,15 @@ export async function fetchOpenRouterSource(fetchImpl: typeof fetch = fetch): Pr
       priceCachedInput: perMillion(pricing["input_cache_read"]),
       contextTokens: contextTokens(item["context_length"]),
       supportsTools: Array.isArray(params) ? params.includes("tools") : null,
-      deprecationDate: null,
+      // Giorno in cui OpenRouter smette di servire il modello
+      deprecationDate: parseIsoDay(item["expiration_date"]),
       mode: "chat",
       supportsVision: Array.isArray(inputs) ? inputs.includes("image") : null,
       supportsReasoning: Array.isArray(params) ? params.includes("reasoning") : null,
       supportsPdf: Array.isArray(inputs) ? inputs.includes("file") : null,
     });
   }
+  assertSane("openrouter", json["data"].length, valid);
   return entries;
 }
 
@@ -144,8 +175,13 @@ export async function fetchLiteLlmSource(fetchImpl: typeof fetch = fetch): Promi
   const json = await fetchJson("litellm", LITELLM_PRICES_URL, fetchImpl);
   if (!isObj(json)) throw new SourceError("litellm");
   const entries: SourceEntry[] = [];
+  let total = 0;
+  let valid = 0;
   for (const [rawKey, item] of Object.entries(json)) {
-    if (rawKey === "sample_spec" || !isObj(item)) continue;
+    if (rawKey === "sample_spec") continue;
+    total++;
+    if (LiteLlmItemShape.safeParse(item).success) valid++;
+    if (!isObj(item)) continue;
     const key = cleanId(rawKey);
     if (key === null) continue;
     const supportsTools = item["supports_function_calling"];
@@ -170,5 +206,6 @@ export async function fetchLiteLlmSource(fetchImpl: typeof fetch = fetch): Promi
       supportsPdf: typeof pdf === "boolean" ? pdf : null,
     });
   }
+  assertSane("litellm", total, valid);
   return entries;
 }

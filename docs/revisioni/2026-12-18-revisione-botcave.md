@@ -14,6 +14,14 @@ Revisione dell'intero repository al commit `957d2887` (branch `main`). La revisi
 > - **Layout**: menu a gruppi, barra fissa da 56 px con il percorso e il titolo del browser per pagina, «Oggi» nei tre blocchi con i primi passi. «Modelli AI» è diventato «Catalogo modelli»; «Modelli di squadra» ha tenuto il nome (il termine è ovunque, anche nei messaggi del server).
 > - **Seconda parte, stesso branch**: componenti comuni (`PageHeader`, `EmptyState`, `ListCard`), scheda App a cinque schede con squadre e voci da confermare in Panoramica, Account in sottopagine con indirizzo, Flotta come scheda «Salute» di Agenti, pannello agganciato a lato da 1440 px (non 1280: con il menu aperto alla pagina restava troppo poco), Squadre, Run e Agenti a schede sul telefono, icone al tratto del manuale, stati con i LED al posto di sei badge, un solo nome per il colore d'errore, «Chiudi la squadra» e «Annulla la run».
 > - **Restano**: un `DataTable` comune (le tabelle hanno ancora regole proprie), i «Salva» generici, le tabelle delle pagine minori sul telefono.
+>
+> **Aggiornamento del 20 dicembre 2026 (parte 4, catalogo).** Nel branch `feat/consolidamento-catalogo`, i punti di robustezza del «Consolidamento, in ordine»:
+> - **Punto 2 (I25)**: `unavailable` solo con `model_not_found` o dopo 3 «404» di fila; una chiamata riuscita rimette `available`; un modello di nuovo elencato da `/models` torna `unknown`.
+> - **Punto 3 (I26)**: lo scheduler ritenta dopo un esito parziale o fallito (non prima di 6 ore), controlla ogni ora, chiude le esecuzioni `running` da oltre 30 minuti; la salute del catalogo (`ok`, `degraded`, `stale`) si vede in «Oggi» e nella pagina Catalogo modelli.
+> - **Punto 4 (I26)**: forma minima delle voci con Zod e soglie prima di scrivere (elenco vuoto o sotto il 70% del precedente, quota di voci con prezzo, oltre il 10% di offerte che perdono il prezzo): la fonte vale come caduta. `last_seen_at` sulle offerte.
+> - **Punto 5 (I26)**: funzione unica «usi di un modello» su tutte le sedi, usata dagli avvisi di dismissione, dall'eliminazione dell'account (ora blocca anche squadre e cicli attivi) e dalla prontezza delle squadre; `expiration_date` di OpenRouter letta per le sue offerte.
+> - **Punto 7, in parte**: prezzo di riserva dall'offerta OpenRouter dell'autore per i modelli senza offerta diretta (all'arricchimento, senza creare offerte finte presso il provider) e `usage.cost` di OpenRouter come costo della chiamata.
+> - **Restano**: il punto 6 (massimo di uscita, parametri accettati, ragionamento, successore, scaglioni e scrittura in cache, con l'esecutore che adatta la richiesta), il blocco dei modelli senza prezzo quando c'è un tetto (è B9), le funzioni nuove 8–11 e le proposte sulle skill.
 
 ## In breve
 

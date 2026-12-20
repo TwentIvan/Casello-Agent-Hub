@@ -67,6 +67,26 @@ export function readUsage(response: ChatCompletion): { promptTokens: number; com
   };
 }
 
+/**
+ * Costo in USD che OpenRouter riferisce in `usage.cost` (crediti = dollari); null se manca o non è un numero valido.
+ * Con una chiave propria (BYOK, `usage.is_byok`) `cost` è la sola commissione di OpenRouter: si somma il costo del
+ * provider a monte (`cost_details.upstream_inference_cost`) e, se non c'è, il risultato è null (il chiamante calcola
+ * dai prezzi). Arrotondato a 8 decimali come `computeCost`.
+ */
+export function reportedCostUsd(response: ChatCompletion): number | null {
+  const usage = response.usage as unknown as Record<string, unknown> | undefined;
+  const valid = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+  if (!usage || !valid(usage["cost"])) return null;
+  let cost = usage["cost"];
+  if (usage["is_byok"] === true) {
+    const details = usage["cost_details"];
+    const upstream = typeof details === "object" && details !== null ? (details as Record<string, unknown>)["upstream_inference_cost"] : null;
+    if (!valid(upstream)) return null;
+    cost += upstream;
+  }
+  return Math.round(cost * 1e8) / 1e8;
+}
+
 /** Aggiunge i tool alla richiesta, con scelta automatica del modello. */
 export function applyTools(params: ChatCompletionCreateParamsNonStreaming, tools: ChatCompletionTool[]): void {
   if (tools.length > 0) {

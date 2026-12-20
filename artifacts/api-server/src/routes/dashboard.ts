@@ -4,6 +4,8 @@ import { currentUserId } from "../lib/auth";
 import { db, aiAccountsTable, appsTable, agentsTable, agentTriggersTable, evolutionCyclesTable, nodesTable, runsTable, pendingActionsTable } from "@workspace/db";
 import { GetDashboardStatsResponse } from "@workspace/api-zod";
 import { fleetPaused } from "../lib/fleet/policy";
+import { catalogHealth } from "../lib/catalog/health";
+import { findDeprecatingUses } from "../lib/catalog/model-deprecations";
 
 const router: IRouter = Router();
 
@@ -93,6 +95,9 @@ router.get("/dashboard/stats", async (req, res) => {
     return reason ? [{ nodeId: r.nodeId, nodeName: r.nodeName, reason }] : [];
   });
 
+  // Usi di modelli ritirati o in dismissione che toccano l'utente: modelli dei suoi account e sue impostazioni
+  const modelDeprecations = (await findDeprecatingUses()).filter((u) => u.ownerUserId === userId || u.userId === userId).length;
+
   res.json(
     GetDashboardStatsResponse.parse({
       totalApps,
@@ -106,6 +111,8 @@ router.get("/dashboard/stats", async (req, res) => {
       triggersInError,
       evolutionCyclesPaused,
       fleetPaused: await fleetPaused(),
+      catalogState: (await catalogHealth()).state,
+      modelDeprecations,
       recentlyPairedNodes,
       nodeClaudeWarnings,
       avgDurationMs,

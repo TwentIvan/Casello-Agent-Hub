@@ -79,8 +79,8 @@ export function pickReplacement(candidates: ReplacementCandidate[], currentAiMod
 
 const toNumber = (v: string | null): number | null => (v === null ? null : Number(v));
 
-/** Modelli non nascosti degli account di un utente, come candidati sostituti. */
-async function candidatesOf(userIds: number[], now: Date): Promise<Map<number, ReplacementCandidate[]>> {
+/** Modelli non nascosti degli account di un utente, come candidati sostituti (usata anche da `model-deprecations.ts`). */
+export async function candidatesOf(userIds: number[], now: Date): Promise<Map<number, ReplacementCandidate[]>> {
   const out = new Map<number, ReplacementCandidate[]>(userIds.map((id) => [id, []]));
   if (!userIds.length) return out;
   const rows = await db

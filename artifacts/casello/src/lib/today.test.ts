@@ -67,6 +67,20 @@ describe("stoppedCounters", () => {
     expect(out.map((c) => c.key)).toEqual(["fleet", "triggers", "cycles"]);
     expect(out[1].text).toBe("1 innesco in errore");
     expect(out[2].text).toBe("2 cicli di evoluzione in pausa");
+    expect(out.every((c) => c.led === "ko")).toBe(true);
+  });
+
+  it("catalogo non aggiornato o parziale e modelli in dismissione: avvisi con il link giusto", () => {
+    const base = { fleetPaused: false, triggersInError: 0, evolutionCyclesPaused: 0 };
+    expect(stoppedCounters({ ...base, catalogState: "ok", modelDeprecations: 0 })).toEqual([]);
+    expect(stoppedCounters({ ...base, catalogState: "stale", modelDeprecations: 0 })).toEqual([
+      { key: "catalog", led: "ko", text: "Catalogo dei modelli non aggiornato da oltre 9 giorni", href: "/models", action: "Apri il catalogo" },
+    ]);
+    expect(stoppedCounters({ ...base, catalogState: "degraded", modelDeprecations: 2 })).toEqual([
+      { key: "catalog", led: "ask", text: "Ultimo aggiornamento del catalogo dei modelli non completo", href: "/models", action: "Apri il catalogo" },
+      { key: "models", led: "ask", text: "2 usi di modelli ritirati o in dismissione", href: "/models", action: "Vedi dove" },
+    ]);
+    expect(stoppedCounters({ ...base, modelDeprecations: 1 })[0].text).toBe("1 uso di un modello ritirato o in dismissione");
   });
 });
 

@@ -90,11 +90,12 @@ export function ImplementPlanDialog({ appId, appName, items, issuesAvailable, op
   const selectedTeam = candidates.find((t) => String(t.id) === effective) ?? null;
   const isNew = effective === NEW_TEAM;
 
-  const draftWithNode = selectedTeam?.status === "draft" && selectedTeam.roles.some((r) => r.runsOn === "node");
+  // Prontezza di una squadra in bozza prima di attivarla: Mac e codice dei ruoli, e il modello di ogni ruolo (decide il server)
+  const isDraft = selectedTeam?.status === "draft";
   const readiness = useGetTeamReadiness(selectedTeam?.id ?? 0, {
-    query: { queryKey: getGetTeamReadinessQueryKey(selectedTeam?.id ?? 0), enabled: open && draftWithNode },
+    query: { queryKey: getGetTeamReadinessQueryKey(selectedTeam?.id ?? 0), enabled: open && isDraft },
   });
-  const blocking = draftWithNode && readiness.data ? blockingProblems(readiness.data) : [];
+  const blocking = isDraft && readiness.data ? blockingProblems(readiness.data) : [];
 
   const ordered = useMemo(() => {
     const own = implementableItems(items);

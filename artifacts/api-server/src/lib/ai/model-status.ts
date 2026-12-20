@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { db, aiModelsTable } from "@workspace/db";
 import { logger } from "../logger";
 
@@ -76,10 +76,12 @@ export function pickRecommended<
 }
 
 /**
- * Segna il modello come non disponibile (una chiamata reale ha ricevuto 404 o "modello inesistente").
+ * Segna il modello come non disponibile (il provider ha detto che non esiste, o una serie di 404 di fila).
  * Non lancia mai: un errore del DB finisce solo nel log, con il nome dell'errore.
  */
 export async function markModelUnavailable(aiModelId: number): Promise<void> {
+  notFoundStreak.delete(aiModelId);
+  markedAvailableAt.delete(aiModelId);
   try {
     await db
       .update(aiModelsTable)
@@ -91,7 +93,7 @@ export async function markModelUnavailable(aiModelId: number): Promise<void> {
 }
 
 /**
- * Segna il modello come disponibile (una chiamata reale è riuscita, es. un turno delegato al nodo).
+ * Segna il modello come disponibile (una chiamata reale è riuscita). Scrive solo se lo stato cambia.
  * Non lancia mai: un errore del DB finisce solo nel log, con il nome dell'errore.
  */
 export async function markModelAvailable(aiModelId: number): Promise<void> {
@@ -99,8 +101,48 @@ export async function markModelAvailable(aiModelId: number): Promise<void> {
     await db
       .update(aiModelsTable)
       .set({ availability: "available", updatedAt: new Date() })
-      .where(eq(aiModelsTable.id, aiModelId));
+      .where(and(eq(aiModelsTable.id, aiModelId), ne(aiModelsTable.availability, "available")));
   } catch (err) {
     logger.error({ aiModelId, errName: err instanceof Error ? err.name : "unknown" }, "Modello non segnato come disponibile");
   }
+}
+
+/** 404 di fila (senza `model_not_found`) dopo i quali un modello diventa `unavailable`. */
+export const NOT_FOUND_STREAK = 3;
+
+/** Per quanto una chiamata riuscita non riscrive `available` (un altro processo può averlo cambiato intanto). */
+const AVAILABLE_MEMO_MS = 5 * 60 * 1000;
+
+// Memoria del processo: serie dei 404 per modello e ultimo `available` scritto. Si perde al riavvio, e va bene:
+// la serie riparte da zero e la prima chiamata riuscita riscrive lo stato.
+const notFoundStreak = new Map<number, number>();
+const markedAvailableAt = new Map<number, number>();
+
+/** Solo per i test: gli id dei modelli si ripetono tra un test e l'altro. */
+export function resetAvailabilityMemory(): void {
+  notFoundStreak.clear();
+  markedAvailableAt.clear();
+}
+
+/**
+ * Una chiamata al modello ha ricevuto «non trovato». `certain` = il provider ha nominato il modello (codice
+ * `model_not_found`): diventa subito `unavailable`. Un 404 senza quel codice può essere un indirizzo sbagliato o un
+ * errore di instradamento del provider: conta solo dopo `NOT_FOUND_STREAK` di fila, senza chiamate riuscite in mezzo.
+ */
+export async function noteModelNotFound(aiModelId: number, certain: boolean): Promise<void> {
+  const streak = (notFoundStreak.get(aiModelId) ?? 0) + 1;
+  if (!certain && streak < NOT_FOUND_STREAK) {
+    notFoundStreak.set(aiModelId, streak);
+    return;
+  }
+  await markModelUnavailable(aiModelId);
+}
+
+/** Una chiamata al modello è riuscita: azzera la serie dei 404 e rimette il modello `available` se non lo era. */
+export async function noteModelSuccess(aiModelId: number, now: number = Date.now()): Promise<void> {
+  notFoundStreak.delete(aiModelId);
+  const last = markedAvailableAt.get(aiModelId);
+  if (last !== undefined && now - last < AVAILABLE_MEMO_MS) return;
+  markedAvailableAt.set(aiModelId, now);
+  await markModelAvailable(aiModelId);
 }

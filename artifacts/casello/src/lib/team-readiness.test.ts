@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TeamReadiness, TeamReadinessProblem, TeamReadinessRole } from "@workspace/api-client-react";
-import { activateLabel, blockingProblems, roleLed } from "./team-readiness";
+import { activateLabel, blockingProblems, roleLed, showReadiness } from "./team-readiness";
 
 const p = (level: "error" | "warning", message = "m"): TeamReadinessProblem => ({ code: "c", level, message, link: null });
 const role = (roleName: string, problems: TeamReadinessProblem[]): TeamReadinessRole => ({ roleKey: roleName, roleName, problems });
@@ -30,4 +30,16 @@ describe("activateLabel", () => {
     expect(activateLabel({ roles: [role("A", [p("warning")])] })).toBe("Attiva");
   });
   it("con errori: Attiva comunque", () => expect(activateLabel({ roles: [role("A", [p("error")])] })).toBe("Attiva comunque"));
+});
+
+describe("showReadiness", () => {
+  it("senza dati o senza ruoli in elenco la carta non compare", () => {
+    expect(showReadiness(undefined)).toBe(false);
+    expect(showReadiness({ roles: [] })).toBe(false);
+  });
+  it("con un ruolo in elenco compare, anche se è pronto o ha solo un problema di modello", () => {
+    expect(showReadiness({ roles: [role("A", [])] })).toBe(true);
+    const model: TeamReadinessProblem = { code: "model_unavailable", level: "error", message: "m", link: "/account/modelli" };
+    expect(showReadiness({ roles: [role("Capo", [model])] })).toBe(true);
+  });
 });

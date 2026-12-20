@@ -11,6 +11,7 @@ import type { CatalogSummaryViewAccountsItem } from './catalogSummaryViewAccount
 import type { CatalogSummaryViewDeprecatingItem } from './catalogSummaryViewDeprecatingItem';
 import type { CatalogSummaryViewNewProvidersItem } from './catalogSummaryViewNewProvidersItem';
 import type { CatalogSummaryViewPriceChangedItem } from './catalogSummaryViewPriceChangedItem';
+import type { CatalogSummaryViewSources } from './catalogSummaryViewSources';
 
 export interface CatalogSummaryView {
   firstRun: boolean;
@@ -24,4 +25,6 @@ export interface CatalogSummaryView {
   accounts: CatalogSummaryViewAccountsItem[];
   /** Agenti con il modello ritirato o in dismissione entro 30 giorni, solo quelli con il modello di un account dell'utente corrente, con il sostituto proposto tra i suoi modelli */
   agents: AgentModelDeprecation[];
+  /** Esito e numero di voci di ogni fonte; assente nelle esecuzioni più vecchie */
+  sources?: CatalogSummaryViewSources;
 }

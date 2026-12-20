@@ -15,12 +15,13 @@ import {
   extractToolCalls,
   isTruncated,
   readUsage,
+  reportedCostUsd,
   type ChatResult,
 } from "./chat-types";
 import { logger } from "../logger";
 import { decryptSecret } from "../secrets";
 import { ProviderError, providerErrorKindForStatus } from "./discovery";
-import { markModelUnavailable } from "./model-status";
+import { noteModelNotFound, noteModelSuccess } from "./model-status";
 import type { ProviderProtocol } from "../catalog/provider-registry-data";
 import { normalizeBaseUrl, privateNetworkAllowed, validateBaseUrl, type AiProvider } from "./providers";
 
@@ -230,9 +231,14 @@ function buildParams(resolved: ResolvedModel, opts: ChatOptions): ChatCompletion
   return params;
 }
 
-/** Il provider dice che il modello non esiste (più): 404 o codice `model_not_found`. */
-function isModelNotFound(err: unknown): boolean {
-  return err instanceof APIError && !(err instanceof APIConnectionError) && (err.status === 404 || err.code === "model_not_found");
+/**
+ * «Non trovato» dal provider: `certain` con il codice `model_not_found` (il provider nomina il modello), `maybe` con
+ * un 404 senza quel codice (può essere anche un indirizzo sbagliato o un errore di instradamento), altrimenti null.
+ */
+function modelNotFound(err: unknown): "certain" | "maybe" | null {
+  if (!(err instanceof APIError) || err instanceof APIConnectionError) return null;
+  if (err.code === "model_not_found") return "certain";
+  return err.status === 404 ? "maybe" : null;
 }
 
 function isTimeoutOrAbort(err: unknown): boolean {
@@ -295,7 +301,8 @@ export function retryAfterMs(err: APIError): number | null {
 
 /**
  * Chiamata al modello risolto. Errori: `ProviderError` (kind e status HTTP) per le risposte
- * d'errore e i problemi di rete (con 404 o `model_not_found` il modello diventa `unavailable`);
+ * d'errore e i problemi di rete (con `model_not_found`, o dopo una serie di 404 di fila, il modello diventa
+ * `unavailable`; una chiamata riuscita lo rimette `available`);
  * `APIConnectionTimeoutError` e `APIUserAbortError` dell'SDK invariati, così chi distingue il
  * timeout (l'architetto) continua a farlo.
  */
@@ -326,16 +333,19 @@ export async function modelChat(resolved: ResolvedModel, opts: ChatOptions): Pro
       completionTokens: usage.completionTokens,
       cachedPromptTokens: usage.cachedTokens,
       ...(isTruncated(response) ? { truncated: true } : {}),
-      costUsd: response.usage
-        ? computeCost(
-            usage.promptTokens,
-            usage.completionTokens,
-            resolved.priceInput,
-            resolved.priceOutput,
-            usage.cachedTokens,
-            resolved.priceCachedInput,
-          )
-        : null,
+      // OpenRouter riferisce il costo vero della chiamata (scaglioni, cache, provider scelto): prevale sul calcolo
+      costUsd:
+        (resolved.provider === "openrouter" ? reportedCostUsd(response) : null) ??
+        (response.usage
+          ? computeCost(
+              usage.promptTokens,
+              usage.completionTokens,
+              resolved.priceInput,
+              resolved.priceOutput,
+              usage.cachedTokens,
+              resolved.priceCachedInput,
+            )
+          : null),
     };
   } catch (err) {
     // Con il signal scaduto solo abort e timeout dell'SDK passano invariati
@@ -346,10 +356,14 @@ export async function modelChat(resolved: ResolvedModel, opts: ChatOptions): Pro
         "Chiamata al modello non riuscita",
       );
     }
-    // Ritiro senza costi: la chiamata reale che trova il modello sparito lo segna non disponibile
-    if (isModelNotFound(err)) await markModelUnavailable(resolved.aiModelId);
+    // Ritiro senza costi: la chiamata reale che trova il modello sparito lo segna non disponibile (un 404 senza
+    // il codice del modello solo dopo una serie di fila)
+    const notFound = modelNotFound(err);
+    if (notFound) await noteModelNotFound(resolved.aiModelId, notFound === "certain");
     throw mapped;
   }
+  // Recupero senza «Prova»: una chiamata riuscita rimette il modello disponibile
+  await noteModelSuccess(resolved.aiModelId);
   const durationMs = Date.now() - startMs;
   // Mai chiave, base URL o contenuti dei messaggi nei log
   logger.info(

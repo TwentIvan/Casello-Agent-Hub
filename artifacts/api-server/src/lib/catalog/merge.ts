@@ -83,7 +83,8 @@ const anyTrue = (values: (boolean | null)[]): boolean | null =>
  * OpenRouter sotto `openrouter` e, se un provider del registro serve direttamente l'autore, anche come
  * riserva per l'offerta di quel provider con lo stesso id, solo se LiteLLM l'ha già prodotta. Precedenze delle
  * offerte: per `openrouter` i dati vengono da OpenRouter e poi da LiteLLM, per gli altri provider da LiteLLM e poi
- * da OpenRouter; la dismissione solo da LiteLLM. Nome e rilascio del modello da OpenRouter se c'è. Funzione pura.
+ * da OpenRouter; la dismissione da LiteLLM e, solo per l'offerta `openrouter`, prima dalla scadenza di OpenRouter. Nome e
+ * rilascio del modello da OpenRouter se c'è. Funzione pura.
  */
 export function mergeUniversal(
   entries: SourceEntry[],
@@ -156,8 +157,10 @@ export function mergeUniversal(
     if (vision) sources.supportsVision = vision.source;
     const pdf = ordered.find((e) => e.supportsPdf != null);
     if (pdf) sources.supportsPdf = pdf.source;
-    const deprecationDate = g.bySource.litellm?.deprecationDate ?? null;
-    if (deprecationDate) sources.deprecationDate = "litellm";
+    // La scadenza di OpenRouter riguarda il suo servizio: vale solo per l'offerta `openrouter`
+    const dated = (g.provider === "openrouter" ? ordered : ordered.filter((e) => e.source === "litellm")).find((e) => e.deprecationDate !== null);
+    const deprecationDate = dated?.deprecationDate ?? null;
+    if (dated) sources.deprecationDate = dated.source;
 
     // Una chiave fatta solo di una coda generica (`deepgram/base` → `base`) si prefissa con lo slug del provider
     const key = canonicalModelKey(g.providerModelId);

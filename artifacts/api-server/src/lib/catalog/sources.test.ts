@@ -111,7 +111,7 @@ describe("fetchOpenRouterSource", () => {
     let seen: { url: string; redirect?: string } | null = null;
     const spy: typeof fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
       seen = { url: String(input), redirect: init?.redirect };
-      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      return new Response(JSON.stringify({ data: [{ id: "x/y" }] }), { status: 200 });
     }) as typeof fetch;
     await fetchOpenRouterSource(spy);
     expect(seen).toEqual({ url: OPENROUTER_MODELS_URL, redirect: "manual" });
@@ -231,5 +231,52 @@ describe("modalità, visione e ragionamento", () => {
     expect(by("a/none")?.mode).toBe("other");
     expect(by("a/vis")).toMatchObject({ mode: "chat", supportsVision: true, supportsReasoning: false });
     expect(by("a/bad")).toMatchObject({ supportsVision: null, supportsReasoning: null });
+  });
+});
+
+describe("sanità minima delle fonti", () => {
+  const OR_ANOMALOUS = "fonte OpenRouter con dati anomali: dati non aggiornati";
+  const LL_ANOMALOUS = "fonte LiteLLM con dati anomali: dati non aggiornati";
+  const orItem = (i: number, over: Record<string, unknown> = {}) => ({ id: `autore/modello-${i}`, pricing: { prompt: "0.000001", completion: "0.000002" }, ...over });
+
+  it("OpenRouter: expiration_date AAAA-MM-GG → deprecationDate; altro → null", async () => {
+    const [a] = await fetchOpenRouterSource(orWith({ expiration_date: "2027-01-28" }));
+    expect(a!.deprecationDate).toEqual(new Date("2027-01-28T00:00:00.000Z"));
+    for (const bad of [null, "", "28/01/2027", 20270128, "2027-02-31"]) {
+      const [b] = await fetchOpenRouterSource(orWith({ expiration_date: bad }));
+      expect(b!.deprecationDate, String(bad)).toBeNull();
+    }
+  });
+
+  it("elenco vuoto → fonte con dati anomali (non «tutto sparito»)", async () => {
+    const or = await fetchOpenRouterSource(fakeSourcesFetch({ openrouter: { data: [] } })).catch((e: unknown) => e);
+    expect(or).toBeInstanceOf(SourceError);
+    expect((or as SourceError).message).toBe(OR_ANOMALOUS);
+    const ll = await fetchLiteLlmSource(fakeSourcesFetch({ litellm: { sample_spec: {} } })).catch((e: unknown) => e);
+    expect(ll).toBeInstanceOf(SourceError);
+    expect((ll as SourceError).message).toBe(LL_ANOMALOUS);
+  });
+
+  it("OpenRouter: se meno del 70% delle voci ha la forma attesa (id e pricing.prompt/completion) la fonte è anomala", async () => {
+    // Campo rinominato: `pricing.prompt` → `pricing.input`
+    const renamed = Array.from({ length: 30 }, (_, i) => orItem(i, { pricing: { input: "0.000001", output: "0.000002" } }));
+    const err = await fetchOpenRouterSource(fakeSourcesFetch({ openrouter: { data: renamed } })).catch((e: unknown) => e);
+    expect((err as SourceError).message).toBe(OR_ANOMALOUS);
+    // Qualche voce malformata tra tante valide non ferma la fonte
+    const mostlyGood = Array.from({ length: 30 }, (_, i) => (i < 5 ? orItem(i, { pricing: null }) : orItem(i)));
+    expect(await fetchOpenRouterSource(fakeSourcesFetch({ openrouter: { data: mostlyGood } }))).toHaveLength(30);
+  });
+
+  it("LiteLLM: se meno del 70% delle voci ha litellm_provider la fonte è anomala", async () => {
+    const entry = (ok: boolean) => ({ ...(ok ? { litellm_provider: "openai" } : { provider: "openai" }), mode: "chat", input_cost_per_token: 0.000001, output_cost_per_token: 0.000002 });
+    const bad = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`m-${i}`, entry(i < 10)]));
+    const err = await fetchLiteLlmSource(fakeSourcesFetch({ litellm: bad })).catch((e: unknown) => e);
+    expect((err as SourceError).message).toBe(LL_ANOMALOUS);
+    const good = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`m-${i}`, entry(i < 25)]));
+    expect(await fetchLiteLlmSource(fakeSourcesFetch({ litellm: good }))).toHaveLength(30);
+  });
+
+  it("le fonti piccole (meno di 20 voci) non si giudicano dalla quota di voci valide", async () => {
+    expect(await fetchOpenRouterSource(orWith({ pricing: null }))).toHaveLength(1);
   });
 });

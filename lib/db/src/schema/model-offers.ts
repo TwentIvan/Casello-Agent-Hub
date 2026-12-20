@@ -31,6 +31,9 @@ export const modelOffersTable = pgTable(
     deprecationDate: timestamp("deprecation_date"),
     // Fonte di ciascun campo, per audit e per l'aggiornamento parziale
     sources: jsonb("sources").notNull().default({}),
+    // Ultimo aggiornamento del catalogo in cui una fonte ha elencato l'offerta; null = mai vista da quando esiste la
+    // colonna (un'offerta non più nelle fonti resta com'è, con i prezzi di allora)
+    lastSeenAt: timestamp("last_seen_at"),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (table) => [

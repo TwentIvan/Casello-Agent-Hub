@@ -11,10 +11,14 @@ import {
   aiModelsTable,
   analysesTable,
   appsTable,
+  evolutionCyclesTable,
   modelOffersTable,
   modelsTable,
   nodesTable,
   providersTable,
+  teamInstancesTable,
+  teamTemplateVersionsTable,
+  teamTemplatesTable,
   usersTable,
 } from "@workspace/db";
 import { allowTestLoopback, FAKE_PROVIDER_ERROR_TEXT, startFakeProvider, type FakeProvider } from "../../test/fake-provider";
@@ -707,6 +711,94 @@ describe("eliminazione", () => {
     expect(res.status).toBe(409);
     const names = Array.from({ length: 10 }, (_, i) => `Agente ${String(i).padStart(2, "0")}`);
     expect(res.json.error).toBe(`account usato da: ${names.join(", ")}, …`);
+  });
+
+  const teamRole = (key: string, aiModelId: number | null, isLead = false) => ({
+    key,
+    name: key,
+    task: "",
+    isLead,
+    runsOn: "cloud" as const,
+    aiModelId,
+    tools: [],
+    skills: [],
+    localSkills: [],
+  });
+  const newTeam = async (appId: number, name: string, status: "draft" | "active" | "closed", aiModelId: number) =>
+    (
+      await db
+        .insert(teamInstancesTable)
+        .values({
+          name,
+          refAppId: appId,
+          refType: "wi",
+          refId: name,
+          refTitle: name,
+          status,
+          // Due ruoli con lo stesso modello: la squadra compare una volta sola
+          roles: [teamRole("capo", aiModelId, true), teamRole("dev", aiModelId)],
+        })
+        .returning()
+    )[0]!;
+
+  it("usato dai ruoli di una squadra attiva → 409 «squadra <nome>» una volta; in bozza o chiusa non blocca", async () => {
+    const acc = await createAccount();
+    const [m] = await modelsOf(acc.id);
+    const app = await newApp();
+    await newTeam(app.id, "Bozza", "draft", m!.id);
+    await newTeam(app.id, "Chiusa", "closed", m!.id);
+    const active = await newTeam(app.id, "Sviluppo Botcave", "active", m!.id);
+    await db.insert(agentsTable).values({ appId: app.id, name: "Agente Mister", aiModelId: m!.id });
+    let res = await api("DELETE", `/ai/accounts/${acc.id}`);
+    expect(res.status).toBe(409);
+    expect(res.json).toEqual({ error: "account usato da: Agente Mister, squadra Sviluppo Botcave" });
+    expect(await modelsOf(acc.id)).not.toHaveLength(0);
+
+    await db.delete(agentsTable);
+    await db.update(teamInstancesTable).set({ status: "closed" }).where(eq(teamInstancesTable.id, active.id));
+    res = await api("DELETE", `/ai/accounts/${acc.id}`);
+    expect(res.status, res.text).toBe(204);
+  });
+
+  it("usato da un ciclo di evoluzione attivo → 409 «evoluzione di <app>»; in pausa non blocca", async () => {
+    const acc = await createAccount();
+    const [m] = await modelsOf(acc.id);
+    const app = await newApp();
+    const [cycle] = await db
+      .insert(evolutionCyclesTable)
+      .values({ appId: app.id, analysisAiModelId: m!.id, monthlyBudgetUsd: "10", activatedBy: await devUserId() })
+      .returning();
+    let res = await api("DELETE", `/ai/accounts/${acc.id}`);
+    expect(res.status).toBe(409);
+    expect(res.json).toEqual({ error: `account usato da: evoluzione di ${app.name}` });
+
+    await db.update(evolutionCyclesTable).set({ status: "paused", pausedReason: "fermato dall'utente" }).where(eq(evolutionCyclesTable.id, cycle!.id));
+    res = await api("DELETE", `/ai/accounts/${acc.id}`);
+    expect(res.status, res.text).toBe(204);
+    const [after] = await db.select().from(evolutionCyclesTable).where(eq(evolutionCyclesTable.id, cycle!.id));
+    expect(after!.analysisAiModelId).toBeNull();
+  });
+
+  it("sedi dell'utente, modelli di squadra e ripieghi non bloccano l'eliminazione", async () => {
+    const acc = await createAccount();
+    const other = await createAccount({ name: "Altro" });
+    const [m] = await modelsOf(acc.id);
+    const userId = await devUserId();
+    await db
+      .update(usersTable)
+      .set({ defaultAiModelId: m!.id, centralinoAiModelId: m!.id, alfredChatAiModelId: m!.id, luciusAiModelId: m!.id })
+      .where(eq(usersTable.id, userId));
+    await db.update(aiAccountsTable).set({ fallbackAiModelId: m!.id }).where(eq(aiAccountsTable.id, other.id));
+    const [tpl] = await db.insert(teamTemplatesTable).values({ name: `Modello ${Date.now()}` }).returning();
+    await db.insert(teamTemplateVersionsTable).values({ templateId: tpl!.id, version: 1, manifest: [{ ...teamRole("capo", m!.id, true), localSkills: undefined }] });
+    try {
+      const res = await api("DELETE", `/ai/accounts/${acc.id}`);
+      expect(res.status, res.text).toBe(204);
+      const [user] = await db.select().from(usersTable).where(eq(usersTable.id, userId));
+      expect(user).toMatchObject({ defaultAiModelId: null, centralinoAiModelId: null, alfredChatAiModelId: null, luciusAiModelId: null });
+    } finally {
+      await db.delete(teamTemplatesTable).where(eq(teamTemplatesTable.id, tpl!.id));
+    }
   });
 
   it("eliminando il predefinito diventa predefinito l'account più vecchio rimasto", async () => {

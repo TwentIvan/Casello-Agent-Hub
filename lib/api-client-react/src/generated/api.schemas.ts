@@ -2368,6 +2368,18 @@ export type DashboardStatsNodeClaudeWarningsItem = {
   reason: DashboardStatsNodeClaudeWarningsItemReason;
 };
 
+/**
+ * `ok` = ultimo aggiornamento completo e recente; `degraded` = l'ultima esecuzione è parziale o fallita ma c'è un aggiornamento completo negli ultimi 9 giorni; `stale` = nessun aggiornamento completo da oltre 9 giorni.
+ */
+export type CatalogHealthState = typeof CatalogHealthState[keyof typeof CatalogHealthState];
+
+
+export const CatalogHealthState = {
+  ok: 'ok',
+  degraded: 'degraded',
+  stale: 'stale',
+} as const;
+
 export interface DashboardStats {
   totalApps: number;
   totalAgents: number;
@@ -2384,6 +2396,9 @@ export interface DashboardStats {
   evolutionCyclesPaused: number;
   /** La flotta degli agenti è in pausa (nessuna run nuova parte, vedi /fleet) */
   fleetPaused: boolean;
+  catalogState: CatalogHealthState;
+  /** Usi di modelli ritirati o in dismissione entro 30 giorni che riguardano l'utente corrente: modelli dei suoi account e sue impostazioni personali (vedi /catalog/model-deprecations) */
+  modelDeprecations: number;
   /** Nodi dell'utente collegati nelle ultime 24 ore (attivi) */
   recentlyPairedNodes: DashboardStatsRecentlyPairedNodesItem[];
   /** Nodi con un account «Claude Code (nodo)» dell'utente il cui Claude non è pronto */
@@ -5028,6 +5043,11 @@ export interface CatalogOffer {
   status: CatalogOfferStatus;
   /** @nullable */
   deprecationDate: string | null;
+  /**
+     * Ultimo aggiornamento del catalogo in cui una fonte ha elencato l'offerta; null = mai vista da quando il dato esiste. Un'offerta non più nelle fonti resta nel catalogo con i prezzi di allora.
+     * @nullable
+     */
+  lastSeenAt: string | null;
   inMyAccounts: boolean;
 }
 
@@ -5121,6 +5141,36 @@ export type CatalogSummaryViewAccountsItem = {
   missing: string[];
 };
 
+/**
+ * `unreachable` = fonte non raggiungibile; `anomalous` = dati non credibili (elenco vuoto o molto più corto, prezzi spariti), trattata come caduta. In entrambi i casi i dati della fonte restano quelli di prima.
+ */
+export type CatalogSourceReportStatus = typeof CatalogSourceReportStatus[keyof typeof CatalogSourceReportStatus];
+
+
+export const CatalogSourceReportStatus = {
+  ok: 'ok',
+  unreachable: 'unreachable',
+  anomalous: 'anomalous',
+} as const;
+
+export interface CatalogSourceReport {
+  /** `unreachable` = fonte non raggiungibile; `anomalous` = dati non credibili (elenco vuoto o molto più corto, prezzi spariti), trattata come caduta. In entrambi i casi i dati della fonte restano quelli di prima. */
+  status: CatalogSourceReportStatus;
+  /**
+     * Voci lette dalla fonte; null se non è stata letta
+     * @nullable
+     */
+  entries: number | null;
+}
+
+/**
+ * Esito e numero di voci di ogni fonte; assente nelle esecuzioni più vecchie
+ */
+export type CatalogSummaryViewSources = {
+  openrouter?: CatalogSourceReport;
+  litellm?: CatalogSourceReport;
+};
+
 export interface CatalogSummaryView {
   firstRun: boolean;
   added: CatalogChange[];
@@ -5133,6 +5183,79 @@ export interface CatalogSummaryView {
   accounts: CatalogSummaryViewAccountsItem[];
   /** Agenti con il modello ritirato o in dismissione entro 30 giorni, solo quelli con il modello di un account dell'utente corrente, con il sostituto proposto tra i suoi modelli */
   agents: AgentModelDeprecation[];
+  /** Esito e numero di voci di ogni fonte; assente nelle esecuzioni più vecchie */
+  sources?: CatalogSummaryViewSources;
+}
+
+export interface CatalogHealth {
+  state: CatalogHealthState;
+  /**
+     * Fine dell'ultimo aggiornamento completo (tutte le fonti sane)
+     * @nullable
+     */
+  lastCompletedAt: string | null;
+  /**
+     * Testo fisso dell'ultima esecuzione conclusa, se parziale o fallita
+     * @nullable
+     */
+  lastError: string | null;
+}
+
+/**
+ * Dove il modello è usato
+ */
+export type ModelUseDeprecationKind = typeof ModelUseDeprecationKind[keyof typeof ModelUseDeprecationKind];
+
+
+export const ModelUseDeprecationKind = {
+  agent: 'agent',
+  team_role: 'team_role',
+  template_role: 'template_role',
+  default_model: 'default_model',
+  centralino: 'centralino',
+  alfred_voice: 'alfred_voice',
+  alfred_chat: 'alfred_chat',
+  lucius: 'lucius',
+  lucius_search: 'lucius_search',
+  evolution_cycle: 'evolution_cycle',
+  account_fallback: 'account_fallback',
+} as const;
+
+/**
+ * Sostituto più economico con strumenti tra i modelli dell'utente; null se non ce n'è uno
+ */
+export type ModelUseDeprecationReplacement = {
+  aiModelId: number;
+  name: string;
+  accountName: string;
+  priceInput: number;
+  priceOutput: number;
+} | null;
+
+export interface ModelUseDeprecation {
+  /** Dove il modello è usato */
+  kind: ModelUseDeprecationKind;
+  /** Nome di ciò che usa il modello (agente, «squadra · ruolo», impostazione) */
+  label: string;
+  /** Percorso della console dove si cambia il modello */
+  link: string;
+  refId: number;
+  /** @nullable */
+  roleKey: string | null;
+  aiModelId: number;
+  modelName: string;
+  /**
+     * Giorno della dismissione (AAAA-MM-GG); null per un modello ritirato senza data
+     * @nullable
+     */
+  deprecationDate: string | null;
+  retired: boolean;
+  /** Sostituto più economico con strumenti tra i modelli dell'utente; null se non ce n'è uno */
+  replacement: ModelUseDeprecationReplacement;
+}
+
+export interface ModelUseDeprecationList {
+  items: ModelUseDeprecation[];
 }
 
 export type CatalogRunViewTrigger = typeof CatalogRunViewTrigger[keyof typeof CatalogRunViewTrigger];
@@ -5167,6 +5290,7 @@ export interface CatalogRunView {
 
 export interface CatalogStatus {
   running: boolean;
+  health: CatalogHealth;
   latest: CatalogRunView | null;
   /** Ultima esecuzione completed o partial, da cui leggere le novità */
   lastCompleted: CatalogRunView | null;

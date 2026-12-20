@@ -407,6 +407,115 @@ describe("startCatalogRefresh", () => {
     expect((await refresh()).status).toBe("completed");
   });
 
+  describe("sanità delle fonti prima di scrivere", () => {
+    const orData = (n: number, pricing: (i: number) => unknown = () => ({ prompt: "0.000001", completion: "0.000002" })) => ({
+      data: Array.from({ length: n }, (_, i) => ({ id: `autore/modello-${i}`, name: `Modello ${i}`, context_length: 1000, pricing: pricing(i), supported_parameters: ["tools"] })),
+    });
+    const llData = (n: number, priced: (i: number) => boolean = () => true) =>
+      Object.fromEntries(
+        Array.from({ length: n }, (_, i) => [
+          `openai/gpt-prova-${i}`,
+          { litellm_provider: "openai", mode: "chat", max_input_tokens: 1000, ...(priced(i) ? { input_cost_per_token: 0.000001, output_cost_per_token: 0.000002 } : {}) },
+        ]),
+      );
+
+    it("registra nel riepilogo quante voci ha dato ogni fonte e segna quando un'offerta è stata vista", async () => {
+      const [old] = await db.insert(modelsTable).values({ canonicalKey: "vecchio", author: "DeepSeek", family: "DeepSeek", version: "vecchio" }).returning();
+      await db.insert(modelOffersTable).values({ modelId: old!.id, provider: "deepseek", providerModelId: "vecchio" });
+      const run = await refresh();
+      expect((run.summary as OfferSummary).sources).toEqual({
+        openrouter: { status: "ok", entries: OPENROUTER_FIXTURE.data.length },
+        litellm: { status: "ok", entries: Object.keys(LITELLM_FIXTURE).length - 1 },
+      });
+      const seen = await offerRow("openrouter", "deepseek/deepseek-chat");
+      expect(seen!.lastSeenAt).toBeInstanceOf(Date);
+      // Un'offerta non più nelle fonti resta com'è e non risulta vista
+      expect((await offerRow("deepseek", "vecchio"))!.lastSeenAt).toBeNull();
+    });
+
+    it("OpenRouter con i prezzi spariti: vale come fonte caduta, i prezzi di prima restano", async () => {
+      expect((await refresh({ openrouter: orData(30), litellm: llData(30) })).status).toBe("completed");
+      const run = await refresh({ openrouter: orData(30, () => ({ prompt: "n/d", completion: "n/d" })), litellm: llData(30) });
+      expect(run).toMatchObject({ status: "partial", error: "aggiornamento parziale: fonte OpenRouter con dati anomali: dati non aggiornati" });
+      expect((run.summary as OfferSummary).sources).toMatchObject({ openrouter: { status: "anomalous", entries: 30 }, litellm: { status: "ok", entries: 30 } });
+      expect(await offerRow("openrouter", "autore/modello-3")).toMatchObject({ priceInputPerMtok: "1.000000", priceOutputPerMtok: "2.000000" });
+    });
+
+    it("una fonte che dà molte meno voci dell'aggiornamento precedente vale come caduta", async () => {
+      await refresh({ openrouter: orData(30), litellm: llData(30) });
+      const run = await refresh({ openrouter: orData(30), litellm: llData(10) });
+      expect(run).toMatchObject({ status: "partial", error: "aggiornamento parziale: fonte LiteLLM con dati anomali: dati non aggiornati" });
+      // Il confronto successivo resta con l'ultimo conteggio buono (30), non con quello anomalo
+      expect((await refresh({ openrouter: orData(30), litellm: llData(20) })).status).toBe("partial");
+      expect((await refresh({ openrouter: orData(30), litellm: llData(25) })).status).toBe("completed");
+    });
+
+    it("un elenco più corto che resta tale per oltre 3 giorni e 3 aggiornamenti è il nuovo livello della fonte", async () => {
+      const good = await refresh({ openrouter: orData(30), litellm: llData(30) });
+      await db.update(catalogRunsTable).set({ startedAt: new Date(Date.now() - 5 * 24 * 3600_000) }).where(eq(catalogRunsTable.id, good.id));
+      const shrunk = { openrouter: orData(30), litellm: llData(10) };
+      const first = await refresh(shrunk);
+      const second = await refresh(shrunk);
+      const third = await refresh(shrunk);
+      expect([first.status, second.status, third.status]).toEqual(["partial", "partial", "partial"]);
+      // Tre di fila ma in poche ore: ancora anomala
+      expect((await refresh(shrunk)).status).toBe("partial");
+      // La prima delle anomalie di fila risale a quattro giorni fa: il livello nuovo si accetta
+      await db.update(catalogRunsTable).set({ startedAt: new Date(Date.now() - 4 * 24 * 3600_000) }).where(eq(catalogRunsTable.id, first.id));
+      const accepted = await refresh(shrunk);
+      expect(accepted.status).toBe("completed");
+      expect((accepted.summary as OfferSummary).sources!.litellm).toEqual({ status: "ok", entries: 10 });
+      // Da qui il riferimento è 10
+      expect((await refresh(shrunk)).status).toBe("completed");
+    });
+
+    it("la serie delle anomalie si interrompe se la fonte torna sana: il conteggio dei giorni riparte", async () => {
+      const shrunk = { openrouter: orData(30), litellm: llData(10) };
+      const good = await refresh({ openrouter: orData(30), litellm: llData(30) });
+      await db.update(catalogRunsTable).set({ startedAt: new Date(Date.now() - 5 * 24 * 3600_000) }).where(eq(catalogRunsTable.id, good.id));
+      const old = await refresh(shrunk);
+      await db.update(catalogRunsTable).set({ startedAt: new Date(Date.now() - 4 * 24 * 3600_000) }).where(eq(catalogRunsTable.id, old.id));
+      await refresh({ openrouter: orData(30), litellm: llData(30) });
+      await refresh(shrunk);
+      await refresh(shrunk);
+      expect((await refresh(shrunk)).status).toBe("partial");
+    });
+
+    it("oltre il 10% delle offerte che perde il prezzo: la fonte vale come caduta e i prezzi restano", async () => {
+      await refresh({ openrouter: orData(30), litellm: llData(30) });
+      const run = await refresh({ openrouter: orData(30), litellm: llData(30, (i) => i >= 5) });
+      expect(run).toMatchObject({ status: "partial", error: "aggiornamento parziale: fonte LiteLLM con dati anomali: dati non aggiornati" });
+      expect(await offerRow("openai", "gpt-prova-2")).toMatchObject({ priceInputPerMtok: "1.000000", priceOutputPerMtok: "2.000000" });
+      // Una perdita piccola è normale (un modello che esce dal listino a token)
+      const small = await refresh({ openrouter: orData(30), litellm: llData(30, (i) => i >= 2) });
+      expect(small.status).toBe("completed");
+      expect((await offerRow("openai", "gpt-prova-1"))!.priceInputPerMtok).toBeNull();
+    });
+
+    it("tutte le fonti anomale: esecuzione fallita e catalogo invariato", async () => {
+      await refresh({ openrouter: orData(30), litellm: llData(30) });
+      const run = await refresh({ openrouter: { data: [] }, litellm: llData(5) });
+      expect(run.status).toBe("failed");
+      expect(run.error).toContain("fonte OpenRouter con dati anomali");
+      expect(await offerRow("openrouter", "autore/modello-3")).toMatchObject({ priceInputPerMtok: "1.000000" });
+    });
+  });
+
+  it("un'esecuzione appesa da oltre 30 minuti non blocca un aggiornamento nuovo", async () => {
+    await db.insert(catalogRunsTable).values({ trigger: "scheduled", status: "running", startedAt: new Date(Date.now() - 31 * 60 * 1000) });
+    const run = await refresh();
+    expect(run.status).toBe("completed");
+    const rows = await db.select().from(catalogRunsTable);
+    expect(rows.find((r) => r.id !== run.id)).toMatchObject({ status: "failed", error: "interrotto: non concluso entro 30 minuti" });
+  });
+
+  it("un'esecuzione chiusa da altri mentre lavorava non torna completata", async () => {
+    const { run, done } = await startCatalogRefresh({ trigger: "manual", userId, fetchImpl: fakeSourcesFetch() });
+    await db.update(catalogRunsTable).set({ status: "failed", error: "interrotto dal riavvio", finishedAt: new Date() }).where(eq(catalogRunsTable.id, run.id));
+    await done;
+    expect(await runOf(run.id)).toMatchObject({ status: "failed", error: "interrotto dal riavvio" });
+  });
+
   it("tiene solo le ultime 20 esecuzioni", async () => {
     for (let i = 0; i < 22; i++) await refresh();
     const rows = await db.select().from(catalogRunsTable);

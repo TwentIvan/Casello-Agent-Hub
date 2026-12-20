@@ -190,6 +190,22 @@ describe("mergeUniversal: indipendente dall'ordine delle voci", () => {
     expect(c![0]!.status).toBe("deprecated");
   });
 
+  it("scadenza di OpenRouter: vale per l'offerta di OpenRouter, non per quella del provider diretto", () => {
+    const exp = new Date("2027-01-28T00:00:00.000Z");
+    const entries: SourceEntry[] = [
+      { ...BASE, source: "openrouter", key: "google/gemini-9-flash", litellmProvider: null, priceInput: 1, priceOutput: 2, deprecationDate: exp },
+      { ...BASE, source: "litellm", key: "gemini/gemini-9-flash", litellmProvider: "gemini", priceInput: 1, priceOutput: 2 },
+    ];
+    const { offers } = mergeUniversal(entries, PROVIDER_REGISTRY, NOW);
+    expect(offers.find((o) => o.provider === "openrouter")).toMatchObject({ status: "deprecated", deprecationDate: exp, sources: { deprecationDate: "openrouter" } });
+    const direct = offers.find((o) => o.provider === "gemini")!;
+    expect(direct).toMatchObject({ status: "available", deprecationDate: null });
+    expect(direct.sources.deprecationDate).toBeUndefined();
+    // Passata la data l'offerta di OpenRouter è ritirata
+    const later = mergeUniversal(entries, PROVIDER_REGISTRY, new Date("2027-02-01T00:00:00Z"));
+    expect(later.offers.find((o) => o.provider === "openrouter")!.status).toBe("retired");
+  });
+
   it("nome, versione e rilascio dalla voce OpenRouter senza data in coda", () => {
     const or = (key: string, name: string, at: string): SourceEntry => ({ ...BASE, source: "openrouter", key, litellmProvider: null, name, releasedAt: new Date(at), priceInput: 1, priceOutput: 2 });
     const [a, b] = both(

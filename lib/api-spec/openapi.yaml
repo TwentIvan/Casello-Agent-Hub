@@ -5600,7 +5600,7 @@ paths:
       summary: Ultimo aggiornamento del catalogo
       description: >-
         `running` dice se un aggiornamento è in corso. Il riepilogo contiene solo gli account
-        dell'utente corrente.
+        dell'utente corrente. `health` dice se i dati del catalogo sono freschi.
       responses:
         "200":
           description: Stato
@@ -5624,6 +5624,24 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AgentModelDeprecationList"
+
+  /catalog/model-deprecations:
+    get:
+      operationId: listModelUseDeprecations
+      tags: [catalog]
+      summary: Usi di modelli in dismissione
+      description: >-
+        Tutte le sedi in cui è salvato un modello ritirato o con la dismissione entro 30 giorni: agenti, ruoli delle
+        squadre non chiuse e dei modelli di squadra, modello predefinito, centralino, personaggi, ciclo di evoluzione,
+        ripiego degli account nodo. Gli oggetti condivisi (agenti, squadre, modelli di squadra) per tutti, le
+        impostazioni personali solo dell'utente corrente. Sostituto tra i modelli dell'utente corrente. Solo letture.
+      responses:
+        "200":
+          description: Usi
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelUseDeprecationList"
 
   /catalog/refresh:
     post:
@@ -10043,7 +10061,7 @@ components:
 
     DashboardStats:
       type: object
-      required: [totalApps, totalAgents, totalRuns, successfulRuns, failedRuns, cancelledRuns, activeAgents, pendingActions, triggersInError, evolutionCyclesPaused, fleetPaused, recentlyPairedNodes, nodeClaudeWarnings]
+      required: [totalApps, totalAgents, totalRuns, successfulRuns, failedRuns, cancelledRuns, activeAgents, pendingActions, triggersInError, evolutionCyclesPaused, fleetPaused, catalogState, modelDeprecations, recentlyPairedNodes, nodeClaudeWarnings]
       properties:
         totalApps:
           type: integer
@@ -10071,6 +10089,13 @@ components:
         fleetPaused:
           type: boolean
           description: La flotta degli agenti è in pausa (nessuna run nuova parte, vedi /fleet)
+        catalogState:
+          $ref: "#/components/schemas/CatalogHealthState"
+        modelDeprecations:
+          type: integer
+          description: >-
+            Usi di modelli ritirati o in dismissione entro 30 giorni che riguardano l'utente corrente: modelli dei suoi
+            account e sue impostazioni personali (vedi /catalog/model-deprecations)
         recentlyPairedNodes:
           type: array
           description: Nodi dell'utente collegati nelle ultime 24 ore (attivi)
@@ -12956,7 +12981,7 @@ components:
 
     CatalogOffer:
       type: object
-      required: [id, provider, providerName, providerStatus, providerModelId, priceInput, priceOutput, contextTokens, supportsTools, status, deprecationDate, inMyAccounts]
+      required: [id, provider, providerName, providerStatus, providerModelId, priceInput, priceOutput, contextTokens, supportsTools, status, deprecationDate, lastSeenAt, inMyAccounts]
       properties:
         id:
           type: integer
@@ -12983,6 +13008,12 @@ components:
         deprecationDate:
           type: ["string", "null"]
           format: date-time
+        lastSeenAt:
+          type: ["string", "null"]
+          format: date-time
+          description: >-
+            Ultimo aggiornamento del catalogo in cui una fonte ha elencato l'offerta; null = mai vista da quando il dato
+            esiste. Un'offerta non più nelle fonti resta nel catalogo con i prezzi di allora.
         inMyAccounts:
           type: boolean
 
@@ -13153,6 +13184,103 @@ components:
             dell'utente corrente, con il sostituto proposto tra i suoi modelli
           items:
             $ref: "#/components/schemas/AgentModelDeprecation"
+        sources:
+          type: object
+          description: Esito e numero di voci di ogni fonte; assente nelle esecuzioni più vecchie
+          properties:
+            openrouter:
+              $ref: "#/components/schemas/CatalogSourceReport"
+            litellm:
+              $ref: "#/components/schemas/CatalogSourceReport"
+
+    CatalogSourceReport:
+      type: object
+      required: [status, entries]
+      properties:
+        status:
+          type: string
+          enum: [ok, unreachable, anomalous]
+          description: >-
+            `unreachable` = fonte non raggiungibile; `anomalous` = dati non credibili (elenco vuoto o molto più corto,
+            prezzi spariti), trattata come caduta. In entrambi i casi i dati della fonte restano quelli di prima.
+        entries:
+          type: ["integer", "null"]
+          description: Voci lette dalla fonte; null se non è stata letta
+
+    CatalogHealth:
+      type: object
+      required: [state, lastCompletedAt, lastError]
+      properties:
+        state:
+          $ref: "#/components/schemas/CatalogHealthState"
+        lastCompletedAt:
+          type: ["string", "null"]
+          format: date-time
+          description: Fine dell'ultimo aggiornamento completo (tutte le fonti sane)
+        lastError:
+          type: ["string", "null"]
+          description: Testo fisso dell'ultima esecuzione conclusa, se parziale o fallita
+
+    CatalogHealthState:
+      type: string
+      enum: [ok, degraded, stale]
+      description: >-
+        `ok` = ultimo aggiornamento completo e recente; `degraded` = l'ultima esecuzione è parziale o fallita ma c'è un
+        aggiornamento completo negli ultimi 9 giorni; `stale` = nessun aggiornamento completo da oltre 9 giorni.
+
+    ModelUseDeprecation:
+      type: object
+      required: [kind, label, link, refId, roleKey, aiModelId, modelName, deprecationDate, retired, replacement]
+      properties:
+        kind:
+          type: string
+          enum: [agent, team_role, template_role, default_model, centralino, alfred_voice, alfred_chat, lucius, lucius_search, evolution_cycle, account_fallback]
+          description: Dove il modello è usato
+        label:
+          type: string
+          description: Nome di ciò che usa il modello (agente, «squadra · ruolo», impostazione)
+        link:
+          type: string
+          description: Percorso della console dove si cambia il modello
+        refId:
+          type: integer
+        roleKey:
+          type: ["string", "null"]
+        aiModelId:
+          type: integer
+        modelName:
+          type: string
+        deprecationDate:
+          type: ["string", "null"]
+          description: Giorno della dismissione (AAAA-MM-GG); null per un modello ritirato senza data
+        retired:
+          type: boolean
+        replacement:
+          description: Sostituto più economico con strumenti tra i modelli dell'utente; null se non ce n'è uno
+          oneOf:
+            - type: object
+              required: [aiModelId, name, accountName, priceInput, priceOutput]
+              properties:
+                aiModelId:
+                  type: integer
+                name:
+                  type: string
+                accountName:
+                  type: string
+                priceInput:
+                  type: number
+                priceOutput:
+                  type: number
+            - type: "null"
+
+    ModelUseDeprecationList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelUseDeprecation"
 
     CatalogRunView:
       type: object
@@ -13181,10 +13309,12 @@ components:
 
     CatalogStatus:
       type: object
-      required: [running, latest, lastCompleted]
+      required: [running, latest, lastCompleted, health]
       properties:
         running:
           type: boolean
+        health:
+          $ref: "#/components/schemas/CatalogHealth"
         latest:
           oneOf:
             - $ref: "#/components/schemas/CatalogRunView"

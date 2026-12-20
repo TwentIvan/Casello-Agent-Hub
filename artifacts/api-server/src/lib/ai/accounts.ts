@@ -21,6 +21,10 @@ function toPrice(v: number | null | undefined): string | null {
  * l'offerta non lo ha) con `price_source = 'catalog'`. Esclusi gli
  * account `custom` e quelli del vecchio gateway; quelli di un provider non gestito si abbinano alle offerte di quel provider.
  * L'id del modello non cambia mai (i provider possono distinguere le maiuscole).
+ *
+ * Riserva: un modello senza offerta diretta (il listino non lo conosce ancora) prende prezzi e strumenti dall'offerta
+ * di OpenRouter `<autore del provider>/<id>`, se il provider ha un autore OpenRouter (`source_keys.openrouterAuthor`).
+ * `offer_id` resta null: capacità e dismissione di un altro provider non si collegano al modello.
  */
 export async function enrichFromCatalog(executor: Tx | typeof db, opts: { accountId?: number }): Promise<void> {
   const onlyAccount = opts.accountId === undefined ? sql.empty() : sql`AND a.id = ${opts.accountId}`;
@@ -28,24 +32,31 @@ export async function enrichFromCatalog(executor: Tx | typeof db, opts: { accoun
     WITH matched AS (
       SELECT m.id AS model_row_id,
              o.id AS offer_id,
-             o.supports_tools,
-             o.price_input_per_mtok,
-             o.price_output_per_mtok,
-             o.price_cached_input_per_mtok,
-             (o.id IS NOT NULL
-               AND m.price_source IS DISTINCT FROM 'manual'
-               AND o.price_input_per_mtok IS NOT NULL
-               AND o.price_output_per_mtok IS NOT NULL) AS take_price
+             CASE WHEN o.id IS NOT NULL THEN o.supports_tools ELSE COALESCE(r.supports_tools, m.supports_tools) END AS supports_tools,
+             COALESCE(o.price_input_per_mtok, r.price_input_per_mtok) AS price_input_per_mtok,
+             COALESCE(o.price_output_per_mtok, r.price_output_per_mtok) AS price_output_per_mtok,
+             CASE WHEN o.price_input_per_mtok IS NOT NULL AND o.price_output_per_mtok IS NOT NULL
+                  THEN o.price_cached_input_per_mtok ELSE r.price_cached_input_per_mtok END AS price_cached_input_per_mtok,
+             (m.price_source IS DISTINCT FROM 'manual'
+               AND ((o.price_input_per_mtok IS NOT NULL AND o.price_output_per_mtok IS NOT NULL)
+                 OR (r.price_input_per_mtok IS NOT NULL AND r.price_output_per_mtok IS NOT NULL))) AS take_price
       FROM ai_models m
       JOIN ai_accounts a ON a.id = m.account_id
+      LEFT JOIN providers p ON p.slug = a.provider
       LEFT JOIN model_offers o
         ON o.provider = a.provider
        AND o.provider_model_id = lower(regexp_replace(m.model_id, '^models/', '', 'i'))
+      LEFT JOIN model_offers r
+        ON o.id IS NULL
+       AND r.provider = 'openrouter'
+       AND a.provider <> 'openrouter'
+       AND p.source_keys->>'openrouterAuthor' IS NOT NULL
+       AND r.provider_model_id = (p.source_keys->>'openrouterAuthor') || '/' || lower(regexp_replace(m.model_id, '^models/', '', 'i'))
       WHERE a.provider NOT IN ('custom', ${LEGACY_GATEWAY_PROVIDER}) ${onlyAccount}
     )
     UPDATE ai_models AS m SET
       offer_id = x.offer_id,
-      supports_tools = CASE WHEN x.offer_id IS NULL THEN m.supports_tools ELSE x.supports_tools END,
+      supports_tools = x.supports_tools,
       price_input_per_mtok = CASE WHEN x.take_price THEN x.price_input_per_mtok ELSE m.price_input_per_mtok END,
       price_output_per_mtok = CASE WHEN x.take_price THEN x.price_output_per_mtok ELSE m.price_output_per_mtok END,
       price_cached_input_per_mtok = CASE WHEN x.take_price THEN x.price_cached_input_per_mtok ELSE m.price_cached_input_per_mtok END,
@@ -58,7 +69,8 @@ export async function enrichFromCatalog(executor: Tx | typeof db, opts: { accoun
 
 /**
  * Salva i modelli scoperti: inserisce i nuovi; sugli esistenti aggiorna il contesto e i prezzi (solo
- * se non sono stati inseriti a mano), mai il nome (le rinomine dell'utente restano). I modelli non più elencati restano (agenti e analisi
+ * se non sono stati inseriti a mano), mai il nome (le rinomine dell'utente restano); un modello `unavailable` di nuovo
+ * elencato torna `unknown`. I modelli non più elencati restano (agenti e analisi
  * possono usarli) e il flag `discovered` degli esistenti non cambia. Alla fine riapplica il catalogo,
  * così i prezzi del catalogo non si perdono.
  */
@@ -89,6 +101,8 @@ export async function upsertDiscovered(tx: Tx, accountId: number, models: Discov
           priceOutputPerMtok: sql`CASE WHEN ${manual} THEN ${aiModelsTable.priceOutputPerMtok} ELSE excluded.price_output_per_mtok END`,
           priceCachedInputPerMtok: sql`CASE WHEN ${manual} THEN ${aiModelsTable.priceCachedInputPerMtok} ELSE excluded.price_cached_input_per_mtok END`,
           priceSource: sql`CASE WHEN ${manual} THEN ${aiModelsTable.priceSource} ELSE excluded.price_source END`,
+          // Di nuovo elencato dal provider: un `unavailable` (magari da 404 passeggeri) torna a «non noto», quindi selezionabile
+          availability: sql`CASE WHEN ${aiModelsTable.availability} = 'unavailable' THEN 'unknown'::ai_model_availability ELSE ${aiModelsTable.availability} END`,
           updatedAt: new Date(),
         },
       });

@@ -59,7 +59,7 @@ import { TeamBudgetCard } from "@/components/teams/team-budget";
 import { TeamAttachments } from "@/components/teams/team-attachments";
 import { NodeFolderPicker } from "@/components/teams/node-folder-picker";
 import { TeamReadinessCard } from "@/components/teams/team-readiness-card";
-import { activateLabel, blockingProblems } from "@/lib/team-readiness";
+import { activateLabel, blockingProblems, showReadiness } from "@/lib/team-readiness";
 import { TeamBulletin } from "@/components/teams/team-bulletin";
 import { TeamStatusBar } from "@/components/teams/team-status-bar";
 import type { TeamTab } from "@/lib/team-status-bar";
@@ -218,12 +218,12 @@ function TeamEditor({
   const refApp = useGetApp(team.ref.appId, { query: { queryKey: getGetAppQueryKey(team.ref.appId) } });
   const codeEnabled = !refApp.data || (refApp.data.sourceType === "github" && refApp.data.sourceInstallationId !== null);
 
-  // «Pronta a lavorare»: con ruoli `node` o con codice (CI sui branch botcave/**) salvati, si rilegge ogni 30 s e dopo ogni salvataggio
-  const hasNodeRoles = team.roles.some((r) => r.runsOn === "node" || (!r.isLead && (r.code ?? "none") !== "none"));
+  // «Pronta a lavorare»: ruoli `node` o con codice (CI sui branch botcave/**) e modello di ogni ruolo (sparito, ritirato,
+  // in dismissione); quali ruoli elencare lo decide il server. Si rilegge ogni 30 s e dopo ogni salvataggio
   const readiness = useGetTeamReadiness(team.id, {
-    query: { queryKey: getGetTeamReadinessQueryKey(team.id), enabled: hasNodeRoles && !closed, refetchInterval: 30_000 },
+    query: { queryKey: getGetTeamReadinessQueryKey(team.id), enabled: !closed, refetchInterval: 30_000 },
   });
-  const readinessData = hasNodeRoles && !closed ? readiness.data : undefined;
+  const readinessData = !closed ? readiness.data : undefined;
   const blocking = readinessData ? blockingProblems(readinessData) : [];
 
   const savedJson = useMemo(
@@ -362,7 +362,7 @@ function TeamEditor({
 
         <TabsContent value="overview" className="mt-0 space-y-6">
           <TeamOverview team={team} />
-          {readinessData && <TeamReadinessCard readiness={readinessData} />}
+          {showReadiness(readinessData) && <TeamReadinessCard readiness={readinessData} />}
           <PlanApprovalCards team={team} poll={poll} onDecided={work.kick} />
           <TeamBulletin teamId={team.id} poll={poll} />
           <TeamBudgetCard team={team} dirty={dirty} />

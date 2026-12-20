@@ -5,10 +5,12 @@
  * Casello — hub per agentificare applicazioni
  * OpenAPI spec version: 0.1.0
  */
+import type { CatalogHealth } from './catalogHealth';
 import type { CatalogRunView } from './catalogRunView';
 
 export interface CatalogStatus {
   running: boolean;
+  health: CatalogHealth;
   latest: CatalogRunView | null;
   /** Ultima esecuzione completed o partial, da cui leggere le novità */
   lastCompleted: CatalogRunView | null;

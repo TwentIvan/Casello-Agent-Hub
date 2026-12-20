@@ -20,14 +20,16 @@ export class ProbeUnsupportedError extends Error {
 /**
  * "Prova" di un modello: una chiamata reale con un messaggio minimo e `max_tokens: 1` (costo di
  * frazioni di centesimo, a carico dell'account). Solo per i modelli degli account dell'utente.
- * Aggiorna `last_probe_*` e, se riesce, `availability = 'available'`
- * (un 404 lo segna già `unavailable` modelChat).
+ * Aggiorna `last_probe_*` e `availability`: `available` se riesce, `unavailable` con un 404 (la prova è una
+ * verifica voluta dall'utente: qui basta un solo «non trovato», senza la serie che `modelChat` aspetta nelle
+ * chiamate normali).
  */
 export async function probeModel(
   aiModelId: number,
   userId: number,
 ): Promise<{ ok: boolean; error: string | null; costUsd: number | null }> {
   let result: { ok: boolean; error: string | null; costUsd: number | null };
+  let notFound = false;
   try {
     // Un ProviderError di resolveModel (indirizzo non più consentito, chiave illeggibile) arriva solo
     // dopo il controllo del proprietario: è l'esito della prova
@@ -43,7 +45,10 @@ export async function probeModel(
     result = { ok: true, error: null, costUsd: out.costUsd };
   } catch (err) {
     // Solo messaggi fissi: mai il testo del provider
-    if (err instanceof ProviderError) result = { ok: false, error: err.message, costUsd: null };
+    if (err instanceof ProviderError) {
+      result = { ok: false, error: err.message, costUsd: null };
+      notFound = err.status === 404;
+    }
     else if (err instanceof APIConnectionTimeoutError) result = { ok: false, error: new ProviderError("unreachable").message, costUsd: null };
     else throw err;
   }
@@ -53,7 +58,7 @@ export async function probeModel(
     .set({
       lastProbeAt: new Date(),
       lastProbeOk: result.ok,
-      ...(result.ok ? { availability: "available" as const } : {}),
+      ...(result.ok ? { availability: "available" as const } : notFound ? { availability: "unavailable" as const } : {}),
       updatedAt: new Date(),
     })
     .where(eq(aiModelsTable.id, aiModelId));

@@ -59,7 +59,9 @@ export function agentWorkText(a: AgentWork): string {
 
 /** Un fermo che non viene dal bollettino: un contatore con il posto dove sistemarlo. */
 export interface StoppedCounter {
-  key: "fleet" | "triggers" | "cycles";
+  key: "fleet" | "triggers" | "cycles" | "catalog" | "models";
+  /** `ko` = fermo; `ask` = avviso da guardare prima che fermi qualcosa. */
+  led: "ko" | "ask";
   text: string;
   href: string;
   action: string;
@@ -69,15 +71,18 @@ export function stoppedCounters(stats: {
   fleetPaused: boolean;
   triggersInError: number;
   evolutionCyclesPaused: number;
+  catalogState?: "ok" | "degraded" | "stale";
+  modelDeprecations?: number;
 }): StoppedCounter[] {
   const out: StoppedCounter[] = [];
   if (stats.fleetPaused) {
-    out.push({ key: "fleet", text: "Flotta in pausa: nessuna run nuova parte", href: "/agents?scheda=salute", action: "Apri la salute degli agenti" });
+    out.push({ key: "fleet", led: "ko", text: "Flotta in pausa: nessuna run nuova parte", href: "/agents?scheda=salute", action: "Apri la salute degli agenti" });
   }
   if (stats.triggersInError > 0) {
     const n = stats.triggersInError;
     out.push({
       key: "triggers",
+      led: "ko",
       text: `${n} ${n === 1 ? "innesco in errore" : "inneschi in errore"}`,
       href: "/agents",
       action: "Apri gli Agenti",
@@ -87,9 +92,26 @@ export function stoppedCounters(stats: {
     const n = stats.evolutionCyclesPaused;
     out.push({
       key: "cycles",
+      led: "ko",
       text: `${n} ${n === 1 ? "ciclo di evoluzione in pausa" : "cicli di evoluzione in pausa"}`,
       href: "/apps",
       action: "Apri le App",
+    });
+  }
+  // Catalogo e modelli: non fermano nulla oggi, ma prezzi vecchi e modelli ritirati fermano le squadre domani
+  if (stats.catalogState === "stale") {
+    out.push({ key: "catalog", led: "ko", text: "Catalogo dei modelli non aggiornato da oltre 9 giorni", href: "/models", action: "Apri il catalogo" });
+  } else if (stats.catalogState === "degraded") {
+    out.push({ key: "catalog", led: "ask", text: "Ultimo aggiornamento del catalogo dei modelli non completo", href: "/models", action: "Apri il catalogo" });
+  }
+  const uses = stats.modelDeprecations ?? 0;
+  if (uses > 0) {
+    out.push({
+      key: "models",
+      led: "ask",
+      text: uses === 1 ? "1 uso di un modello ritirato o in dismissione" : `${uses} usi di modelli ritirati o in dismissione`,
+      href: "/models",
+      action: "Vedi dove",
     });
   }
   return out;

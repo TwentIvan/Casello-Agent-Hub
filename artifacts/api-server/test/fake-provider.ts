@@ -41,9 +41,10 @@ export interface FakeChatReply {
   toolCalls: FakeToolCall[];
   /**
    * null = risposta senza `usage` (alcuni provider non la mandano). `cached_tokens` finisce in
-   * `prompt_tokens_details.cached_tokens`, come lo riportano OpenAI e OpenRouter.
+   * `prompt_tokens_details.cached_tokens`, come lo riportano OpenAI e OpenRouter; `extra` = altri campi di `usage`
+   * (es. `cost` di OpenRouter).
    */
-  usage: { prompt_tokens: number; completion_tokens: number; cached_tokens?: number } | null;
+  usage: { prompt_tokens: number; completion_tokens: number; cached_tokens?: number; extra?: Record<string, unknown> } | null;
   /** Default: "tool_calls" se ci sono tool call, altrimenti "stop". */
   finishReason?: string;
 }
@@ -185,6 +186,7 @@ export async function startFakeProvider(opts: Partial<Omit<FakeProvider, "baseUr
           completion_tokens: reply.usage.completion_tokens,
           total_tokens: reply.usage.prompt_tokens + reply.usage.completion_tokens,
           ...(reply.usage.cached_tokens !== undefined ? { prompt_tokens_details: { cached_tokens: reply.usage.cached_tokens } } : {}),
+          ...(reply.usage.extra ?? {}),
         };
       }
       return send(res, 200, response);

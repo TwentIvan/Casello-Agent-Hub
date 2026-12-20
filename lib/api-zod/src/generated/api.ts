@@ -5166,6 +5166,8 @@ export const GetDashboardStatsResponse = zod.object({
   "triggersInError": zod.number().describe('Inneschi fermi in stato error (servono «Riprendi»)'),
   "evolutionCyclesPaused": zod.number().describe('Cicli di evoluzione in pausa attivati dall\'utente corrente'),
   "fleetPaused": zod.boolean().describe('La flotta degli agenti è in pausa (nessuna run nuova parte, vedi \/fleet)'),
+  "catalogState": zod.enum(['ok', 'degraded', 'stale']).describe('`ok` = ultimo aggiornamento completo e recente; `degraded` = l\'ultima esecuzione è parziale o fallita ma c\'è un aggiornamento completo negli ultimi 9 giorni; `stale` = nessun aggiornamento completo da oltre 9 giorni.'),
+  "modelDeprecations": zod.number().describe('Usi di modelli ritirati o in dismissione entro 30 giorni che riguardano l\'utente corrente: modelli dei suoi account e sue impostazioni personali (vedi \/catalog\/model-deprecations)'),
   "recentlyPairedNodes": zod.array(zod.object({
   "id": zod.number(),
   "name": zod.string(),
@@ -7922,6 +7924,7 @@ export const ListCatalogModelOffersResponseItem = zod.object({
   "supportsTools": zod.boolean().nullable(),
   "status": zod.enum(['available', 'deprecated', 'retired']),
   "deprecationDate": zod.coerce.date().nullable(),
+  "lastSeenAt": zod.coerce.date().nullable().describe('Ultimo aggiornamento del catalogo in cui una fonte ha elencato l\'offerta; null = mai vista da quando il dato esiste. Un\'offerta non più nelle fonti resta nel catalogo con i prezzi di allora.'),
   "inMyAccounts": zod.boolean()
 })
 export const ListCatalogModelOffersResponse = zod.array(ListCatalogModelOffersResponseItem)
@@ -7974,7 +7977,7 @@ export const GetProviderIssueResponse = zod.object({
 
 
 /**
- * `running` dice se un aggiornamento è in corso. Il riepilogo contiene solo gli account dell'utente corrente.
+ * `running` dice se un aggiornamento è in corso. Il riepilogo contiene solo gli account dell'utente corrente. `health` dice se i dati del catalogo sono freschi.
  * @summary Ultimo aggiornamento del catalogo
  */
 export const getCatalogStatusResponseLatestOneSummaryOneAddedItemProviderRegExp = new RegExp('^[a-z0-9_-]{1,64}$');
@@ -7991,6 +7994,11 @@ export const getCatalogStatusResponseLastCompletedOneSummaryOneNewProvidersItemS
 
 export const GetCatalogStatusResponse = zod.object({
   "running": zod.boolean(),
+  "health": zod.object({
+  "state": zod.enum(['ok', 'degraded', 'stale']).describe('`ok` = ultimo aggiornamento completo e recente; `degraded` = l\'ultima esecuzione è parziale o fallita ma c\'è un aggiornamento completo negli ultimi 9 giorni; `stale` = nessun aggiornamento completo da oltre 9 giorni.'),
+  "lastCompletedAt": zod.coerce.date().nullable().describe('Fine dell\'ultimo aggiornamento completo (tutte le fonti sane)'),
+  "lastError": zod.string().nullable().describe('Testo fisso dell\'ultima esecuzione conclusa, se parziale o fallita')
+}),
   "latest": zod.union([zod.object({
   "id": zod.number(),
   "trigger": zod.enum(['scheduled', 'manual']),
@@ -8053,7 +8061,17 @@ export const GetCatalogStatusResponse = zod.object({
   "priceInput": zod.number(),
   "priceOutput": zod.number()
 }),zod.null()]).describe('Sostituto più economico con strumenti tra i modelli dell\'utente; null se non ce n\'è uno')
-})).describe('Agenti con il modello ritirato o in dismissione entro 30 giorni, solo quelli con il modello di un account dell\'utente corrente, con il sostituto proposto tra i suoi modelli')
+})).describe('Agenti con il modello ritirato o in dismissione entro 30 giorni, solo quelli con il modello di un account dell\'utente corrente, con il sostituto proposto tra i suoi modelli'),
+  "sources": zod.object({
+  "openrouter": zod.object({
+  "status": zod.enum(['ok', 'unreachable', 'anomalous']).describe('`unreachable` = fonte non raggiungibile; `anomalous` = dati non credibili (elenco vuoto o molto più corto, prezzi spariti), trattata come caduta. In entrambi i casi i dati della fonte restano quelli di prima.'),
+  "entries": zod.number().nullable().describe('Voci lette dalla fonte; null se non è stata letta')
+}).optional(),
+  "litellm": zod.object({
+  "status": zod.enum(['ok', 'unreachable', 'anomalous']).describe('`unreachable` = fonte non raggiungibile; `anomalous` = dati non credibili (elenco vuoto o molto più corto, prezzi spariti), trattata come caduta. In entrambi i casi i dati della fonte restano quelli di prima.'),
+  "entries": zod.number().nullable().describe('Voci lette dalla fonte; null se non è stata letta')
+}).optional()
+}).optional().describe('Esito e numero di voci di ogni fonte; assente nelle esecuzioni più vecchie')
 }),zod.null()])
 }),zod.null()]),
   "lastCompleted": zod.union([zod.object({
@@ -8118,7 +8136,17 @@ export const GetCatalogStatusResponse = zod.object({
   "priceInput": zod.number(),
   "priceOutput": zod.number()
 }),zod.null()]).describe('Sostituto più economico con strumenti tra i modelli dell\'utente; null se non ce n\'è uno')
-})).describe('Agenti con il modello ritirato o in dismissione entro 30 giorni, solo quelli con il modello di un account dell\'utente corrente, con il sostituto proposto tra i suoi modelli')
+})).describe('Agenti con il modello ritirato o in dismissione entro 30 giorni, solo quelli con il modello di un account dell\'utente corrente, con il sostituto proposto tra i suoi modelli'),
+  "sources": zod.object({
+  "openrouter": zod.object({
+  "status": zod.enum(['ok', 'unreachable', 'anomalous']).describe('`unreachable` = fonte non raggiungibile; `anomalous` = dati non credibili (elenco vuoto o molto più corto, prezzi spariti), trattata come caduta. In entrambi i casi i dati della fonte restano quelli di prima.'),
+  "entries": zod.number().nullable().describe('Voci lette dalla fonte; null se non è stata letta')
+}).optional(),
+  "litellm": zod.object({
+  "status": zod.enum(['ok', 'unreachable', 'anomalous']).describe('`unreachable` = fonte non raggiungibile; `anomalous` = dati non credibili (elenco vuoto o molto più corto, prezzi spariti), trattata come caduta. In entrambi i casi i dati della fonte restano quelli di prima.'),
+  "entries": zod.number().nullable().describe('Voci lette dalla fonte; null se non è stata letta')
+}).optional()
+}).optional().describe('Esito e numero di voci di ogni fonte; assente nelle esecuzioni più vecchie')
 }),zod.null()])
 }),zod.null()]).describe('Ultima esecuzione completed o partial, da cui leggere le novità')
 })
@@ -8134,6 +8162,32 @@ export const ListAgentModelDeprecationsResponse = zod.object({
   "agentName": zod.string(),
   "appId": zod.number(),
   "appName": zod.string(),
+  "aiModelId": zod.number(),
+  "modelName": zod.string(),
+  "deprecationDate": zod.string().nullable().describe('Giorno della dismissione (AAAA-MM-GG); null per un modello ritirato senza data'),
+  "retired": zod.boolean(),
+  "replacement": zod.union([zod.object({
+  "aiModelId": zod.number(),
+  "name": zod.string(),
+  "accountName": zod.string(),
+  "priceInput": zod.number(),
+  "priceOutput": zod.number()
+}),zod.null()]).describe('Sostituto più economico con strumenti tra i modelli dell\'utente; null se non ce n\'è uno')
+}))
+})
+
+
+/**
+ * Tutte le sedi in cui è salvato un modello ritirato o con la dismissione entro 30 giorni: agenti, ruoli delle squadre non chiuse e dei modelli di squadra, modello predefinito, centralino, personaggi, ciclo di evoluzione, ripiego degli account nodo. Gli oggetti condivisi (agenti, squadre, modelli di squadra) per tutti, le impostazioni personali solo dell'utente corrente. Sostituto tra i modelli dell'utente corrente. Solo letture.
+ * @summary Usi di modelli in dismissione
+ */
+export const ListModelUseDeprecationsResponse = zod.object({
+  "items": zod.array(zod.object({
+  "kind": zod.enum(['agent', 'team_role', 'template_role', 'default_model', 'centralino', 'alfred_voice', 'alfred_chat', 'lucius', 'lucius_search', 'evolution_cycle', 'account_fallback']).describe('Dove il modello è usato'),
+  "label": zod.string().describe('Nome di ciò che usa il modello (agente, «squadra · ruolo», impostazione)'),
+  "link": zod.string().describe('Percorso della console dove si cambia il modello'),
+  "refId": zod.number(),
+  "roleKey": zod.string().nullable(),
   "aiModelId": zod.number(),
   "modelName": zod.string(),
   "deprecationDate": zod.string().nullable().describe('Giorno della dismissione (AAAA-MM-GG); null per un modello ritirato senza data'),
@@ -8222,7 +8276,17 @@ export const RefreshCatalogResponse = zod.object({
   "priceInput": zod.number(),
   "priceOutput": zod.number()
 }),zod.null()]).describe('Sostituto più economico con strumenti tra i modelli dell\'utente; null se non ce n\'è uno')
-})).describe('Agenti con il modello ritirato o in dismissione entro 30 giorni, solo quelli con il modello di un account dell\'utente corrente, con il sostituto proposto tra i suoi modelli')
+})).describe('Agenti con il modello ritirato o in dismissione entro 30 giorni, solo quelli con il modello di un account dell\'utente corrente, con il sostituto proposto tra i suoi modelli'),
+  "sources": zod.object({
+  "openrouter": zod.object({
+  "status": zod.enum(['ok', 'unreachable', 'anomalous']).describe('`unreachable` = fonte non raggiungibile; `anomalous` = dati non credibili (elenco vuoto o molto più corto, prezzi spariti), trattata come caduta. In entrambi i casi i dati della fonte restano quelli di prima.'),
+  "entries": zod.number().nullable().describe('Voci lette dalla fonte; null se non è stata letta')
+}).optional(),
+  "litellm": zod.object({
+  "status": zod.enum(['ok', 'unreachable', 'anomalous']).describe('`unreachable` = fonte non raggiungibile; `anomalous` = dati non credibili (elenco vuoto o molto più corto, prezzi spariti), trattata come caduta. In entrambi i casi i dati della fonte restano quelli di prima.'),
+  "entries": zod.number().nullable().describe('Voci lette dalla fonte; null se non è stata letta')
+}).optional()
+}).optional().describe('Esito e numero di voci di ogni fonte; assente nelle esecuzioni più vecchie')
 }),zod.null()])
 })
 

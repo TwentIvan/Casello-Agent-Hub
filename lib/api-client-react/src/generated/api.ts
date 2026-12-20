@@ -198,6 +198,7 @@ import type {
   MemoryNote,
   MemoryNoteCreate,
   MemoryNoteUpdate,
+  ModelUseDeprecationList,
   Node,
   NodeCapabilities,
   NodeCreate,
@@ -16829,7 +16830,7 @@ export const getGetCatalogStatusUrl = () => {
 }
 
 /**
- * `running` dice se un aggiornamento è in corso. Il riepilogo contiene solo gli account dell'utente corrente.
+ * `running` dice se un aggiornamento è in corso. Il riepilogo contiene solo gli account dell'utente corrente. `health` dice se i dati del catalogo sono freschi.
  * @summary Ultimo aggiornamento del catalogo
  */
 export const getCatalogStatus = async ( options?: RequestInit): Promise<CatalogStatus> => {
@@ -16964,6 +16965,84 @@ export function useListAgentModelDeprecations<TData = Awaited<ReturnType<typeof 
  ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
 
   const queryOptions = getListAgentModelDeprecationsQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getListModelUseDeprecationsUrl = () => {
+
+
+
+
+  return `/api/catalog/model-deprecations`
+}
+
+/**
+ * Tutte le sedi in cui è salvato un modello ritirato o con la dismissione entro 30 giorni: agenti, ruoli delle squadre non chiuse e dei modelli di squadra, modello predefinito, centralino, personaggi, ciclo di evoluzione, ripiego degli account nodo. Gli oggetti condivisi (agenti, squadre, modelli di squadra) per tutti, le impostazioni personali solo dell'utente corrente. Sostituto tra i modelli dell'utente corrente. Solo letture.
+ * @summary Usi di modelli in dismissione
+ */
+export const listModelUseDeprecations = async ( options?: RequestInit): Promise<ModelUseDeprecationList> => {
+
+  return customFetch<ModelUseDeprecationList>(getListModelUseDeprecationsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListModelUseDeprecationsQueryKey = () => {
+    return [
+    `/api/catalog/model-deprecations`
+    ] as const;
+    }
+
+
+export const getListModelUseDeprecationsQueryOptions = <TData = Awaited<ReturnType<typeof listModelUseDeprecations>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listModelUseDeprecations>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListModelUseDeprecationsQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listModelUseDeprecations>>> = ({ signal }) => listModelUseDeprecations({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listModelUseDeprecations>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type ListModelUseDeprecationsQueryResult = NonNullable<Awaited<ReturnType<typeof listModelUseDeprecations>>>
+export type ListModelUseDeprecationsQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Usi di modelli in dismissione
+ */
+
+export function useListModelUseDeprecations<TData = Awaited<ReturnType<typeof listModelUseDeprecations>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listModelUseDeprecations>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getListModelUseDeprecationsQueryOptions(options)
 
   const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
 

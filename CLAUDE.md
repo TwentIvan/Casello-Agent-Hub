@@ -109,6 +109,7 @@ Lingua: italiano per commenti, documentazione, issue e messaggi di commit. Codic
 - Collaudo del lavoro: prima di «Porta in produzione» un agente collaudatore in Botcave avvia la versione su un runner di GitHub Actions del repository di collaudo (uno per installazione), la prova e consegna video, resoconto e un link «Prova dal vivo» di 30 minuti;
   la ricetta di avvio la scopre e la salva l'agente, «Riaccendi» riapre il link senza modello, «Correggi da solo» rimanda il lavoro al capo (al più 2 volte); migrazione applicata dal deploy, variabile `COLLAUDO_REPO` (vedi "Collaudo del lavoro"). Spec: `docs/superpowers/specs/2026-11-26-botcave-collaudo-rilascio-design.md`.
 - Relazioni tra i ruoli: nel modello di squadra e nella scheda squadra si disegnano (canvas) le frecce «questo ruolo può contattare quello»; durante un compito i ruoli `cloud` collegati si consultano (`consulta_ruolo`, risposta subito, il consultato in sola lettura) o si lasciano messaggi (`scrivi_a_ruolo`, letti al prossimo compito); il capo resta l'unico che assegna (vedi "Relazioni tra i ruoli"). Spec: `docs/superpowers/specs/2026-11-28-botcave-relazioni-ruoli-design.md`.
+- Consolidamento del catalogo dei modelli: un 404 isolato non toglie più un modello e una chiamata riuscita lo rimette disponibile; l'autoaggiornamento ritenta dopo un esito parziale, chiude le esecuzioni appese, scarta una fonte con dati anomali e dichiara la propria salute («Oggi» e Catalogo modelli); una funzione unica dice dove è usato un modello (avvisi di dismissione su tutte le sedi, eliminazione dell'account, prontezza delle squadre); migrazione applicata dal deploy (vedi "Catalogo dei modelli").
 - Frontend `artifacts/casello` completo: login Google, dashboard, App, Agenti (con Tool), lancio e
   monitoraggio delle Run. Pagine in `src/pages/`, componenti per area in `src/components/`; solo hook
   generati da Orval, mai fetch a mano.
@@ -205,9 +206,9 @@ Lingua: italiano per commenti, documentazione, issue e messaggi di commit. Codic
   (`model-status.ts`), prova con 1 token (`probe.ts`), modello predefinito e ripiego degli agenti
   (`default-model.ts`); route in `src/routes/ai.ts`; `GET|PUT /api/account/default-model` in
   `src/routes/account-model.ts`; `PUT /api/apps/:id/agent-models` in `src/routes/agents.ts`
-- `artifacts/api-server/src/lib/catalog/` — catalogo dei modelli: fonti pubbliche (`sources.ts`), normalizzazione
+- `artifacts/api-server/src/lib/catalog/` — catalogo dei modelli: fonti pubbliche (`sources.ts`) e loro soglie di sanità (`source-health.ts`), normalizzazione
   e fusione (`normalize.ts`, `merge.ts`), riepilogo delle novità (`summary.ts`), aggiornamento (`refresh.ts`),
-  avvio settimanale (`scheduler.ts`); route in `src/routes/catalog.ts`; fonti finte per i test in
+  avvio settimanale e ritenti (`scheduler.ts`), salute (`health.ts`), dismissioni su tutte le sedi (`model-deprecations.ts`, con `lib/ai/model-usage.ts`); route in `src/routes/catalog.ts`; fonti finte per i test in
   `artifacts/api-server/test/fake-sources.ts`
 - `artifacts/api-server/src/lib/agent-loop.ts` — ciclo dell'agente (puro, senza DB né rete): chiamate al
   modello, esecuzione dei tool, pause, limiti del turno
@@ -1262,33 +1263,61 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   Entra tutto (≈4 300 voci, ogni tipo di modello): `models` (chiave canonica: stesso modello tra provider
   diversi, al meglio) e `model_offers` (modello presso un provider, unico per provider + id). Precedenza: prezzi
   e strumenti da LiteLLM poi OpenRouter (che è solo riserva di un'offerta diretta già nota a LiteLLM; per il
-  provider `openrouter` il contrario), data di rilascio da OpenRouter, dismissione da LiteLLM. Se una fonte cade
+  provider `openrouter` il contrario), data di rilascio da OpenRouter, dismissione da LiteLLM e, solo per l'offerta
+  `openrouter`, prima da `expiration_date` di OpenRouter. Se una fonte cade
   l'esecuzione è `partial`, i campi che venivano da quella fonte restano e i modelli esistenti non cambiano.
+- **Sanità delle fonti** (`lib/catalog/sources.ts`, `source-health.ts`): una fonte che risponde ma con dati non credibili vale come
+  caduta (`SourceError` `anomalous`, «fonte <nome> con dati anomali: dati non aggiornati»; nel riepilogo `sources.<fonte>` =
+  `{status: ok|unreachable|anomalous, entries}`): elenco vuoto; con almeno 20 voci, meno del 70% con la forma minima (Zod: OpenRouter
+  `id` e `pricing.prompt/completion`, LiteLLM `litellm_provider`); meno del 70% delle voci dell'ultimo aggiornamento in cui la fonte era
+  sana (`sourceBaselines`, dai riepiloghi; un elenco più corto che resta tale per almeno 3 aggiornamenti di fila e 3 giorni si accetta come nuovo livello, così la fonte non resta scartata per sempre); quota di voci con prezzo sotto il 90% (OpenRouter) o il 40% (LiteLLM, misurato 69%); più del
+  10% delle offerte che avevano il prezzo da quella fonte lo perde (`priceLossAnomaly`, dopo la fusione: la fonte si scarta e si rifonde).
+  Tutte le fonti cadute → esecuzione `failed`, catalogo invariato. `model_offers.last_seen_at` = ultimo aggiornamento in cui una fonte ha
+  elencato l'offerta (`CatalogOffer.lastSeenAt`; oltre 14 giorni la console dice «non più nelle fonti dal …»).
 - `catalog_runs` (ultime 20, una sola `running` per indice unico parziale, `newProviders` nel riepilogo); su
   `ai_models`: `availability`, `supports_tools`, `offer_id`, `last_probe_*`. I prezzi `manual` non si toccano
   mai; quelli presi dal catalogo hanno `price_source = catalog`.
-- Quando: ogni 7 giorni o se `model_offers` è vuota (controllo all'avvio dopo 5 minuti e poi ogni 24 h) e a
-  richiesta con `POST /api/catalog/refresh` (2/minuto; 409 se già in corso). Ogni esecuzione rilegge `/models`
-  di tutti gli account degli utenti e ricollega `ai_models` alle offerte; all'avvio le esecuzioni rimaste
-  `running` diventano `failed`.
+- Quando (`lib/catalog/scheduler.ts`): se l'ultimo aggiornamento **completo** ha più di 7 giorni o `model_offers` è vuota (controllo
+  all'avvio dopo 5 minuti e poi ogni ora); un aggiornamento `partial` o `failed` non vale come riuscito e si ritenta, ma mai entro 6 ore
+  dall'ultimo tentativo (`isRefreshDue`); a richiesta con `POST /api/catalog/refresh` (2/minuto; 409 se già in corso). Ogni esecuzione
+  rilegge `/models` di tutti gli account degli utenti e ricollega `ai_models` alle offerte; all'avvio le esecuzioni rimaste `running`
+  diventano `failed`, e a ogni controllo e prima di ogni avvio quelle `running` da oltre 30 minuti («interrotto: non concluso entro 30
+  minuti», `failStaleCatalogRuns`); un'esecuzione chiusa da altri non torna `completed` (`finishRun` condizionato a `running`).
+- **Salute** (`lib/catalog/health.ts`): `ok`, `degraded` (ultima esecuzione conclusa parziale o fallita, con un aggiornamento completo
+  negli ultimi 9 giorni) o `stale` (nessun aggiornamento completo da oltre 9 giorni); `GET /api/catalog/status` → `health {state,
+  lastCompletedAt, lastError}`, `GET /api/dashboard/stats` → `catalogState` e `modelDeprecations`. Console: avviso nella carta «Novità
+  del catalogo» (con la riga «Fonti: …») e nel blocco «Si è fermato, e perché» di «Oggi» (`src/lib/catalog-health.ts`, `lib/today.ts`).
+- **Prezzo di riserva** (`enrichFromCatalog` in `lib/ai/accounts.ts`): un modello di un account senza offerta diretta prende prezzi e
+  strumenti dall'offerta di OpenRouter `<openrouterAuthor del provider>/<id>` (`price_source = catalog`, `offer_id` resta null), così un
+  modello nuovo ha un prezzo prima che il listino lo conosca. **Costo riferito**: con il provider `openrouter` il costo della chiamata è
+  `usage.cost` della risposta (`reportedCostUsd` in `chat-types.ts`; con BYOK commissione più `cost_details.upstream_inference_cost`,
+  altrimenti il calcolo dai prezzi).
 - API: `GET /api/catalog/models` (ricerca, filtri, ordinamento, paginazione ≤ 100, pagina ≤ 10 000),
   `GET /api/catalog/models/:id/offers`, `GET /api/catalog/providers`, `GET /api/catalog/providers/:slug/issue`,
   `GET /api/catalog/status` (novità per account solo al proprietario), `GET /api/ai/providers` (registro per gli
   account). Console: pagina "Modelli" (vista per modello e per provider, filtri nell'indirizzo), scelta del
   provider e del modello con ricerca.
 - Stato effettivo di un modello: ritirato (offerta ritirata o data di dismissione passata) > non disponibile
-  (`availability = unavailable`, messo da un 404 o "model_not_found" di una chiamata vera) > disponibile. La
+  (`availability = unavailable`: subito con il codice `model_not_found`, oppure dopo 3 «404» di fila senza chiamate riuscite in mezzo,
+  `NOT_FOUND_STREAK`, contati in memoria per processo; una chiamata riuscita rimette `available`, e un modello di nuovo elencato da
+  `/models` torna `unknown`: `noteModelNotFound`/`noteModelSuccess` in `lib/ai/model-status.ts`) > disponibile. La
   tendina propone solo modelli disponibili con strumenti (o non noti, "?"); gli altri disponibili in "Altri
   modelli". I modelli solo vocali o audio (id con il segmento `live`, `audio`, `tts`, `transcribe` o `realtime`: Gemini Live,
   audio nativo, trascrizione…) non rispondono alle chiamate di chat (400 del provider): non sono mai selezionabili né consigliati
   (`isAudioOnlyModel` in `lib/ai/model-status.ts`, stessa regola in console `lib/audio-models.ts`) e non compaiono nemmeno in
-  "Altri modelli"; il modello vocale di Alfred si sceglie a parte. Un ruolo o un agente che ne ha già uno lo mantiene finché non si cambia. "Prova" (5/minuto, solo sui propri account, 1 token, 20 s) riporta un modello a disponibile.
+  "Altri modelli"; il modello vocale di Alfred si sceglie a parte. Un ruolo o un agente che ne ha già uno lo mantiene finché non si cambia. "Prova" (5/minuto, solo sui propri account, 1 token, 20 s) riporta un modello a disponibile, o lo segna non disponibile con un solo 404.
 - **Agenti con il modello in dismissione** (issue #114, `lib/catalog/agent-deprecations.ts`): agenti il cui modello (offerta del catalogo collegata all'`ai_model`) è ritirato o ha `deprecation_date` entro 30 giorni
   (`DEPRECATION_WARNING_DAYS`, uguale all'avviso in console), con il sostituto più economico (input + output) tra i modelli non nascosti dell'utente: selezionabile, con strumenti, prezzi noti, non in anteprima, non del nodo,
   senza dismissione vicina (`pickReplacement`). Ogni aggiornamento del catalogo lo scrive nel riepilogo (`OfferSummary.agents`, sostituto tra i modelli del proprietario del modello dell'agente; un errore lascia la lista vuota) e
   `GET /api/catalog/status` mostra solo le voci con il modello di un account dell'utente, senza `ownerUserId`; `GET /api/catalog/agent-deprecations` le dà dal vivo per tutti gli agenti, con il sostituto tra i modelli
   dell'utente della richiesta. Console: «Agenti con il modello in dismissione» nelle novità del catalogo (`catalog-news.tsx`) e avviso con il sostituto nel tooltip nella pagina Agenti (`agent-deprecation-badge.tsx`,
   `src/lib/agent-deprecations.ts`). Nessun cambio automatico del modello: si cambia dalla scheda agente. Nessuna migrazione, nessuna variabile.
+- **Usi di un modello** (`lib/ai/model-usage.ts`, `listModelUses`): una funzione sola per tutte le sedi che salvano un `ai_models.id`: agenti, ruoli delle squadre non chiuse e della versione corrente dei modelli di squadra non archiviati (jsonb), `users`
+  (predefinito, centralino, Alfred a voce e scritto, Lucius e la sua ricerca), ciclo di evoluzione, ripiego degli account nodo; ogni uso ha `kind`, `label`, `link` della console e `userId` (null per gli oggetti condivisi). La usano:
+  `findDeprecatingUses` (`lib/catalog/model-deprecations.ts`, stessa regola e stesso sostituto degli agenti; nessun sostituto per la voce di Alfred e la ricerca di Lucius, che vogliono un modello Gemini) con `GET /api/catalog/model-deprecations`
+  (oggetti condivisi per tutti, impostazioni personali solo dell'utente) e l'elenco «Dove usi modelli ritirati o in dismissione» della pagina Catalogo modelli; l'eliminazione di un account AI, che ora rifiuta (409 «account usato da: …») anche
+  per i ruoli delle squadre **attive** («squadra <nome>») e i cicli di evoluzione **attivi** («evoluzione di <app>»), mentre impostazioni personali, squadre in bozza, modelli di squadra e ripieghi non bloccano; la prontezza delle squadre
+  (`lib/teams/readiness.ts`): per ogni ruolo con un modello, capo e cloud compresi, `model_missing`, `model_retired`, `model_unavailable` (errori) e `model_deprecating` (avviso), e la carta «Pronta a lavorare» compare anche solo per questi.
 - Limiti noti: l'enum Postgres `ai_provider` resta nel DB inutilizzato finché non si applica su Neon, dopo il deploy,
   `2026-11-24-drop-ai-provider-post.sql` (solo l'enum, si ferma se una colonna lo usa ancora) o `2026-10-pulizia-gateway-post.sql`
   (insieme al vecchio gateway).

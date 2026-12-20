@@ -5,6 +5,7 @@
  * Casello — hub per agentificare applicazioni
  * OpenAPI spec version: 0.1.0
  */
+import type { CatalogHealthState } from './catalogHealthState';
 import type { DashboardStatsNodeClaudeWarningsItem } from './dashboardStatsNodeClaudeWarningsItem';
 import type { DashboardStatsRecentlyPairedNodesItem } from './dashboardStatsRecentlyPairedNodesItem';
 
@@ -24,6 +25,9 @@ export interface DashboardStats {
   evolutionCyclesPaused: number;
   /** La flotta degli agenti è in pausa (nessuna run nuova parte, vedi /fleet) */
   fleetPaused: boolean;
+  catalogState: CatalogHealthState;
+  /** Usi di modelli ritirati o in dismissione entro 30 giorni che riguardano l'utente corrente: modelli dei suoi account e sue impostazioni personali (vedi /catalog/model-deprecations) */
+  modelDeprecations: number;
   /** Nodi dell'utente collegati nelle ultime 24 ore (attivi) */
   recentlyPairedNodes: DashboardStatsRecentlyPairedNodesItem[];
   /** Nodi con un account «Claude Code (nodo)» dell'utente il cui Claude non è pronto */

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNotNull, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, lt, notInArray, sql } from "drizzle-orm";
 import {
   db,
   aiAccountsTable,
@@ -17,10 +17,12 @@ import { keepFailedOfferFields, mergeUniversal, type DiscoveredProvider, type Mo
 import { ensureProviderRegistry } from "./provider-registry";
 import { PROVIDER_REGISTRY } from "./provider-registry-data";
 import { summarizeOffers, type OfferSummary } from "./summary";
+import { priceLossAnomaly, sourceAnomaly } from "./source-health";
 import { findDeprecatingAgents } from "./agent-deprecations";
 
 // Aggiornamento del catalogo: scarica le fonti, aggiorna `models`, `model_offers` e i provider scoperti,
 // riverifica gli account degli utenti, arricchisce i loro modelli e registra il riepilogo in `catalog_runs`.
+// Una fonte non raggiungibile o con dati anomali (`source-health.ts`) vale come caduta: i suoi dati restano quelli di prima.
 // Una sola esecuzione alla volta (indice unico parziale sulla riga `running`). Errori sempre a testo fisso:
 // mai chiavi, URL o messaggi grezzi di fonti e provider.
 
@@ -28,6 +30,9 @@ const KEEP_RUNS = 20;
 const CHUNK = 500;
 const UNEXPECTED_ERROR = "aggiornamento non riuscito";
 const INTERRUPTED_ERROR = "interrotto dal riavvio";
+const STALE_ERROR = "interrotto: non concluso entro 30 minuti";
+/** Oltre questo tempo un'esecuzione `running` è appesa (processo caduto, container sostituito da un deploy). */
+export const STALE_RUN_MS = 30 * 60 * 1000;
 
 export class CatalogBusyError extends Error {
   constructor() {
@@ -154,6 +159,7 @@ async function upsertOffers(tx: Tx, offers: OfferRecord[], modelIds: Map<string,
           status: o.status,
           deprecationDate: o.deprecationDate,
           sources: o.sources,
+          lastSeenAt: now,
           updatedAt: now,
         })),
       )
@@ -171,6 +177,7 @@ async function upsertOffers(tx: Tx, offers: OfferRecord[], modelIds: Map<string,
           status: sql`excluded.status`,
           deprecationDate: sql`excluded.deprecation_date`,
           sources: sql`excluded.sources`,
+          lastSeenAt: now,
           updatedAt: now,
         },
       });
@@ -228,11 +235,12 @@ async function reverifyAccounts(): Promise<OfferSummary["accounts"]> {
   return out;
 }
 
+/** Chiude l'esecuzione solo se è ancora `running`: una già chiusa da altri (riavvio, appesa) resta com'è. */
 async function finishRun(id: number, set: Pick<CatalogRun, "status" | "error"> & { summary?: OfferSummary }): Promise<void> {
   await db
     .update(catalogRunsTable)
     .set({ ...set, finishedAt: new Date() })
-    .where(eq(catalogRunsTable.id, id));
+    .where(and(eq(catalogRunsTable.id, id), eq(catalogRunsTable.status, "running")));
 }
 
 /** Tiene solo le ultime 20 esecuzioni. */
@@ -245,31 +253,114 @@ async function pruneRuns(): Promise<void> {
   await db.delete(catalogRunsTable).where(notInArray(catalogRunsTable.id, keep));
 }
 
-async function executeRefresh(runId: number, fetchImpl: typeof fetch): Promise<void> {
-  const names: SourceName[] = ["openrouter", "litellm"];
-  const settled = await Promise.allSettled([fetchOpenRouterSource(fetchImpl), fetchLiteLlmSource(fetchImpl)]);
-  const entries: SourceEntry[] = [];
-  const failures: string[] = [];
-  const failed: SourceName[] = [];
-  settled.forEach((res, i) => {
-    if (res.status === "fulfilled") entries.push(...res.value);
-    else {
-      failed.push(names[i]!);
-      // Un errore diverso da SourceError diventa comunque il messaggio fisso della fonte
-      failures.push(res.reason instanceof SourceError ? res.reason.message : new SourceError(names[i]!).message);
+type SourceReport = NonNullable<OfferSummary["sources"]>;
+
+/** Un elenco più corto si accetta come nuovo livello dopo questo tempo e questo numero di aggiornamenti di fila. */
+const SHRUNK_ACCEPT_MS = 3 * 24 * 60 * 60 * 1000;
+const SHRUNK_ACCEPT_RUNS = 3;
+
+interface SourceBaseline {
+  /** Voci dell'ultimo aggiornamento in cui la fonte era sana: riferimento del controllo «elenco molto più corto». */
+  count: number | null;
+  /** Aggiornamenti più recenti, di fila, in cui la fonte è stata scartata perché più corta, e inizio del primo. */
+  shrunkRuns: number;
+  shrunkSince: Date | null;
+}
+
+/** Riferimenti per fonte, dai riepiloghi delle ultime esecuzioni (le esecuzioni senza riepilogo non contano). */
+async function sourceBaselines(): Promise<Record<SourceName, SourceBaseline>> {
+  const out: Record<SourceName, SourceBaseline> = {
+    openrouter: { count: null, shrunkRuns: 0, shrunkSince: null },
+    litellm: { count: null, shrunkRuns: 0, shrunkSince: null },
+  };
+  const streakOpen: Record<SourceName, boolean> = { openrouter: true, litellm: true };
+  const runs = await db
+    .select({ summary: catalogRunsTable.summary, startedAt: catalogRunsTable.startedAt })
+    .from(catalogRunsTable)
+    .where(isNotNull(catalogRunsTable.summary))
+    .orderBy(desc(catalogRunsTable.startedAt), desc(catalogRunsTable.id))
+    .limit(KEEP_RUNS);
+  for (const { summary, startedAt } of runs) {
+    const sources = (summary as Partial<OfferSummary> | null)?.sources;
+    if (!sources || typeof sources !== "object") continue;
+    for (const name of SOURCE_NAMES) {
+      const s = sources[name];
+      if (!s) continue;
+      if (streakOpen[name] && s.status === "anomalous" && s.anomaly === "shrunk") {
+        out[name].shrunkRuns++;
+        out[name].shrunkSince = startedAt;
+      } else streakOpen[name] = false;
+      if (out[name].count === null && s.status === "ok" && typeof s.entries === "number") out[name].count = s.entries;
     }
-  });
-  if (failures.length === names.length) {
-    await finishRun(runId, { status: "failed", error: failures.join("; ") });
-    return;
   }
+  return out;
+}
+
+const SOURCE_NAMES: SourceName[] = ["openrouter", "litellm"];
+
+async function executeRefresh(runId: number, fetchImpl: typeof fetch): Promise<void> {
+  const settled = await Promise.allSettled([fetchOpenRouterSource(fetchImpl), fetchLiteLlmSource(fetchImpl)]);
+  const previous = await sourceBaselines();
+  const bySource = new Map<SourceName, SourceEntry[]>();
+  const report: SourceReport = {};
+  const failures: string[] = [];
+  const fail = (name: SourceName, err: SourceError, entries: number | null, anomaly?: string) => {
+    bySource.delete(name);
+    report[name] = { status: err.failure === "anomalous" ? "anomalous" : "unreachable", entries, ...(anomaly ? { anomaly } : {}) };
+    failures.push(err.message);
+  };
+  const startedAt = Date.now();
+  settled.forEach((res, i) => {
+    const name = SOURCE_NAMES[i]!;
+    if (res.status === "rejected") {
+      // Un errore diverso da SourceError diventa comunque il messaggio fisso della fonte
+      fail(name, res.reason instanceof SourceError ? res.reason : new SourceError(name), null);
+      return;
+    }
+    const base = previous[name];
+    let anomaly = sourceAnomaly(name, res.value, base.count);
+    // Un elenco più corto che resta tale per giorni non è un guasto passeggero: è il nuovo livello della fonte. Senza
+    // questa uscita la fonte resterebbe scartata per sempre (il riferimento non scenderebbe mai)
+    if (
+      anomaly === "shrunk" &&
+      base.shrunkRuns >= SHRUNK_ACCEPT_RUNS &&
+      base.shrunkSince !== null &&
+      startedAt - base.shrunkSince.getTime() >= SHRUNK_ACCEPT_MS &&
+      sourceAnomaly(name, res.value, null) === null
+    ) {
+      logger.warn({ catalogRunId: runId, source: name, entries: res.value.length, previous: base.count }, "Fonte del catalogo più corta da giorni: accettata come nuovo livello");
+      anomaly = null;
+    }
+    if (anomaly) {
+      logger.warn({ catalogRunId: runId, source: name, anomaly, entries: res.value.length, previous: base.count }, "Fonte del catalogo con dati anomali: trattata come caduta");
+      fail(name, new SourceError(name, "anomalous"), res.value.length, anomaly);
+      return;
+    }
+    bySource.set(name, res.value);
+    report[name] = { status: "ok", entries: res.value.length };
+  });
 
   const now = new Date();
   const before = await loadOffers();
-  const merged = mergeUniversal(entries, PROVIDER_REGISTRY, now);
-  // Aggiornamento parziale: i dati della fonte caduta restano quelli precedenti
-  const offers = keepFailedOfferFields(merged.offers, before, failed, now);
-  const { newProviders, versions } = await writeCatalog({ ...merged, offers }, failed.length > 0, now);
+  // Fusione con le sole fonti sane; una fonte che farebbe perdere il prezzo a troppe offerte si scarta e si rifonde
+  let merged = mergeUniversal([], PROVIDER_REGISTRY, now);
+  let offers: OfferRecord[] = [];
+  for (;;) {
+    if (bySource.size === 0) {
+      await finishRun(runId, { status: "failed", error: failures.join("; ") });
+      return;
+    }
+    const failed = SOURCE_NAMES.filter((n) => !bySource.has(n));
+    merged = mergeUniversal([...bySource.values()].flat(), PROVIDER_REGISTRY, now);
+    // Aggiornamento parziale: i dati della fonte caduta restano quelli precedenti
+    offers = keepFailedOfferFields(merged.offers, before, failed, now);
+    const losing = [...bySource.keys()].find((name) => priceLossAnomaly(before, offers, name));
+    if (!losing) break;
+    logger.warn({ catalogRunId: runId, source: losing, anomaly: "price_loss" }, "Fonte del catalogo con dati anomali: trattata come caduta");
+    fail(losing, new SourceError(losing, "anomalous"), bySource.get(losing)!.length, "price_loss");
+  }
+
+  const { newProviders, versions } = await writeCatalog({ ...merged, offers }, failures.length > 0, now);
   const accounts = await reverifyAccounts();
   await enrichFromCatalog(db, {});
   // Un errore qui non fa perdere il resto del riepilogo
@@ -282,6 +373,7 @@ async function executeRefresh(runId: number, fetchImpl: typeof fetch): Promise<v
     newProviders,
     accounts,
     agents,
+    sources: report,
   };
   await finishRun(runId, {
     status: failures.length ? "partial" : "completed",
@@ -299,6 +391,8 @@ export async function startCatalogRefresh(opts: {
   userId: number | null;
   fetchImpl?: typeof fetch;
 }): Promise<{ run: CatalogRun; done: Promise<void> }> {
+  // Un'esecuzione appesa non deve bloccare per sempre le successive (indice unico sulla riga `running`)
+  await failStaleCatalogRuns();
   let run: CatalogRun;
   try {
     const [inserted] = await db
@@ -329,6 +423,16 @@ export async function failInterruptedCatalogRuns(): Promise<number> {
     .update(catalogRunsTable)
     .set({ status: "failed", error: INTERRUPTED_ERROR, finishedAt: new Date() })
     .where(eq(catalogRunsTable.status, "running"))
+    .returning({ id: catalogRunsTable.id });
+  return rows.length;
+}
+
+/** Chiude le esecuzioni `running` partite da oltre `STALE_RUN_MS`: a ogni controllo dello scheduler e prima di ogni avvio. */
+export async function failStaleCatalogRuns(now: Date = new Date()): Promise<number> {
+  const rows = await db
+    .update(catalogRunsTable)
+    .set({ status: "failed", error: STALE_ERROR, finishedAt: now })
+    .where(and(eq(catalogRunsTable.status, "running"), lt(catalogRunsTable.startedAt, new Date(now.getTime() - STALE_RUN_MS))))
     .returning({ id: catalogRunsTable.id });
   return rows.length;
 }

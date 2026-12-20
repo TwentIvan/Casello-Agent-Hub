@@ -13,7 +13,7 @@ import { classifyLivePull } from "../code-writer/merge";
 import { ciState, failedNames } from "../code-writer/ci-state";
 import { getPullDetail, mergeBranches, mergeCommit, openReleasePull, readCi, type RepoRef } from "../code-writer/github-git";
 import { codeErrorMessage } from "../code-writer/session";
-import { CodeWriteError } from "../code-writer/messages";
+import { CODE_WRITE_MESSAGES, CodeWriteError } from "../code-writer/messages";
 import { enqueueTurnReason, notifyTurnQueued } from "./turn-queue";
 import { emitEvent } from "./events";
 import { WORK_MESSAGES, workRepo } from "./works";
@@ -31,6 +31,7 @@ export const RELEASE_MESSAGES = {
   ciTimeout: "CI della PR di rilascio non conclusa entro 30 minuti",
   ciNone: "nessuna CI sulla PR di rilascio: aggiungi un workflow che giri sulle PR verso il base",
   pullClosed: "PR di rilascio chiusa senza merge",
+  unreachable: "GitHub non raggiungibile durante il rilascio: riprova",
   interrupted: "Porta in produzione interrotta: riprova",
   internal: "Porta in produzione non riuscita: riprova più tardi",
   released: (n: number) => `lavoro ${n} in produzione`,
@@ -39,6 +40,12 @@ export const RELEASE_MESSAGES = {
 
 /** Attesa massima della CI della PR di rilascio. */
 export const RELEASE_CI_TIMEOUT_MS = 30 * 60_000;
+/**
+ * Attesa massima quando la PR di rilascio non si riesce nemmeno a leggere (errore di GitHub ripetuto): la scadenza della CI
+ * più 5 minuti, così un errore isolato a ridosso dei 30 minuti (es. un 502 al merge con la CI appena diventata verde) ha
+ * ancora qualche giro per riuscire.
+ */
+export const RELEASE_UNREADABLE_TIMEOUT_MS = RELEASE_CI_TIMEOUT_MS + 5 * 60_000;
 /** Lavoro `releasing` senza PR (processo caduto tra la prenotazione e l'apertura): dopo questo tempo si chiude come fallito. */
 const RELEASE_STALE_MS = 5 * 60_000;
 
@@ -252,8 +259,26 @@ export async function watchReleasesOnce(now: Date = new Date()): Promise<void> {
       await watchRelease(work, now);
     } catch (err) {
       logger.error({ instanceId: work.instanceId, work: work.number, errName: err instanceof Error ? err.name : "Error" }, "Controllo della PR di rilascio non riuscito");
+      await failIfOverdue(work, now, err).catch((e: unknown) =>
+        logger.error({ instanceId: work.instanceId, work: work.number, errName: e instanceof Error ? e.name : "Error" }, "Scadenza del rilascio non registrata"),
+      );
     }
   }
+}
+
+/**
+ * Il controllo della PR di rilascio non è riuscito (GitHub non risponde, permesso tolto): la scadenza vale lo stesso, perché
+ * altrimenti voce `executing` e lavoro `releasing` resterebbero tali per sempre. Oltre `RELEASE_UNREADABLE_TIMEOUT_MS`
+ * dall'apertura della PR l'esito è negativo come gli altri (`failRelease`): con il messaggio fisso dell'errore se GitHub ha
+ * rifiutato la richiesta (stato sotto 500, es. permesso mancante), altrimenti «GitHub non raggiungibile durante il rilascio:
+ * riprova». Prima di quel momento l'errore resta nel log e si riprova al giro dopo.
+ */
+async function failIfOverdue(work: TeamWork, now: Date, err: unknown): Promise<void> {
+  const since = work.releaseCiSince ?? work.updatedAt;
+  if (now.getTime() - since.getTime() <= RELEASE_UNREADABLE_TIMEOUT_MS) return;
+  // Un rifiuto di GitHub porta il suo messaggio fisso (permesso mancante, accesso perso); il resto è «non raggiungibile»
+  const refused = err instanceof CodeWriteError && err.status !== null && err.status < 500 && err.message !== CODE_WRITE_MESSAGES.unavailable;
+  await failRelease(work, refused ? err.message.slice(0, 300) : RELEASE_MESSAGES.unreachable);
 }
 
 async function watchRelease(work: TeamWork, now: Date): Promise<void> {

@@ -2139,3 +2139,9 @@ ALTER TABLE "team_code_tasks" ADD COLUMN IF NOT EXISTS "ci_retried_at" timestamp
 
 -- Consolidamento del catalogo (docs/migrations/2026-12-20-catalogo-consolidamento.sql)
 ALTER TABLE "model_offers" ADD COLUMN IF NOT EXISTS "last_seen_at" timestamp;
+
+-- Squadre che non si fermano in silenzio (docs/migrations/2026-12-21-squadre-non-ferme.sql)
+ALTER TABLE "team_code_tasks" ADD COLUMN IF NOT EXISTS "watch_failed_since" timestamp;
+ALTER TABLE "team_code_tasks" ADD COLUMN IF NOT EXISTS "watch_error_notified" boolean DEFAULT false NOT NULL;
+ALTER TABLE "team_works" ADD COLUMN IF NOT EXISTS "release_blocked_since" timestamp;
+ALTER TABLE "team_works" ADD COLUMN IF NOT EXISTS "release_blocked_notified" boolean DEFAULT false NOT NULL;

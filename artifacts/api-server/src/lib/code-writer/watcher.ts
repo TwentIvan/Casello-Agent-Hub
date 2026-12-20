@@ -7,13 +7,16 @@ import { githubConfig } from "../github/config";
 import { logger } from "../logger";
 import { closeBugsForMergedPull } from "../bugs/closure";
 import { emitEvent } from "../teams/events";
-import { patchPlan } from "../teams/plan";
+import { getPlan, getPlanForUpdate, patchPlan } from "../teams/plan";
+import type { Executor } from "../teams/skills";
 import { enqueueTurnReason, notifyTurnQueued } from "../teams/turn-queue";
 import { retryableRuns } from "./ci-retry";
 import { ciState, ciSummary, pendingSince } from "./ci-state";
 import { getPull, readCi, rerunFailedJobs, type CiSnapshot, type RepoRef } from "./github-git";
+import { GithubError } from "../github/app";
 import { CodeWriteError } from "./messages";
 import { recoverMissingPulls } from "./pull-recovery";
+import { codeErrorMessage } from "./session";
 
 /**
  * Sorveglianza della CI delle PR dei compiti con codice (spec §6): un giro ogni minuto, un'unica volta per esito
@@ -27,6 +30,24 @@ export const CI_PENDING_ALERT_MS = 2 * 3_600_000;
 
 /** Dopo un rilancio GitHub può riportare ancora per poco l'esito vecchio: fino ad allora la CI vale «in corso». */
 export const CI_RETRY_GRACE_MS = 2 * 60_000;
+/** Controllo di una PR che fallisce di fila da tanto: evento nel bollettino, una volta sola. */
+export const WATCH_ALERT_MS = 5 * 60_000;
+
+export const WATCH_MESSAGES = {
+  mergedOutcome: (pr: number) => `PR #${pr} unita`,
+  watchFailed: (planTaskId: string, pr: number) => `Compito ${planTaskId}: non riesco a controllare la PR #${pr} su GitHub`,
+  internal: "errore interno nel controllo della PR",
+} as const;
+
+/**
+ * Rifiuti del merge sul lavoro già riferiti al capo (riga → testa e messaggio): uno per testa e per motivo. In memoria: dopo
+ * un riavvio fa fede l'esito già scritto nel PLAN.
+ */
+const reportedRefusals = new Map<number, string>();
+
+export function resetWatcherForTests(): void {
+  reportedRefusals.clear();
+}
 
 const errName = (err: unknown) => (err instanceof Error ? err.name : typeof err);
 
@@ -96,6 +117,24 @@ async function retryCi(code: TeamCodeTaskRow, r: RepoRef, s: CiSnapshot, headSha
   return true;
 }
 
+/**
+ * PR unita dopo un blocco messo dalla sorveglianza (CI rossa o assente, merge rifiutato): il compito del PLAN torna `done`.
+ * Solo se è ancora `blocked` (il capo non l'ha rimesso `planned`) e la sua ultima esecuzione è `done`: un'esecuzione attiva
+ * è sempre l'ultima, e con un'ultima esecuzione `blocked` o `failed` il blocco è del ruolo, non della CI né del merge.
+ */
+async function planDoneAfterMerge(code: TeamCodeTaskRow, tx: Executor): Promise<void> {
+  const plan = await getPlanForUpdate(code.instanceId, tx);
+  if (plan.tasks.find((t) => t.id === code.planTaskId)?.status !== "blocked") return;
+  const [last] = await tx
+    .select({ status: teamTasksTable.status })
+    .from(teamTasksTable)
+    .where(and(eq(teamTasksTable.instanceId, code.instanceId), eq(teamTasksTable.planTaskId, code.planTaskId)))
+    .orderBy(desc(teamTasksTable.id))
+    .limit(1);
+  if (last?.status !== "done") return;
+  await patchPlan(code.instanceId, { tasks: [{ id: code.planTaskId, status: "done", outcome: WATCH_MESSAGES.mergedOutcome(code.prNumber!) }] }, tx);
+}
+
 async function watchRow(code: TeamCodeTaskRow, r: RepoRef, now: Date): Promise<void> {
   const t = teamCodeTasksTable;
   const n = code.prNumber!;
@@ -112,6 +151,9 @@ async function watchRow(code: TeamCodeTaskRow, r: RepoRef, now: Date): Promise<v
         .where(and(eq(t.id, code.id), eq(t.prState, "open")))
         .returning({ id: t.id });
       if (!w) return false;
+      // Il blocco della CI o del merge non vale più: il codice del compito è unito. Prima dell'evento e del turno, come le
+      // altre transazioni: il PLAN si blocca sempre prima di accodare il turno del capo
+      if (merged) await planDoneAfterMerge(code, tx);
       await emitEvent(
         merged
           ? { instanceId: code.instanceId, type: "compito_finito", taskId, bulletin: `Compito ${code.planTaskId}: PR #${n} unita` }
@@ -123,6 +165,7 @@ async function watchRow(code: TeamCodeTaskRow, r: RepoRef, now: Date): Promise<v
       if (merged) await closeBugsForMergedPull(tx, { instanceId: code.instanceId, planTaskId: code.planTaskId, prUrl: code.prUrl });
       return true;
     });
+    reportedRefusals.delete(code.id);
     if (won) notifyTurnQueued(code.instanceId);
     // Lavoro su branch unico: una PR del lavoro chiusa può essere l'ultima (chiusura, versione di prova, voce)
     if (won && code.workId !== null) await closeWorkIfDone(code.instanceId);
@@ -200,15 +243,33 @@ async function watchRow(code: TeamCodeTaskRow, r: RepoRef, now: Date): Promise<v
   });
   if (won && notify) notifyTurnQueued(code.instanceId);
   // Lavoro su branch unico: con la CI verde Botcave unisce la PR sul branch del lavoro (il pr_closed arriva al giro dopo)
-  // Merge già tentato su questa testa senza riuscire (rifiuto, errore, lavoro non aperto): si ritenta a ogni giro, in silenzio
-  const retry = !notify && state === "success" && code.workId !== null && pull.headSha === code.ciNotifiedSha;
+  // Merge già tentato su questa testa senza riuscire (rifiuto, errore temporaneo di GitHub, lavoro non aperto): si ritenta a ogni
+  // giro. Non con un'esecuzione del compito attiva (il capo l'ha riassegnato dopo un rifiuto): sta per committare sullo stesso
+  // branch, e il merge aspetta la sua fine e la CI della testa nuova
+  const retry =
+    !notify && state === "success" && code.workId !== null && pull.headSha === code.ciNotifiedSha && !(await hasActiveExecution(code.instanceId, code.planTaskId));
   if (won && state === "success" && code.workId !== null && (notify || retry)) await mergeWorkPull({ ...code, headSha }, taskId, notify);
 }
 
-/** Merge automatico sul branch del lavoro; un rifiuto blocca il compito con il messaggio fisso e lo dice al capo (solo la prima volta per testa). */
-async function mergeWorkPull(code: TeamCodeTaskRow, taskId: number | undefined, report: boolean): Promise<void> {
+/** Il rifiuto è già stato riferito: in questo processo (stessa testa e stesso motivo) oppure, dopo un riavvio, è l'esito nel PLAN. */
+async function refusalReported(code: TeamCodeTaskRow, key: string, refused: string): Promise<boolean> {
+  if (reportedRefusals.get(code.id) === key) return true;
+  const task = (await getPlan(code.instanceId)).tasks.find((t) => t.id === code.planTaskId);
+  return task?.status === "blocked" && task.outcome === refused.slice(0, 300);
+}
+
+/**
+ * Merge automatico sul branch del lavoro; un rifiuto blocca il compito con il messaggio fisso e lo dice al capo, una volta per
+ * testa e per motivo: al primo tentativo sempre, ai tentativi dopo solo se non è già stato riferito (il primo può essere
+ * andato a vuoto per un errore temporaneo di GitHub, che non è un rifiuto).
+ */
+async function mergeWorkPull(code: TeamCodeTaskRow, taskId: number | undefined, firstTry: boolean): Promise<void> {
   const result = await mergeIntoWork(code);
-  if (result === "merged" || result === "skipped" || !report) return;
+  if (result === "merged" || result === "skipped") return;
+  const key = `${code.headSha ?? ""}\n${result.refused}`;
+  const reported = !firstTry && (await refusalReported(code, key, result.refused));
+  reportedRefusals.set(code.id, key);
+  if (reported) return;
   await db.transaction(async (tx) => {
     await emitEvent({ instanceId: code.instanceId, type: "bloccato", taskId, bulletin: `Compito ${code.planTaskId}: PR #${code.prNumber} non unita nel lavoro`, detail: result.refused }, tx);
     await patchPlan(code.instanceId, { tasks: [{ id: code.planTaskId, status: "blocked", outcome: result.refused }] }, tx);
@@ -217,11 +278,35 @@ async function mergeWorkPull(code: TeamCodeTaskRow, taskId: number | undefined, 
   notifyTurnQueued(code.instanceId);
 }
 
+/**
+ * Controllo della PR non riuscito: la riga va a fondo coda (un errore persistente non blocca le altre) e si segna da quando
+ * fallisce. Dopo `WATCH_ALERT_MS` di errori di fila (permesso non accettato, App disinstallata, GitHub giù) un evento
+ * `bloccato` nel bollettino, una volta sola, con il messaggio fisso dell'errore: mai il testo di GitHub.
+ */
+async function watchFailed(code: TeamCodeTaskRow, err: unknown, now: Date): Promise<void> {
+  const t = teamCodeTasksTable;
+  const since = code.watchFailedSince ?? now;
+  await db.update(t).set({ ciCheckedAt: now, watchFailedSince: since }).where(eq(t.id, code.id));
+  if (code.watchErrorNotified || now.getTime() - since.getTime() < WATCH_ALERT_MS) return;
+  const detail = (err instanceof CodeWriteError || err instanceof GithubError ? codeErrorMessage(err) : null) ?? WATCH_MESSAGES.internal;
+  const taskId = await latestTaskId(code.instanceId, code.planTaskId);
+  await db.transaction(async (tx) => {
+    const [won] = await tx
+      .update(t)
+      .set({ watchErrorNotified: true })
+      .where(and(eq(t.id, code.id), eq(t.watchErrorNotified, false)))
+      .returning({ id: t.id });
+    if (!won) return;
+    await emitEvent({ instanceId: code.instanceId, type: "bloccato", taskId, bulletin: WATCH_MESSAGES.watchFailed(code.planTaskId, code.prNumber!), detail }, tx);
+  });
+}
+
 /** Un giro: fino a 20 PR aperte di squadre attive, le meno recenti per ultimo controllo per prime. */
 export async function watchCodeTasksOnce(now: Date = new Date()): Promise<void> {
   const cfg = githubConfig();
   if (!cfg) return;
-  // PR di compiti node mai aperte o adottate: prima del controllo dei lavori, che altrimenti si chiuderebbero senza
+  // PR mai aperte o adottate dei compiti finiti con codice (dei nodi, o cloud senza `apri_pr`): prima del controllo dei
+  // lavori, che altrimenti si chiuderebbero senza
   await recoverMissingPulls(now).catch((err: unknown) => logger.error({ errName: errName(err) }, "Recupero delle PR non riuscito"));
   const t = teamCodeTasksTable;
   const rows = await db
@@ -240,10 +325,17 @@ export async function watchCodeTasksOnce(now: Date = new Date()): Promise<void> 
     }
     try {
       await watchRow(code, { cfg, installationId, repo: code.repo }, now);
+      // Controllo riuscito: il conto degli errori di fila riparte da zero
+      if (code.watchFailedSince !== null || code.watchErrorNotified) {
+        await db
+          .update(t)
+          .set({ watchFailedSince: null, watchErrorNotified: false })
+          .where(eq(t.id, code.id))
+          .catch((e: unknown) => logger.error({ codeTaskId: code.id, errName: errName(e) }, "Conto degli errori del controllo della PR non azzerato"));
+      }
     } catch (err) {
       logger.warn({ codeTaskId: code.id, instanceId: code.instanceId, errName: errName(err) }, "Controllo della PR non riuscito");
-      // Riga a fondo coda: un errore persistente non blocca le altre
-      await db.update(t).set({ ciCheckedAt: now }).where(eq(t.id, code.id)).catch(() => undefined);
+      await watchFailed(code, err, now).catch((e: unknown) => logger.error({ codeTaskId: code.id, errName: errName(e) }, "Errore del controllo della PR non registrato"));
     }
   }
   if (skipped > 0) logger.info({ count: skipped }, "PR dei compiti senza installazione GitHub: saltate");

@@ -19,5 +19,7 @@ export const TeamTurnReasonType = {
   pr_closed: 'pr_closed',
   merge_failed: 'merge_failed',
   release_failed: 'release_failed',
+  retry: 'retry',
+  nudge: 'nudge',
   unknown: 'unknown',
 } as const;

@@ -58,6 +58,9 @@ describe("thread con il capo", () => {
           { type: "request", text: "Riprendi il lavoro", source: "system" },
           { type: "request", text: "vecchio" },
           { type: "task_finished", taskId: 3 },
+          // Ritento e sollecito automatici non sono messaggi dell'utente
+          { type: "retry" },
+          { type: "nudge" },
         ],
       }),
     ];
@@ -81,6 +84,8 @@ describe("thread con il capo", () => {
       reply({ id: 7, turnId: null, bulletin: "vecchia", createdAt: "2026-11-25T09:00:00Z" }),
       reply({ id: 8, turnId: 99, bulletin: "turno oltre il limite", createdAt: "2026-11-25T10:00:00Z" }),
       reply({ id: 9, type: "compito_finito", turnId: null, bulletin: "non c'entra" }),
+      // Gli avvisi del controllo delle squadre sono legati a un turno ma non sono risposte del capo
+      reply({ id: 10, type: "bloccato", turnId: 1, bulletin: "Squadra ferma: 1 compito pronto e nessuno al lavoro. Scrivi al capo o controlla il piano." }),
     ];
     expect(buildLeadThread(turns, events).map((i) => ("text" in i ? i.text : i.kind))).toEqual([
       "vecchia",

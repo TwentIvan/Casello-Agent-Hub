@@ -7244,7 +7244,7 @@ export const ListTeamTurnsResponseItem = zod.object({
   "id": zod.number(),
   "instanceId": zod.number(),
   "reasons": zod.array(zod.object({
-  "type": zod.enum(['request', 'task_finished', 'decision', 'activation', 'restart', 'ci_finished', 'pr_closed', 'merge_failed', 'release_failed', 'unknown']),
+  "type": zod.enum(['request', 'task_finished', 'decision', 'activation', 'restart', 'ci_finished', 'pr_closed', 'merge_failed', 'release_failed', 'retry', 'nudge', 'unknown']),
   "originalType": zod.string().optional(),
   "text": zod.string().optional(),
   "source": zod.enum(['user', 'system']).optional(),
@@ -7256,7 +7256,7 @@ export const ListTeamTurnsResponseItem = zod.object({
   "merged": zod.boolean().optional(),
   "message": zod.string().optional(),
   "workId": zod.number().optional()
-}).describe('Motivo di un turno del capo. `outcome` vale approved|rejected per `decision` e success|failure|none per `ci_finished`; `taskCodeId` è la riga del compito con codice (CI, PR, merge), `workId` il lavoro (rilascio). `unknown` è un motivo salvato che la risposta non sa descrivere (tipo nuovo o campi non validi): `originalType` ne riporta il tipo, così l\'attività si legge comunque. `source` (solo `request`) dice chi ha scritto il testo: `user` un messaggio dell\'utente al capo, `system` un testo generato da Botcave; assente nei turni più vecchi.')),
+}).describe('Motivo di un turno del capo. `outcome` vale approved|rejected per `decision` e success|failure|none per `ci_finished`; `taskCodeId` è la riga del compito con codice (CI, PR, merge), `workId` il lavoro (rilascio). `unknown` è un motivo salvato che la risposta non sa descrivere (tipo nuovo o campi non validi): `originalType` ne riporta il tipo, così l\'attività si legge comunque. `source` (solo `request`) dice chi ha scritto il testo: `user` un messaggio dell\'utente al capo, `system` un testo generato da Botcave; assente nei turni più vecchi. `retry` è il ritento automatico dopo un turno fallito per un errore temporaneo, `nudge` il sollecito automatico a una squadra ferma (compiti pronti o lavoro aperto, e nessuno al lavoro).')),
   "status": zod.enum(['queued', 'running', 'done', 'failed']),
   "error": zod.string().nullable(),
   "aiModelId": zod.number().nullable(),

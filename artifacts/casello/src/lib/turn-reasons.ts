@@ -26,6 +26,10 @@ export function reasonText(r: TeamTurnReason): string {
       return r.message ? `Merge non riuscito: ${r.message}` : "Merge non riuscito";
     case "release_failed":
       return r.message ? `Porta in produzione non riuscita: ${r.message}` : "Porta in produzione non riuscita";
+    case "retry":
+      return "Ritento dopo un errore temporaneo";
+    case "nudge":
+      return "Sollecito automatico";
     case "unknown":
       return unknownReason(r.originalType);
     default:

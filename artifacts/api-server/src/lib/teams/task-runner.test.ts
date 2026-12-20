@@ -30,6 +30,8 @@ import { clearInstallationTokenCache } from "../github/app";
 import { resetGithubConfigForTests } from "../github/config";
 import { getCodeTask } from "../code-writer/code-tasks";
 import { CODE_WRITE_MESSAGES } from "../code-writer/messages";
+import { hasMissingPull } from "../code-writer/missing-pulls";
+import { recoverMissingPulls, resetPullRecoveryForTests } from "../code-writer/pull-recovery";
 import { CodeTaskSession } from "../code-writer/session";
 import { getPlan, writePlanVersion, type PlanTask } from "./plan";
 import { listEvents, markRead, unreadBulletin } from "./events";
@@ -43,6 +45,7 @@ import {
   settleTaskExecutions,
   startTask,
 } from "./task-runner";
+import { reconcileStuckTasks } from "./task-reconcile";
 
 // Compiti dei ruoli cloud: finto provider per il modello, una finta app HTTP per app e un finto server MCP
 
@@ -274,6 +277,37 @@ describe("compiti dei ruoli cloud", () => {
     expect(first.messages[1].content).toContain("Chiudere il WI");
     expect(JSON.stringify(first.messages)).not.toContain("127.0.0.1");
     expect(first.tools.map((t: { function: { name: string } }) => t.function.name)).toEqual(["leggi_wi", "riferisci"]);
+  });
+
+  it("chiusura atomica: se il turno del capo non si accoda non resta un evento a metà; la riga si chiude e il riconciliatore completa", async () => {
+    const instanceId = await seedTeam([cloudRole([])]);
+    script = [report("WI analizzato")];
+    // Guasto del DB sull'ultima delle scritture della chiusura (il turno del capo)
+    await pool.query("create function test_fail_turn() returns trigger language plpgsql as $$ begin raise exception 'guasto'; end $$");
+    await pool.query("create trigger test_fail_turn before insert on team_turns for each row execute function test_fail_turn()");
+    let task;
+    try {
+      task = await runOne(instanceId);
+    } finally {
+      await pool.query("drop trigger test_fail_turn on team_turns");
+      await pool.query("drop function test_fail_turn()");
+    }
+
+    // PLAN ed evento stavano nella stessa transazione del turno: annullati insieme. La riga è chiusa lo stesso
+    expect(task).toMatchObject({ status: "done", outcome: "WI analizzato" });
+    expect((await getPlan(instanceId)).tasks[0]).toMatchObject({ status: "running" });
+    expect(await listEvents(instanceId)).toHaveLength(0);
+    expect(await turns(instanceId)).toHaveLength(0);
+
+    // Prima dei 2 minuti il riconciliatore non tocca nulla; poi PLAN, evento e turno, una volta sola
+    expect(await reconcileStuckTasks(new Date(Date.now() + 60_000))).toBe(0);
+    expect(await reconcileStuckTasks(new Date(Date.now() + 3 * 60_000))).toBe(1);
+    expect(await reconcileStuckTasks(new Date(Date.now() + 4 * 60_000))).toBe(0);
+    expect((await getPlan(instanceId)).tasks[0]).toMatchObject({ status: "done", outcome: "WI analizzato" });
+    const events = await listEvents(instanceId);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: "compito_finito", taskId: task.id });
+    expect((await turns(instanceId)).flatMap((t) => t.reasons)).toEqual([{ type: "task_finished", taskId: task.id }]);
   });
 
   it("risposta del modello: fino a 4000 token (il dettaglio di riferisci non si tronca a 2000)", async () => {
@@ -621,6 +655,84 @@ describe("compiti dei ruoli cloud con codice", () => {
     expect(edit.args).toEqual({ percorso: "src/a.ts", vecchio: "***", nuovo: "***" });
     expect(edit.ok).toBe(true);
     expect(dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("commit senza apri_pr e done: la PR la apre Botcave in bozza, con titolo del compito, issue ed esito, e la riga è da sorvegliare", async () => {
+    await owned();
+    const instanceId = await seedTeam([coder()]);
+    const plan = await getPlan(instanceId);
+    await writePlanVersion(instanceId, { ...plan, tasks: plan.tasks.map((t) => ({ ...t, issue: 7 })) }, "approved");
+    const branch = `botcave/${instanceId}-t1`;
+    script = [call("modifica_file", { percorso: "src/a.ts", vecchio: "a = 1", nuovo: "a = 2" }), call("crea_commit", { messaggio: "Aggiorna a" }), report("a aggiornato")];
+
+    const task = await runOne(instanceId);
+
+    expect(task).toMatchObject({ status: "done", outcome: "a aggiornato" });
+    const pulls = gh.pulls.get(REPO) ?? [];
+    expect(pulls).toHaveLength(1);
+    expect(pulls[0]).toMatchObject({ head: branch, base: "main", title: "Compito t1", draft: true, state: "open" });
+    expect(pulls[0]!.body.startsWith("Closes #7")).toBe(true);
+    expect(pulls[0]!.body).toContain("a aggiornato");
+    expect(pulls[0]!.body.endsWith("Botcave · squadra Squadra WI · compito t1")).toBe(true);
+    expect(await getCodeTask(instanceId, "t1")).toMatchObject({ branch, baseBranch: "main", prNumber: pulls[0]!.number, prState: "open", ciState: "pending" });
+  });
+
+  it("commit senza apri_pr ma blocked: nessuna PR, il compito riassegnato riparte dal branch", async () => {
+    await owned();
+    const instanceId = await seedTeam([coder()]);
+    script = [call("modifica_file", { percorso: "src/a.ts", vecchio: "a = 1", nuovo: "a = 2" }), call("crea_commit", { messaggio: "Aggiorna a" }), report("manca un dato", "blocked")];
+
+    const task = await runOne(instanceId);
+
+    expect(task.status).toBe("blocked");
+    expect(gh.pulls.get(REPO) ?? []).toHaveLength(0);
+    expect(await getCodeTask(instanceId, "t1")).toMatchObject({ prNumber: null });
+  });
+
+  it("PR aperta dal ruolo: Botcave non ne apre un'altra né tocca la riga; senza commit nessuna chiamata in più", async () => {
+    await owned();
+    const instanceId = await seedTeam([coder()], ["t1", "t2"]);
+    script = [
+      call("modifica_file", { percorso: "src/a.ts", vecchio: "a = 1", nuovo: "a = 2" }),
+      call("crea_commit", { messaggio: "Aggiorna a" }),
+      call("apri_pr", { titolo: "Aggiorna a", corpo: "Cambia a" }),
+      report("PR #1 aperta, CI in corso"),
+    ];
+    await runOne(instanceId);
+    const row = (await getCodeTask(instanceId, "t1"))!;
+    expect(gh.pulls.get(REPO)).toHaveLength(1);
+    expect(gh.pulls.get(REPO)![0]).toMatchObject({ title: "Aggiorna a" });
+
+    // Compito senza commit: il branch non esiste, nessuna PR e nessuna riga
+    script = [call("leggi_file", { percorso: "src/a.ts" }), report("niente da cambiare")];
+    const second = await runOne(instanceId, "t2");
+    expect(second.status).toBe("done");
+    expect(gh.pulls.get(REPO)).toHaveLength(1);
+    expect(await getCodeTask(instanceId, "t2")).toBeNull();
+    expect((await getCodeTask(instanceId, "t1"))!.lastCommitAt).toEqual(row.lastCommitAt);
+  });
+
+  it("GitHub non apre la PR a fine compito: il compito chiude done e la sorveglianza la recupera", async () => {
+    await owned();
+    const instanceId = await seedTeam([coder()]);
+    resetPullRecoveryForTests();
+    script = [call("modifica_file", { percorso: "src/a.ts", vecchio: "a = 1", nuovo: "a = 2" }), call("crea_commit", { messaggio: "Aggiorna a" }), report("a aggiornato")];
+    gh.failWith = (req) => (req.method === "POST" && /\/pulls$/.test(req.path) ? 502 : null);
+    let task;
+    try {
+      task = await runOne(instanceId);
+    } finally {
+      gh.failWith = null;
+    }
+    expect(task.status).toBe("done");
+    expect(gh.pulls.get(REPO) ?? []).toHaveLength(0);
+    expect(hasMissingPull(instanceId)).toBe(true);
+
+    await recoverMissingPulls(new Date(Date.now() + 60_000));
+    expect(gh.pulls.get(REPO)).toHaveLength(1);
+    expect(await getCodeTask(instanceId, "t1")).toMatchObject({ prNumber: gh.pulls.get(REPO)![0]!.number, prState: "open", ciState: "pending" });
+    expect(hasMissingPull(instanceId)).toBe(false);
+    resetPullRecoveryForTests();
   });
 
   it("apertura della sessione non riuscita: branch base mancante o errore inatteso → blocked con messaggio fisso", async () => {

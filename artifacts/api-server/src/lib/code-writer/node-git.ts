@@ -4,9 +4,9 @@ import { appsTable, db, teamInstancesTable, type TeamInstanceRow, type TeamTaskR
 import { githubConfig } from "../github/config";
 import { logger } from "../logger";
 import type { TaskPackage } from "../nodes/protocol";
-import { InstanceRoleSchema } from "../teams/manifest";
+import { InstanceRoleSchema, codeWrites } from "../teams/manifest";
 import { getPlan } from "../teams/plan";
-import { upsertCodeTask } from "./code-tasks";
+import { getCodeTask, upsertCodeTask } from "./code-tasks";
 import { GithubError } from "../github/app";
 import { userHasInstallation } from "../github/installations";
 import { CODE_WRITE_MESSAGES, CodeWriteError } from "./messages";
@@ -18,7 +18,8 @@ import { codeBranch } from "./session";
 /**
  * Compiti dei ruoli `node` con codice: il nodo lavora in locale con Git e `gh`, quindi Botcave non scrive nulla ma
  * consegna la convenzione (sezione «Git» delle istruzioni) e, a compito riferito `done`, cerca la PR del branch
- * per sorvegliarla come quelle dei compiti cloud.
+ * per sorvegliarla come quelle dei compiti cloud. La stessa adozione vale per i compiti cloud finiti `done` con commit
+ * ma senza PR (`adoptCloudPull`).
  */
 
 type NodeTaskGit = NonNullable<TaskPackage["git"]>;
@@ -138,9 +139,30 @@ export async function adoptNodePull(task: TeamTaskRow, report: { outcome: string
   try {
     await adoptPull(task, report);
   } catch (err) {
-    markMissingPull(task.id, task.instanceId);
-    const status = err instanceof CodeWriteError || err instanceof GithubError ? err.status : null;
-    logger.warn({ instanceId: task.instanceId, taskId: task.id, errName: errName(err), status }, "PR del compito node non aperta né adottata: si riprova");
+    pullNotAdopted(task, err);
+  }
+}
+
+/** PR non aperta né adottata alla fine del compito: il compito trattiene il lavoro e la sorveglianza riprova. */
+function pullNotAdopted(task: TeamTaskRow, err: unknown): void {
+  markMissingPull(task.id, task.instanceId);
+  const status = err instanceof CodeWriteError || err instanceof GithubError ? err.status : null;
+  logger.warn({ instanceId: task.instanceId, taskId: task.id, errName: errName(err), status }, "PR del compito non aperta né adottata: si riprova");
+}
+
+/**
+ * Compito `cloud` finito `done` di un ruolo che scrive codice: se il ruolo ha committato senza aprire la PR (ha dimenticato
+ * `apri_pr`), Botcave la apre in bozza come per i nodi, così la sorveglianza la segue e il compito successivo non parte senza
+ * quei commit. Con una PR aperta già registrata non fa nulla (i commit li ha già scritti la sessione nella riga). Non solleva mai:
+ * con un errore il compito resta tra quelli senza PR e la sorveglianza riprova (`pull-recovery.ts`).
+ */
+export async function adoptCloudPull(task: TeamTaskRow, report: { outcome: string }): Promise<void> {
+  try {
+    const row = await getCodeTask(task.instanceId, task.planTaskId);
+    if (row && row.prNumber !== null && row.prState === "open") return;
+    await adoptPull(task, report);
+  } catch (err) {
+    pullNotAdopted(task, err);
   }
 }
 
@@ -153,14 +175,15 @@ export class PullAccessError extends Error {
 }
 
 /**
- * Corpo di `adoptNodePull`, che solleva gli errori. `recovery`: giri successivi della sorveglianza, dove una PR del branch già
- * unita o chiusa a mano vale come conclusa (non se ne apre un'altra).
+ * Corpo di `adoptNodePull` e `adoptCloudPull`, che solleva gli errori; vale per ogni ruolo che scrive codice (`write`, e
+ * `merge` per i ruoli cloud). `recovery`: giri successivi della sorveglianza, dove una PR del branch già unita o chiusa a
+ * mano vale come conclusa (non se ne apre un'altra).
  */
 export async function adoptPull(task: TeamTaskRow, report: { outcome: string }, opts: { recovery?: boolean } = {}): Promise<"adopted" | "none"> {
   const [instance] = await db.select().from(teamInstancesTable).where(eq(teamInstancesTable.id, task.instanceId)).limit(1);
   if (!instance) return "none";
   const role = InstanceRoleSchema.array().parse(instance.roles).find((r) => r.key === task.roleKey);
-  if (!role || role.code !== "write") return "none";
+  if (!role || !codeWrites(role.code)) return "none";
   const ctx = await gitContext(instance);
   if (!ctx?.ref) return "none";
   const branch = codeBranch(instance.id, task.planTaskId);

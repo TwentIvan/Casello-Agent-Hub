@@ -1,4 +1,4 @@
-import { pgTable, pgEnum, serial, integer, text, timestamp, jsonb, unique, uniqueIndex } from "drizzle-orm/pg-core";
+import { pgTable, pgEnum, serial, integer, text, timestamp, boolean, jsonb, unique, uniqueIndex } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { teamInstancesTable } from "./team-instances";
 import { pendingActionsTable } from "./pending-actions";
@@ -28,6 +28,9 @@ export const teamWorksTable = pgTable(
     releasePrUrl: text("release_pr_url"),
     releaseCiSince: timestamp("release_ci_since"),
     rejectionNote: text("rejection_note"),
+    // Voce «Porta in produzione» che non si riesce ad accodare (coda piena, accesso perso): da quando, e se l'avviso è già stato dato
+    releaseBlockedSince: timestamp("release_blocked_since"),
+    releaseBlockedNotified: boolean("release_blocked_notified").notNull().default(false),
     // Rifiuti automatici di «Porta in produzione» dopo un collaudo con problemi (al più 2)
     testAutoRejects: integer("test_auto_rejects").notNull().default(0),
     finishedAt: timestamp("finished_at"),

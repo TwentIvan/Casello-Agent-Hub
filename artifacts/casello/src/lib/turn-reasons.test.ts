@@ -10,6 +10,8 @@ describe("motivi dei turni del capo", () => {
     expect(reasonText({ type: "ci_finished", outcome: "none" })).toBe("Nessuna CI sul branch");
     expect(reasonText({ type: "pr_closed", merged: true })).toBe("PR unita");
     expect(reasonText({ type: "release_failed", message: "conflitto" })).toBe("Porta in produzione non riuscita: conflitto");
+    expect(reasonText({ type: "retry" })).toBe("Ritento dopo un errore temporaneo");
+    expect(reasonText({ type: "nudge" })).toBe("Sollecito automatico");
   });
 
   it("motivi non riconosciuti: una riga generica, mai vuota", () => {

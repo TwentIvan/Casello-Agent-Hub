@@ -30,7 +30,19 @@ import { TASK_MESSAGES, settleTaskExecutions, startTask } from "./task-runner";
 import { TEAM_BUDGET_REACHED } from "./team-budget";
 import { enqueueTurnReason, setOnTurnQueued } from "./turn-queue";
 import * as readinessModule from "./readiness";
-import { activateInstance, decisionMessages, decisionOnlyTurn, pumpTurnInBackground, readyTaskIds, runTurn, sendToLead, settleTurnExecutions } from "./turn-runner";
+import {
+  activateInstance,
+  carriedReasons,
+  carriedTurnReasons,
+  decisionMessages,
+  decisionOnlyTurn,
+  hasUserRequest,
+  pumpTurnInBackground,
+  readyTaskIds,
+  runTurn,
+  sendToLead,
+  settleTurnExecutions,
+} from "./turn-runner";
 
 // Il calcolo della prontezza si può sostituire nei test (null = vero calcolo)
 const readinessOverride = vi.hoisted(() => ({ fn: null as null | (() => Promise<unknown>) }));
@@ -623,6 +635,102 @@ describe("turni del capo", () => {
     expect(userMessages(leadRequests().at(-1)!).some((m) => m.includes("togli il compito di collaudo"))).toBe(false);
   });
 
+  describe("motivi dei turni interrotti dal riavvio (I15)", () => {
+    /** Turno chiuso come fa `failInterruptedTeamWork`: `failed`, token mai registrati. */
+    const interrupted = (instanceId: number, reasons: (typeof teamTurnsTable.$inferInsert)["reasons"]) =>
+      db.insert(teamTurnsTable).values({ instanceId, reasons, status: "failed", error: TASK_MESSAGES.interrupted, finishedAt: new Date() });
+
+    it("il messaggio dell'utente di un turno interrotto torna al turno restart, con l'avviso che potrebbe essere già stato letto; una volta sola", async () => {
+      const id = await seedActiveApproved();
+      await interrupted(id, [{ type: "request", text: "come va t1?", source: "user" }, { type: "task_finished", taskId: 999 }]);
+
+      leadScript.push(text("Riprendo: t1 è da assegnare."));
+      await enqueueTurnReason(id, { type: "restart" });
+      await settleAll();
+
+      const messages = userMessages(leadRequests().at(-1)!);
+      const carried = messages.find((m) => m.includes("come va t1?"));
+      expect(carried).toBeDefined();
+      expect(carried).toContain("potresti averlo già letto");
+      expect(carried!.endsWith("\ncome va t1?")).toBe(true);
+      expect(messages.some((m) => m.startsWith("Novità: Botcave è stato riavviato"))).toBe(true);
+      // Il motivo salvato non cambia, e la risposta del capo arriva all'utente
+      const all = await turns(id);
+      expect(all[0]!.reasons).toEqual([{ type: "request", text: "come va t1?", source: "user" }, { type: "task_finished", taskId: 999 }]);
+      expect(all[1]!.reasons).toEqual([{ type: "restart" }]);
+      expect((await listEvents(id)).some((e) => e.type === "risposta_capo" && e.turnId === all[1]!.id)).toBe(true);
+
+      // Il turno dopo non lo riceve più
+      leadScript.push(text("ok"));
+      await sendToLead(userId, id, "altro");
+      await settleAll();
+      expect(userMessages(leadRequests().at(-1)!).some((m) => m.includes("come va t1?"))).toBe(false);
+    });
+
+    it("da un turno interrotto si riportano solo request, decision con nota, merge_failed e release_failed; la catena prosegue oltre", async () => {
+      const id = await seedActiveApproved();
+      // Fallito prima del modello (0 token): tutti i motivi
+      await db
+        .insert(teamTurnsTable)
+        .values({ instanceId: id, reasons: [{ type: "task_finished", taskId: 5 }], status: "failed", error: "x", promptTokens: 0, completionTokens: 0, finishedAt: new Date() });
+      await interrupted(id, [
+        { type: "request", text: "scrivi il report", source: "user" },
+        { type: "decision", number: 3, outcome: "rejected", note: "togli t2" },
+        { type: "decision", number: 4, outcome: "approved", note: null },
+        { type: "merge_failed", taskCodeId: 1, message: "conflitto" },
+        { type: "release_failed", workId: 2, message: "CI non superata" },
+        { type: "task_finished", taskId: 6 },
+        { type: "ci_finished", taskCodeId: 1, outcome: "success" },
+        { type: "pr_closed", taskCodeId: 1, merged: true },
+        { type: "activation" },
+        { type: "restart" },
+      ]);
+      // Due riavvii di fila: anche il turno restart è stato interrotto
+      await interrupted(id, [{ type: "restart" }]);
+      const [current] = await db.insert(teamTurnsTable).values({ instanceId: id, reasons: [{ type: "restart" }], status: "running" }).returning();
+
+      const { reasons, interrupted: maybeRead } = await carriedTurnReasons(current!);
+      expect(reasons).toEqual([
+        { type: "task_finished", taskId: 5 },
+        { type: "request", text: "scrivi il report", source: "user" },
+        { type: "decision", number: 3, outcome: "rejected", note: "togli t2" },
+        { type: "merge_failed", taskCodeId: 1, message: "conflitto" },
+        { type: "release_failed", workId: 2, message: "CI non superata" },
+      ]);
+      expect(reasons.filter((r) => maybeRead.has(r)).map((r) => r.type)).toEqual(["request", "decision", "merge_failed", "release_failed"]);
+      expect(await carriedReasons(current!)).toEqual(reasons);
+      await db.update(teamTurnsTable).set({ status: "failed", finishedAt: new Date() }).where(eq(teamTurnsTable.id, current!.id));
+    });
+
+    it("un turno arrivato al modello chiude la catena, anche prima di un turno interrotto", async () => {
+      const id = await seedActiveApproved();
+      await interrupted(id, [{ type: "request", text: "vecchio", source: "user" }]);
+      await db
+        .insert(teamTurnsTable)
+        .values({ instanceId: id, reasons: [{ type: "restart" }], status: "failed", error: "tempo massimo del turno superato", promptTokens: 40, completionTokens: 5, finishedAt: new Date() });
+      const [current] = await db.insert(teamTurnsTable).values({ instanceId: id, reasons: [{ type: "restart" }], status: "running" }).returning();
+      expect(await carriedReasons(current!)).toEqual([]);
+      await db.update(teamTurnsTable).set({ status: "failed", finishedAt: new Date() }).where(eq(teamTurnsTable.id, current!.id));
+    });
+  });
+
+  it("motivi retry e nudge: novità fisse per il capo, mai come messaggio dell'utente", async () => {
+    const id = await seedActiveApproved();
+    leadScript.push(text("Riprendo."), text("Assegno."));
+    await enqueueTurnReason(id, { type: "retry" });
+    await settleAll();
+    expect(userMessages(leadRequests().at(-1)!)).toContain("Novità: il turno precedente non è partito per un errore temporaneo. Riprendi da dove eri.");
+    await enqueueTurnReason(id, { type: "nudge" });
+    await settleAll();
+    const nudge = userMessages(leadRequests().at(-1)!).find((m) => m.startsWith("Novità: sollecito automatico di Botcave."));
+    expect(nudge).toContain("assegna_compito");
+    expect(nudge).toContain("chiudi_lavoro");
+    expect(nudge).toContain("segnala");
+    // Nessuna risposta nel bollettino: non sono messaggi dell'utente
+    expect((await listEvents(id)).filter((e) => e.type === "risposta_capo")).toHaveLength(0);
+    expect((await turns(id)).map((t) => t.status)).toEqual(["done", "done"]);
+  });
+
   it("tetto alzato su una squadra in bozza: nessun turno", async () => {
     const id = await seedTeam();
     await setInstanceBudget(id, 5);
@@ -887,6 +995,15 @@ describe("funzioni pure delle decisioni", () => {
     expect(decisionOnlyTurn([{ type: "decision", number: 1, outcome: "rejected", note: "cambia" }])).toBe(false);
     expect(decisionOnlyTurn([{ type: "decision", number: 1, outcome: "approved", note: null }, { type: "restart" }])).toBe(false);
     expect(decisionOnlyTurn([])).toBe(false);
+    // Il ritento di un turno nato solo da decisioni resta un turno di sole decisioni; il solo ritento no
+    expect(decisionOnlyTurn([{ type: "decision", number: 1, outcome: "approved", note: null }, { type: "retry" }])).toBe(true);
+    expect(decisionOnlyTurn([{ type: "retry" }])).toBe(false);
+    expect(decisionOnlyTurn([{ type: "decision", number: 1, outcome: "approved", note: null }, { type: "nudge" }])).toBe(false);
+  });
+
+  it("hasUserRequest: ritento e sollecito non sono messaggi dell'utente", () => {
+    expect(hasUserRequest([{ type: "retry" }, { type: "nudge" }])).toBe(false);
+    expect(hasUserRequest([{ type: "retry" }, { type: "request", text: "vai", source: "user" }])).toBe(true);
   });
 
   it("isEnvironmentFailure: prefissi d'ambiente, non gli esiti del lavoro", () => {

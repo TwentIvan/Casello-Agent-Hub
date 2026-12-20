@@ -134,6 +134,9 @@ async function readyWork(): Promise<number> {
   ciGreen();
   await watchCodeTasksOnce(at(60_000));
   await watchCodeTasksOnce(at(120_000));
+  // La chiusura automatica aspetta che il capo non abbia turni aperti (qui nessuno li esegue)
+  await pool.query("UPDATE team_turns SET status = 'done', finished_at = now() WHERE status IN ('queued', 'running')");
+  await closeWorkIfDone(instanceId);
   const [item] = await db.select().from(pendingActionsTable).where(eq(pendingActionsTable.kind, "release"));
   return item!.number;
 }
@@ -203,6 +206,57 @@ describe("Porta in produzione", () => {
     gh.checkRuns.set(gh.git.get(REPO)!.refs.get(`heads/${workBranchName}`)!, [{ id: 9, name: "test", status: "in_progress", conclusion: null, annotations: [] }]);
     await watchReleasesOnce(new Date(Date.now() + 31 * 60_000));
     expect(await item()).toMatchObject({ status: "failed", errorMessage: RELEASE_MESSAGES.ciTimeout });
+  });
+
+  it("I16: GitHub che non risponde oltre il tempo massimo: voce failed, lavoro di nuovo aperto, evento e turno del capo", async () => {
+    const n = await readyWork();
+    await approveAction(userIdOf, n);
+    gh.failWith = (req) => (req.method === "GET" && req.path.includes("/pulls/") ? 500 : null);
+    try {
+      // Entro il tempo massimo l'errore di lettura non chiude nulla: si riprova al giro dopo
+      await watchReleasesOnce(new Date(Date.now() + 5 * 60_000));
+      expect((await item()).status).toBe("executing");
+      expect((await workRow()).status).toBe("releasing");
+      // A ridosso dei 30 minuti un errore di lettura ha ancora 5 minuti di margine
+      await watchReleasesOnce(new Date(Date.now() + 31 * 60_000));
+      expect((await item()).status).toBe("executing");
+      // Oltre: esito negativo anche se GitHub non si è mai fatto leggere
+      await watchReleasesOnce(new Date(Date.now() + 36 * 60_000));
+    } finally {
+      gh.failWith = null;
+    }
+    expect(await item()).toMatchObject({ status: "failed", errorMessage: RELEASE_MESSAGES.unreachable });
+    expect(await workRow()).toMatchObject({ status: "open", pendingActionId: null, rejectionNote: RELEASE_MESSAGES.unreachable });
+    expect(await reasons()).toContainEqual({ type: "release_failed", workId, message: RELEASE_MESSAGES.unreachable });
+    expect((await events()).some((e) => e.type === "bloccato" && e.bulletin === `Lavoro 1: ${RELEASE_MESSAGES.unreachable}`)).toBe(true);
+    expect(releasePull().merged).toBe(false);
+  });
+
+  it("I16: permesso tolto durante il rilascio: oltre il tempo massimo la voce fallisce col messaggio fisso del permesso", async () => {
+    const n = await readyWork();
+    await approveAction(userIdOf, n);
+    gh.failWith = (req) => (req.method === "GET" && req.path.includes("/pulls/") ? 403 : null);
+    try {
+      await watchReleasesOnce(new Date(Date.now() + 36 * 60_000));
+    } finally {
+      gh.failWith = null;
+    }
+    const failed = await item();
+    expect(failed.status).toBe("failed");
+    expect(failed.errorMessage).toContain("l'App GitHub non ha il permesso");
+    expect((await workRow()).status).toBe("open");
+  });
+
+  it("I16: un errore di lettura isolato non chiude il rilascio: al giro dopo la PR si unisce", async () => {
+    const n = await readyWork();
+    await approveAction(userIdOf, n);
+    gh.failWith = (req) => (req.method === "GET" && req.path.includes("/pulls/") ? 500 : null);
+    await watchReleasesOnce(new Date(Date.now() + 5 * 60_000));
+    gh.failWith = null;
+    greenOn(gh.git.get(REPO)!.refs.get(`heads/${workBranchName}`)!);
+    await watchReleasesOnce(new Date(Date.now() + 6 * 60_000));
+    expect((await item()).status).toBe("done");
+    expect((await workRow()).status).toBe("released");
   });
 
   it("riavvio con la voce in esecuzione: resta executing e il giro la conclude", async () => {

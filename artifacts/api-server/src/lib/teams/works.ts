@@ -2,7 +2,7 @@
 // codice apre il lavoro e il suo branch dalla testa del base dell'App; i compiti con codice partono dal branch del lavoro e
 // vanno in fila (uno alla volta, il successivo dopo il merge della PR del precedente). Log: id, numeri e sha a 7.
 
-import { and, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import {
   db,
   appsTable,
@@ -10,6 +10,7 @@ import {
   teamInstancesTable,
   teamCodeTasksTable,
   teamTasksTable,
+  teamTurnsTable,
   teamWorksTable,
   type TeamInstanceRow,
   type TeamWork,
@@ -40,7 +41,21 @@ export const WORK_MESSAGES = {
   closeBusy: "un compito con codice è ancora in corso: aspetta il suo esito prima di chiudere il lavoro",
   closePullPending: "una PR del lavoro ha la CI in corso o verde e Botcave la sta per unire: aspetta il merge prima di chiudere il lavoro",
   closePullMissing: "la PR di un compito finito non è ancora stata aperta e Botcave sta riprovando: aspetta prima di chiudere il lavoro",
+  // Risposte di `chiudi_lavoro`
+  closedQueued: "lavoro chiuso: versione di prova aggiornata e voce Porta in produzione in «Da confermare»",
+  closedAbandoned: "lavoro chiuso senza compiti uniti: nessuna voce Porta in produzione",
+  /** Lavoro chiuso ma voce non ancora accodata: il capo sa perché e che Botcave riprova da solo. */
+  releasePending: (reason: string) =>
+    `lavoro chiuso, ma la voce Porta in produzione non è ancora in «Da confermare»: ${reason}. Botcave riprova da solo ogni minuto e avvisa l'utente nel bollettino se non riesce: non richiamare chiudi_lavoro`,
+  /** Bollettino dopo 5 minuti di tentativi falliti (una volta sola per blocco). */
+  releaseBlocked: (n: number, reason: string) => `Lavoro ${n}: la voce «Porta in produzione» non è ancora in «Da confermare»: ${reason}`,
+  // Motivi fissi di una voce non accodata
+  releaseQueueFull: "la coda «Da confermare» è piena: decidi qualche voce in attesa",
+  releaseGithub: "GitHub non risponde o nega l'accesso al repository",
 } as const;
+
+/** Tentativi falliti di accodare «Porta in produzione»: dopo questo tempo un evento `bloccato` nel bollettino, una volta sola. */
+export const RELEASE_BLOCKED_NOTIFY_MS = 5 * 60_000;
 
 /** Stati di un lavoro non ancora chiuso (indice unico parziale `team_works_one_open`). */
 export const OPEN_WORK_STATUSES = ["open", "awaiting_release", "releasing"] as const;
@@ -194,12 +209,18 @@ export async function isLegacyCodeTask(instanceId: number, planTaskId: string): 
   return (await legacyCodeTask(instanceId, planTaskId)) !== null;
 }
 
-/** Base di un compito con codice: quello registrato per un compito di prima della 3b, altrimenti il branch del lavoro aperto (null = base dell'App). */
+/**
+ * Base di un compito con codice: quello registrato per un compito di prima della 3b, altrimenti il branch del lavoro aperto
+ * o in attesa di «Porta in produzione» (null = base dell'App). In `awaiting_release` vale ancora il branch del lavoro: un
+ * ruolo con il codice in lettura (revisione) deve leggere il lavoro, non il base senza il lavoro. Chi scrive codice non ne
+ * risente: `assegna_compito` rifiuta i compiti con codice finché il lavoro non è di nuovo `open` (`workNotOpen`). In
+ * `releasing` l'utente ha già deciso e resta il comportamento di prima (base dell'App).
+ */
 export async function workBaseFor(instanceId: number, planTaskId: string): Promise<string | null> {
   const legacy = await legacyCodeTask(instanceId, planTaskId);
   if (legacy) return legacy.baseBranch;
   const work = await getOpenWork(instanceId);
-  return work?.status === "open" ? work.branch : null;
+  return work && (work.status === "open" || work.status === "awaiting_release") ? work.branch : null;
 }
 
 /** Un compito di un ruolo che scrive codice è in coda, in corso o in attesa del nodo. */
@@ -219,22 +240,55 @@ export async function writerTaskActive(instance: TeamInstanceRow): Promise<boole
 export type CloseWorkResult = "closed" | "abandoned" | "not_done" | "already" | "none";
 
 /**
- * Chiude il lavoro aperto della squadra (dalla sorveglianza, quando non resta nulla da fare, o da `chiudi_lavoro`):
- * nessuna PR unita → `abandoned` con l'evento; altrimenti `awaiting_release` (UPDATE condizionato a `open`, una volta sola)
- * con l'evento `lavoro_finito`, poi versione di prova e voce `release` (`ensureReleaseItem`). Senza `fromLead` chiude solo se
- * nessun compito di un ruolo che scrive codice è in corso, tutti i compiti con codice del PLAN approvato sono finiti
- * (`done|blocked|failed`) e nessuna PR del lavoro è aperta.
+ * Esito di `ensureReleaseItem`: `queued` voce accodata ora, `already` voce già legata al lavoro, `not_ready` lavoro non in
+ * attesa di «Porta in produzione» (o sparito); gli altri sono tentativi falliti che la sorveglianza ripete: `queue_full`
+ * coda «Da confermare» piena, `no_access` repository non più raggiungibile tramite l'installazione di chi ha attivato la
+ * squadra (o squadra senza chi l'ha attivata), `github_error` GitHub non ha risposto alle letture.
  */
+export type ReleaseItemResult = "queued" | "already" | "not_ready" | "queue_full" | "no_access" | "github_error";
+
+type ReleaseBlock = Extract<ReleaseItemResult, "queue_full" | "no_access" | "github_error">;
+
+const RELEASE_BLOCK_REASONS: Record<ReleaseBlock, string> = {
+  queue_full: WORK_MESSAGES.releaseQueueFull,
+  no_access: WORK_MESSAGES.noAccess,
+  github_error: WORK_MESSAGES.releaseGithub,
+};
+
+/** Motivo fisso di una voce «Porta in produzione» non accodata (null se la voce c'è o il lavoro non la aspetta). */
+export function releaseBlockReason(result: ReleaseItemResult): string | null {
+  return result === "queue_full" || result === "no_access" || result === "github_error" ? RELEASE_BLOCK_REASONS[result] : null;
+}
+
+export interface CloseWorkOutcome {
+  result: CloseWorkResult;
+  /** Esito della voce «Porta in produzione», solo con `result = closed`. */
+  release: ReleaseItemResult | null;
+}
+
+/** Come `closeWork`, per chi vuole solo l'esito della chiusura (sorveglianza). */
 export async function closeWorkIfDone(instanceId: number, opts: { fromLead?: boolean; bulletin?: string } = {}): Promise<CloseWorkResult> {
+  return (await closeWork(instanceId, opts)).result;
+}
+
+/**
+ * Chiude il lavoro aperto della squadra (dalla sorveglianza, quando non resta nulla da decidere, o da `chiudi_lavoro`):
+ * nessuna PR unita → `abandoned` con l'evento; altrimenti `awaiting_release` (UPDATE condizionato a `open`, una volta sola)
+ * con l'evento `lavoro_finito`, poi versione di prova e voce `release` (`ensureReleaseItem`, il cui esito torna in `release`).
+ * Senza `fromLead` chiude solo se il lavoro è riuscito per intero (`workFinished`): in ogni altro caso (un compito non
+ * riuscito, una PR chiusa senza merge, nessuna PR unita, revisione mancante) decide il capo con `chiudi_lavoro`.
+ */
+export async function closeWork(instanceId: number, opts: { fromLead?: boolean; bulletin?: string } = {}): Promise<CloseWorkOutcome> {
+  const only = (result: CloseWorkResult): CloseWorkOutcome => ({ result, release: null });
   const work = await getOpenWork(instanceId);
-  if (!work) return "none";
-  if (work.status !== "open") return "already";
+  if (!work) return only("none");
+  if (work.status !== "open") return only("already");
   // Una PR da recuperare resterebbe fuori dal rilascio
-  if (hasMissingPull(instanceId)) return "not_done";
+  if (hasMissingPull(instanceId)) return only("not_done");
   const [instance] = await db.select().from(teamInstancesTable).where(eq(teamInstancesTable.id, instanceId)).limit(1);
-  if (!instance) return "none";
+  if (!instance) return only("none");
   // Un lavoro rimandato indietro (rifiuto o rilascio non riuscito) lo richiude solo il capo, dopo le correzioni
-  if (!opts.fromLead && (work.rejectionNote !== null || !(await workFinished(instance, work.id)))) return "not_done";
+  if (!opts.fromLead && (work.rejectionNote !== null || !(await workFinished(instance, work)))) return only("not_done");
   const [{ merged } = { merged: 0 }] = await db
     .select({ merged: sql<number>`count(*)::int` })
     .from(teamCodeTasksTable)
@@ -251,19 +305,27 @@ export async function closeWorkIfDone(instanceId: number, opts: { fromLead?: boo
     else await emitEvent({ instanceId, type: "lavoro_finito", bulletin: (opts.bulletin ?? `Lavoro ${work.number}: compiti finiti`).slice(0, 300) }, tx);
     return true;
   });
-  if (!won) return "already";
+  if (!won) return only("already");
   logger.info({ instanceId, work: work.number, merged }, abandon ? "Lavoro abbandonato" : "Lavoro chiuso");
   if (abandon) {
     notifyWorkChanged(instanceId);
-    return "abandoned";
+    return only("abandoned");
   }
-  await ensureReleaseItem(work.id);
+  const release = await ensureReleaseItem(work.id);
   notifyWorkChanged(instanceId);
-  return "closed";
+  return { result: "closed", release };
 }
 
-/** Nessun compito di chi scrive codice in corso, compiti con codice del PLAN approvato finiti, nessuna PR del lavoro aperta. */
-async function workFinished(instance: TeamInstanceRow, workId: number): Promise<boolean> {
+/**
+ * Chiusura automatica (sorveglianza): solo un lavoro riuscito per intero. Nessun compito di chi scrive codice in corso,
+ * nessuna PR del lavoro aperta, e ogni compito con codice del PLAN approvato è `done` con la PR unita: un compito
+ * `blocked`, `failed` o `planned`, una PR chiusa senza merge o un compito finito senza PR lasciano la decisione al capo
+ * (che può stare riprovando). Vale la riga unita in questo lavoro o in uno precedente della squadra (i compiti dei lavori
+ * già rilasciati restano nel PLAN), ma almeno una PR deve essere unita in questo lavoro: senza, non c'è nulla da portare in
+ * produzione e l'abbandono lo decide il capo. Con un ruolo in lettura serve anche la revisione (`reviewedAfterLastMerge`),
+ * e in ogni caso nessun turno del capo in coda o in corso.
+ */
+async function workFinished(instance: TeamInstanceRow, work: TeamWork): Promise<boolean> {
   const writers = instance.roles.filter((r) => codeWrites(r.code ?? "none")).map((r) => r.key);
   if (writers.length === 0) return false;
   const [busy] = await db
@@ -275,7 +337,7 @@ async function workFinished(instance: TeamInstanceRow, workId: number): Promise<
   const [open] = await db
     .select({ id: teamCodeTasksTable.id })
     .from(teamCodeTasksTable)
-    .where(and(eq(teamCodeTasksTable.workId, workId), eq(teamCodeTasksTable.prState, "open")))
+    .where(and(eq(teamCodeTasksTable.workId, work.id), eq(teamCodeTasksTable.prState, "open")))
     .limit(1);
   if (open) return false;
   const approved = await getApprovedPlan(instance.id);
@@ -283,24 +345,85 @@ async function workFinished(instance: TeamInstanceRow, workId: number): Promise<
   const current = await getPlan(instance.id);
   const status = new Map(current.tasks.map((t) => [t.id, t.status]));
   const codeTasks = approved.tasks.filter((t) => writers.includes(t.roleKey));
-  return codeTasks.length > 0 && codeTasks.every((t) => ["done", "blocked", "failed"].includes(status.get(t.id) ?? "planned"));
+  if (codeTasks.length === 0 || !codeTasks.every((t) => status.get(t.id) === "done")) return false;
+  const merged = await db
+    .select({ planTaskId: teamCodeTasksTable.planTaskId, workId: teamCodeTasksTable.workId })
+    .from(teamCodeTasksTable)
+    .where(and(eq(teamCodeTasksTable.instanceId, instance.id), eq(teamCodeTasksTable.prState, "merged")));
+  const mergedIn = new Map(merged.map((m) => [m.planTaskId, m.workId]));
+  if (!codeTasks.every((t) => mergedIn.has(t.id))) return false;
+  if (!codeTasks.some((t) => mergedIn.get(t.id) === work.id)) return false;
+  if (!(await reviewedAfterLastMerge(instance, work.id))) return false;
+  // Il capo ha ancora qualcosa da leggere (l'esito dell'ultima PR o della revisione, che può chiedere una correzione): la
+  // chiusura automatica aspetta la fine del suo turno. Se poi non assegna nulla e non chiude, chiude la sorveglianza.
+  const [turn] = await db
+    .select({ id: teamTurnsTable.id })
+    .from(teamTurnsTable)
+    .where(and(eq(teamTurnsTable.instanceId, instance.id), inArray(teamTurnsTable.status, ["queued", "running"])))
+    .limit(1);
+  return turn === undefined;
+}
+
+/**
+ * Revisione prima della chiusura automatica: se la squadra ha un ruolo non capo con il codice in lettura, serve un suo
+ * compito `done` creato dopo l'ultima PR unita del lavoro (una revisione più vecchia non ha visto tutto il lavoro). Il
+ * momento del merge è `updated_at` della riga `merged` più recente del lavoro: lo scrive la sorveglianza quando vede la PR
+ * unita, e la riga resta com'è finché il compito non viene rieseguito. Quel valore viene dall'orologio del processo (in
+ * UTC), `created_at` del compito dall'orologio del DB (`now()` nel fuso della sessione): il confronto avviene nel DB dopo
+ * aver portato il primo nel fuso della sessione (su Neon, in UTC, non cambia nulla). Resta lo scarto di qualche secondo tra
+ * i due orologi: una revisione richiede un turno del capo e un compito, quindi minuti. Senza ruoli in lettura non si
+ * aspetta nulla.
+ */
+async function reviewedAfterLastMerge(instance: TeamInstanceRow, workId: number): Promise<boolean> {
+  const readers = instance.roles.filter((r) => !r.isLead && (r.code ?? "none") === "read").map((r) => r.key);
+  if (readers.length === 0) return true;
+  const lastMerge = sql`(select max(${teamCodeTasksTable.updatedAt}) from ${teamCodeTasksTable} where ${teamCodeTasksTable.workId} = ${workId} and ${teamCodeTasksTable.prState} = 'merged')`;
+  const [row] = await db
+    .select({ id: teamTasksTable.id })
+    .from(teamTasksTable)
+    .where(
+      and(
+        eq(teamTasksTable.instanceId, instance.id),
+        inArray(teamTasksTable.roleKey, readers),
+        eq(teamTasksTable.status, "done"),
+        sql`${teamTasksTable.createdAt} >= (${lastMerge} at time zone 'UTC')::timestamp`,
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
 }
 
 /**
  * Lavoro `awaiting_release` senza voce: sposta il branch di prova dell'App alla testa del lavoro (solo se il nome è ancora
  * valido, ricontrollato qui) con l'evento `lavoro_in_prova`, poi accoda la voce `release` all'utente che ha attivato la
- * squadra. Una coda piena lascia il lavoro com'è: la sorveglianza riprova al giro dopo.
+ * squadra. Restituisce l'esito vero (`ReleaseItemResult`). Una voce che non si accoda (coda piena, accesso al repository
+ * perso, GitHub che non risponde) lascia il lavoro com'è e la sorveglianza riprova al giro dopo: `release_blocked_since`
+ * ricorda da quando, e dopo `RELEASE_BLOCKED_NOTIFY_MS` un evento `bloccato` col motivo fisso avvisa l'utente, una volta
+ * sola (`release_blocked_notified`); quando la voce entra in coda i due campi si azzerano. `now` serve ai test.
  */
-export async function ensureReleaseItem(workId: number): Promise<void> {
+export async function ensureReleaseItem(workId: number, now: Date = new Date()): Promise<ReleaseItemResult> {
   const [work] = await db.select().from(teamWorksTable).where(eq(teamWorksTable.id, workId)).limit(1);
-  if (!work || work.status !== "awaiting_release" || work.pendingActionId !== null) return;
+  if (!work || work.status !== "awaiting_release") return "not_ready";
+  if (work.pendingActionId !== null) return "already";
   const [instance] = await db.select().from(teamInstancesTable).where(eq(teamInstancesTable.id, work.instanceId)).limit(1);
-  if (!instance || instance.activatedBy === null) return;
+  if (!instance) return "not_ready";
+  const blocked = async (result: ReleaseBlock): Promise<ReleaseBlock> => {
+    await trackReleaseBlock(work, result, now);
+    return result;
+  };
+  // Senza chi ha attivato la squadra non c'è né l'installazione né il destinatario della voce (`workRepo` dà null)
   const repo = await workRepo(instance);
-  if (!repo) return;
-  const head = (await getBranchHead(repo.ref, work.branch)) ?? work.headSha ?? work.baseSha;
-  // Il branch di prova non è mai il base del lavoro né il base attuale dell'App (che può essere cambiato a metà lavoro)
-  const currentBase = repo.sourceBranch ?? (await getDefaultBranch(repo.ref));
+  if (!repo || instance.activatedBy === null) return blocked("no_access");
+  let head: string;
+  let currentBase: string;
+  try {
+    head = (await getBranchHead(repo.ref, work.branch)) ?? work.headSha ?? work.baseSha;
+    // Il branch di prova non è mai il base del lavoro né il base attuale dell'App (che può essere cambiato a metà lavoro)
+    currentBase = repo.sourceBranch ?? (await getDefaultBranch(repo.ref));
+  } catch (err) {
+    logger.warn({ instanceId: instance.id, work: work.number, errName: err instanceof Error ? err.name : "Error" }, "Voce Porta in produzione non accodata: GitHub non letto");
+    return blocked("github_error");
+  }
   let staging =
     repo.stagingBranch !== null && checkStagingBranch(repo.stagingBranch, work.baseBranch) === null && checkStagingBranch(repo.stagingBranch, currentBase) === null
       ? { branch: repo.stagingBranch, url: repo.stagingUrl }
@@ -347,26 +470,33 @@ export async function ensureReleaseItem(workId: number): Promise<void> {
     review: await reviewOutcome(instance, work),
     postScripts: work.postScripts,
   };
-  const queuedItem = await db.transaction(async (tx) => {
+  const activatedBy = instance.activatedBy;
+  const outcome = await db.transaction(async (tx): Promise<ReleaseItemResult> => {
     const [locked] = await tx.select().from(teamWorksTable).where(eq(teamWorksTable.id, work.id)).for("update").limit(1);
-    if (!locked || locked.status !== "awaiting_release" || locked.pendingActionId !== null) return false;
+    if (!locked || locked.status !== "awaiting_release") return "not_ready";
+    if (locked.pendingActionId !== null) return "already";
     const queued = await enqueueReleaseItem(
-      { userId: instance.activatedBy!, instanceId: instance.id, recipient: work.repo, summary: `Porta in produzione il lavoro ${work.number} di ${instance.name}`, detail },
+      { userId: activatedBy, instanceId: instance.id, recipient: work.repo, summary: `Porta in produzione il lavoro ${work.number} di ${instance.name}`, detail },
       tx,
     );
     if (!queued.ok) {
       logger.warn({ instanceId: instance.id, work: work.number }, "Voce Porta in produzione non accodata: coda piena");
-      return false;
+      return "queue_full";
     }
     const [item] = await tx
       .select({ id: pendingActionsTable.id })
       .from(pendingActionsTable)
-      .where(and(eq(pendingActionsTable.userId, instance.activatedBy!), eq(pendingActionsTable.number, queued.number)))
+      .where(and(eq(pendingActionsTable.userId, activatedBy), eq(pendingActionsTable.number, queued.number)))
       .limit(1);
-    await tx.update(teamWorksTable).set({ pendingActionId: item!.id, headSha: head, updatedAt: new Date() }).where(eq(teamWorksTable.id, work.id));
-    return true;
+    // Voce in coda: il conto dei tentativi falliti riparte da zero
+    await tx
+      .update(teamWorksTable)
+      .set({ pendingActionId: item!.id, headSha: head, releaseBlockedSince: null, releaseBlockedNotified: false, updatedAt: new Date() })
+      .where(eq(teamWorksTable.id, work.id));
+    return "queued";
   });
-  if (!queuedItem) return;
+  if (outcome === "queue_full") return blocked("queue_full");
+  if (outcome !== "queued") return outcome;
   notifyWorkChanged(instance.id);
   // Collaudo della testa del lavoro: un errore non tocca la voce, già in coda. Import dinamico: il collaudo dipende da release.ts,
   // che dipende da questo modulo
@@ -376,6 +506,32 @@ export async function ensureReleaseItem(workId: number): Promise<void> {
   } catch (err) {
     logger.error({ instanceId: instance.id, work: work.number, errName: err instanceof Error ? err.name : "Error" }, "Collaudo del lavoro non richiesto");
   }
+  return "queued";
+}
+
+/**
+ * Tentativo fallito di accodare «Porta in produzione»: al primo si segna da quando (`release_blocked_since`); passati
+ * `RELEASE_BLOCKED_NOTIFY_MS` un evento `bloccato` col motivo fisso, una volta sola (UPDATE condizionato di
+ * `release_blocked_notified`, nella stessa transazione dell'evento). Vale solo finché il lavoro aspetta ancora la voce.
+ */
+async function trackReleaseBlock(work: TeamWork, result: ReleaseBlock, now: Date): Promise<void> {
+  const waiting = and(eq(teamWorksTable.id, work.id), eq(teamWorksTable.status, "awaiting_release"), isNull(teamWorksTable.pendingActionId));
+  if (work.releaseBlockedSince === null) {
+    await db.update(teamWorksTable).set({ releaseBlockedSince: now }).where(and(waiting, isNull(teamWorksTable.releaseBlockedSince)));
+    return;
+  }
+  if (work.releaseBlockedNotified || now.getTime() - work.releaseBlockedSince.getTime() < RELEASE_BLOCKED_NOTIFY_MS) return;
+  const notified = await db.transaction(async (tx) => {
+    const [w] = await tx
+      .update(teamWorksTable)
+      .set({ releaseBlockedNotified: true })
+      .where(and(waiting, eq(teamWorksTable.releaseBlockedNotified, false)))
+      .returning({ id: teamWorksTable.id });
+    if (!w) return false;
+    await emitEvent({ instanceId: work.instanceId, type: "bloccato", bulletin: WORK_MESSAGES.releaseBlocked(work.number, RELEASE_BLOCK_REASONS[result]).slice(0, 300) }, tx);
+    return true;
+  });
+  if (notified) logger.info({ instanceId: work.instanceId, work: work.number, result }, "Voce Porta in produzione non accodata: utente avvisato");
 }
 
 /** Esito dell'ultima revisione del lavoro: compito finito di un ruolo con il codice in lettura, creato dopo l'apertura del lavoro. */

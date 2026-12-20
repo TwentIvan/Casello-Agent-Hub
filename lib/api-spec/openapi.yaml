@@ -14509,11 +14509,13 @@ components:
         `unknown` è un motivo salvato che la risposta non sa descrivere (tipo nuovo o campi non validi): `originalType`
         ne riporta il tipo, così l'attività si legge comunque. `source` (solo `request`) dice chi ha scritto il testo:
         `user` un messaggio dell'utente al capo, `system` un testo generato da Botcave; assente nei turni più vecchi.
+        `retry` è il ritento automatico dopo un turno fallito per un errore temporaneo, `nudge` il sollecito automatico
+        a una squadra ferma (compiti pronti o lavoro aperto, e nessuno al lavoro).
       required: [type]
       properties:
         type:
           type: string
-          enum: [request, task_finished, decision, activation, restart, ci_finished, pr_closed, merge_failed, release_failed, unknown]
+          enum: [request, task_finished, decision, activation, restart, ci_finished, pr_closed, merge_failed, release_failed, retry, nudge, unknown]
         originalType:
           type: string
         text:

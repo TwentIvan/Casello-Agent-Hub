@@ -95,8 +95,10 @@ export const WORK_INSTRUCTION = [
   "- Lavoro su branch unico: i compiti con codice lavorano sul branch del lavoro (botcave/lavoro-…); ogni compito parte dalla sua testa e la sua PR la unisce Botcave su quel branch quando la CI è verde (motivo pr_closed). Un compito con codice alla volta: assegna il successivo solo dopo il pr_closed del precedente.",
   "- Un compito con codice è finito solo con la PR unita sul branch del lavoro. Con la CI rossa riassegnalo: riparte dallo stesso branch. Senza CI il compito resta bloccato: segnala all'utente con `segnala` di aggiungere un workflow che giri sui branch botcave/**, e non dichiararlo mai pronto.",
   "- Nel PLAN ogni compito con codice ha `pr` con numero, stato e CI: leggilo prima di dire all'utente perché un compito è fermo. Una CI caduta per la rete o il runner la rilancia Botcave una volta: aspetta l'esito. Se un compito riassegnato finisce senza commit nuovi e la sua CI resta rossa, la CI non riparte da sola: segnala all'utente con `segnala` la PR e il motivo, non aspettare in silenzio.",
-  "- Se c'è un ruolo con il codice in lettura, prima di chiudere assegnagli la revisione del branch del lavoro.",
+  "- Se c'è un ruolo con il codice in lettura, dopo l'ultima PR unita assegnagli la revisione del branch del lavoro: la chiusura automatica aspetta un suo compito finito creato dopo l'ultimo merge, e il suo esito entra nella voce «Porta in produzione». Se la revisione trova problemi, assegna la correzione prima di chiudere.",
   "- Quando i compiti con codice sono finiti e le loro PR sono unite nel lavoro (evento «PR #n unita», non basta «CI verde») chiama `chiudi_lavoro` una volta sola: Botcave mette il lavoro sulla versione di prova e chiede all'utente «Porta in produzione». Il merge sul branch base lo decide solo l'utente.",
+  "- Il lavoro si chiude da solo soltanto quando tutti i compiti con codice del PLAN sono `done` con la PR unita. Se un compito con codice è `blocked` o `failed`, una PR è stata chiusa senza merge o nessuna PR è stata unita, Botcave non chiude nulla: decidi tu, riassegnando il compito oppure chiamando `chiudi_lavoro` per mandare in prova solo ciò che è unito (senza PR unite il lavoro viene abbandonato).",
+  "- Se `chiudi_lavoro` risponde che la voce non è ancora in «Da confermare», non richiamarlo: Botcave riprova da solo e avvisa l'utente nel bollettino.",
   "- Se l'utente rifiuta «Porta in produzione» con una nota o il rilascio non riesce, il lavoro torna aperto: correggi con compiti nuovi sul branch del lavoro (proponi_piano se servono compiti nuovi), poi `chiudi_lavoro` di nuovo.",
 ].join("\n");
 
@@ -290,11 +292,32 @@ export function decisionMessages(reason: Extract<TeamTurnReason, { type: "decisi
  * turno `proponi_piano` non riscrive un PLAN approvato.
  */
 export function decisionOnlyTurn(reasons: TeamTurnReason[]): boolean {
-  return reasons.length > 0 && reasons.every((r) => r.type === "decision" && (r.outcome === "approved" || !r.note));
+  // Il ritento automatico non porta indicazioni nuove: il turno resta quello dei motivi che riporta
+  const own = reasons.filter((r) => r.type !== "retry");
+  return own.length > 0 && own.every((r) => r.type === "decision" && (r.outcome === "approved" || !r.note));
 }
 
-/** Motivi del turno come messaggi `user` separati: richieste e note dell'utente non entrano mai nel prompt di sistema. */
-async function reasonMessages(instanceId: number, reasons: TeamTurnReason[], plan: PlanView): Promise<string[]> {
+/** Novità del ritento automatico dopo un turno fallito per un errore temporaneo (vedi `turn-retry.ts`). */
+export const RETRY_REASON_MESSAGE = "Novità: il turno precedente non è partito per un errore temporaneo. Riprendi da dove eri.";
+
+/** Novità del sollecito automatico a una squadra ferma (vedi `stalled.ts`). */
+export const NUDGE_REASON_MESSAGE =
+  "Novità: sollecito automatico di Botcave. Nel piano approvato ci sono compiti pronti (o un lavoro aperto senza PR da unire) e nessuno sta lavorando: assegna i compiti pronti con assegna_compito, chiudi il lavoro con chiudi_lavoro se è finito, oppure usa segnala per dire all'utente che cosa aspetti.";
+
+/** Intestazione di un messaggio dell'utente riportato da un turno interrotto dal riavvio: il capo potrebbe averlo già letto. */
+const REQUEST_MAYBE_READ =
+  "Messaggio dell'utente (arrivato prima di un riavvio di Botcave: potresti averlo già letto; se hai già risposto o agito, non ripeterti):";
+
+/**
+ * Motivi del turno come messaggi `user` separati: richieste e note dell'utente non entrano mai nel prompt di sistema.
+ * `maybeRead`: motivi riportati da un turno interrotto dal riavvio (il motivo salvato non cambia, solo il testo consegnato).
+ */
+async function reasonMessages(
+  instanceId: number,
+  reasons: TeamTurnReason[],
+  plan: PlanView,
+  maybeRead: ReadonlySet<TeamTurnReason> = new Set(),
+): Promise<string[]> {
   const out: string[] = [];
   for (const reason of reasons) {
     switch (reason.type) {
@@ -305,7 +328,13 @@ async function reasonMessages(instanceId: number, reasons: TeamTurnReason[], pla
         out.push("Novità: Botcave è stato riavviato e il lavoro in corso è stato interrotto. Controlla il PLAN e rilancia i compiti se serve.");
         break;
       case "request":
-        out.push(`Messaggio dell'utente:\n${reason.text}`);
+        out.push(`${maybeRead.has(reason) ? REQUEST_MAYBE_READ : "Messaggio dell'utente:"}\n${reason.text}`);
+        break;
+      case "retry":
+        out.push(RETRY_REASON_MESSAGE);
+        break;
+      case "nudge":
+        out.push(NUDGE_REASON_MESSAGE);
         break;
       case "task_finished": {
         const [task] = await db
@@ -361,33 +390,85 @@ interface TurnResult {
   budgetBlocked?: boolean;
 }
 
+/** Dati di un turno che servono a decidere se il capo ne ha letto i motivi. */
+export interface TurnOutcomeRow {
+  status: TeamTurnRow["status"];
+  error: string | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+}
+
+/** Turno fallito prima di arrivare al modello: 0 token registrati (tetto, modello mancante, errore del provider alla prima chiamata…). */
+export function failedBeforeModel(turn: TurnOutcomeRow): boolean {
+  return turn.status === "failed" && turn.promptTokens === 0 && turn.completionTokens === 0;
+}
+
+/** Turno chiuso all'avvio da `failInterruptedTeamWork`: `failed` «interrotto dal riavvio», token mai registrati. */
+export function interruptedByRestart(turn: TurnOutcomeRow): boolean {
+  return turn.status === "failed" && turn.promptTokens === null && turn.completionTokens === null && turn.error === TASK_MESSAGES.interrupted;
+}
+
 /**
- * Motivi dei turni precedenti falliti prima di arrivare al modello (budget, modello mancante, squadra non attivata…),
- * che il capo non ha mai letto: si risale dal turno più recente finché i turni sono `failed` con 0 token registrati.
- * Un turno arrivato al modello (o interrotto dal riavvio, con token non registrati) chiude la catena, così ogni motivo
- * è riconsegnato una volta sola, dal primo turno che raggiunge il modello. Motivi uguali si contano una volta.
+ * Motivi di un turno interrotto dal riavvio che si riportano al turno dopo: quelli che altrimenti andrebbero persi
+ * (messaggi dell'utente, note di rifiuto, merge e rilasci non riusciti). Gli altri sono notizie che il PLAN riporta già.
  */
-export async function carriedReasons(turn: TeamTurnRow): Promise<TeamTurnReason[]> {
+function survivesRestart(reason: TeamTurnReason): boolean {
+  return (
+    reason.type === "request" ||
+    (reason.type === "decision" && Boolean(reason.note)) ||
+    reason.type === "merge_failed" ||
+    reason.type === "release_failed"
+  );
+}
+
+export interface CarriedReasons {
+  reasons: TeamTurnReason[];
+  /** Motivi riportati da un turno interrotto dal riavvio: il capo potrebbe averli già letti prima dell'interruzione. */
+  interrupted: Set<TeamTurnReason>;
+}
+
+/**
+ * Motivi dei turni precedenti che il capo non ha letto (o potrebbe non aver letto): si risale dal turno più recente
+ * finché i turni sono `failed` prima del modello (0 token registrati: budget, modello mancante, squadra non attivata…;
+ * tutti i motivi) o interrotti dal riavvio (token mai registrati: solo i motivi di `survivesRestart`, segnati in
+ * `interrupted`). Qualunque altro turno chiude la catena, così ogni motivo è riconsegnato una volta sola, dal primo turno
+ * che raggiunge il modello. Motivi uguali si contano una volta.
+ */
+export async function carriedTurnReasons(turn: Pick<TeamTurnRow, "id" | "instanceId" | "reasons">): Promise<CarriedReasons> {
   const rows = await db
-    .select({ status: teamTurnsTable.status, reasons: teamTurnsTable.reasons, promptTokens: teamTurnsTable.promptTokens, completionTokens: teamTurnsTable.completionTokens })
+    .select({
+      status: teamTurnsTable.status,
+      error: teamTurnsTable.error,
+      reasons: teamTurnsTable.reasons,
+      promptTokens: teamTurnsTable.promptTokens,
+      completionTokens: teamTurnsTable.completionTokens,
+    })
     .from(teamTurnsTable)
     .where(and(eq(teamTurnsTable.instanceId, turn.instanceId), lt(teamTurnsTable.id, turn.id)))
     .orderBy(desc(teamTurnsTable.id))
     .limit(MAX_CARRIED_TURNS);
-  const chain: TeamTurnReason[][] = [];
+  const chain: { reason: TeamTurnReason; interrupted: boolean }[][] = [];
   for (const r of rows) {
-    if (r.status !== "failed" || r.promptTokens !== 0 || r.completionTokens !== 0) break;
-    chain.unshift(r.reasons);
+    if (failedBeforeModel(r)) chain.unshift(r.reasons.map((reason) => ({ reason, interrupted: false })));
+    else if (interruptedByRestart(r)) chain.unshift(r.reasons.filter(survivesRestart).map((reason) => ({ reason, interrupted: true })));
+    else break;
   }
   const seen = new Set(turn.reasons.map((r) => JSON.stringify(r)));
-  const out: TeamTurnReason[] = [];
-  for (const reason of chain.flat()) {
-    const key = JSON.stringify(reason);
+  const reasons: TeamTurnReason[] = [];
+  const interrupted = new Set<TeamTurnReason>();
+  for (const item of chain.flat()) {
+    const key = JSON.stringify(item.reason);
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push(reason);
+    reasons.push(item.reason);
+    if (item.interrupted) interrupted.add(item.reason);
   }
-  return out;
+  return { reasons, interrupted };
+}
+
+/** Solo i motivi riportati (vedi `carriedTurnReasons`). */
+export async function carriedReasons(turn: Pick<TeamTurnRow, "id" | "instanceId" | "reasons">): Promise<TeamTurnReason[]> {
+  return (await carriedTurnReasons(turn)).reasons;
 }
 
 /** Esegue il ciclo dell'agente per un turno `running`; non scrive lo stato finale. */
@@ -405,14 +486,14 @@ async function executeTurn(turn: TeamTurnRow, usage: LoopUsage): Promise<TurnRes
   const block = await teamBudgetBlock(instance.id, aiModelId);
   if (block) return { status: "failed", error: block, aiModelId, budgetBlocked: true };
 
-  // Motivi dei turni falliti prima del modello: prima dei motivi di questo turno, nell'ordine in cui sono arrivati
-  const carried = await carriedReasons(turn);
-  const allReasons = [...carried, ...turn.reasons];
+  // Motivi dei turni falliti prima del modello o interrotti dal riavvio: prima dei motivi di questo turno, nell'ordine in cui sono arrivati
+  const carried = await carriedTurnReasons(turn);
+  const allReasons = [...carried.reasons, ...turn.reasons];
   const plan = await getPlan(instance.id);
   const [skills, roleTools, reasons, attachments] = await Promise.all([
     skillTexts(instance.id, lead),
     loadRoleTools(lead.tools),
-    reasonMessages(instance.id, allReasons, plan),
+    reasonMessages(instance.id, allReasons, plan, carried.interrupted),
     listAttachments(instance.id),
   ]);
   const leadTools = lead.code === "merge" ? [...LEAD_TOOLS, MERGE_TOOL] : LEAD_TOOLS;

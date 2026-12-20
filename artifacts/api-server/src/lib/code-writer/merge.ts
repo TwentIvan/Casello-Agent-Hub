@@ -15,7 +15,7 @@ import { requestArchitectureRefresh } from "../architecture/scheduler";
 import { requestReanalysisCheck } from "../reanalysis/service";
 import { containsCommit, getBranchHead, getPullDetail, listPullFiles, markReadyForReview, mergeCommit, readCi, readFileAt, squashMerge, type PullDetail, type PullFile, type RepoRef } from "./github-git";
 import { classifyMigration, isPostMigration, MIGRATION_NAME_RE } from "../migrations/classify";
-import { codeBranch, codeErrorMessage } from "./session";
+import { codeBranch, codeErrorMessage, isTransientGithubError } from "./session";
 import { protectedPath } from "./protected-paths";
 import { WORK_MESSAGES } from "../teams/works";
 
@@ -288,6 +288,9 @@ function refusal(err: unknown): string | null {
   return codeErrorMessage(err);
 }
 
+/** Motivi che per il merge sul lavoro non sono rifiuti: la sorveglianza li ritrova da sé al giro dopo. */
+const STATE_CHANGED: ReadonlySet<string> = new Set([MERGE_MESSAGES.alreadyMerged, MERGE_MESSAGES.inProgress, MERGE_MESSAGES.teamNotActive]);
+
 /** Voce `merge` già aperta per la stessa PR (una sola alla volta). */
 async function openMergeItem(userId: number, instanceId: number, taskCodeId: number): Promise<number | null> {
   const [row] = await db
@@ -448,7 +451,8 @@ async function bringsBase(repo: RepoRef, baseBranch: string, workBranch: string,
  * CI letta dal vivo, workflow e meccanismo delle migrazioni rifiutati, migrazioni classificate) ma senza limite orario né
  * ruolo `code: merge`; gli script `-post` si uniscono e restano elencati nel lavoro per «Porta in produzione». Squash, oppure merge vero se la
  * PR porta la testa del branch base che il lavoro non ha ancora (`bringsBase`).
- * Risponde `merged`, `{refused}` con il messaggio fisso (il chiamante blocca il compito) o `skipped` (stato cambiato).
+ * Risponde `merged`, `{refused}` con il messaggio fisso (il chiamante blocca il compito) o `skipped`: stato cambiato, oppure
+ * errore temporaneo di GitHub (rete, timeout, 5xx, limite di richieste), che non è un rifiuto e si ritenta al giro dopo.
  */
 export async function mergeIntoWork(code: TeamCodeTaskRow): Promise<"merged" | "skipped" | { refused: string }> {
   if (code.workId === null) return "skipped";
@@ -475,6 +479,12 @@ export async function mergeIntoWork(code: TeamCodeTaskRow): Promise<"merged" | "
       .where(eq(teamWorksTable.id, work.id));
     return "merged";
   } catch (err) {
+    if (isTransientGithubError(err)) {
+      logger.warn({ taskCodeId: code.id, errName: err instanceof Error ? err.name : "Error" }, "Merge sul branch del lavoro rimandato: GitHub non disponibile");
+      return "skipped";
+    }
+    // Stato cambiato nel frattempo (PR già unita o chiusa, merge prenotato da un altro giro, squadra non più attiva): non è un rifiuto
+    if (err instanceof MergeRefused && STATE_CHANGED.has(err.message)) return "skipped";
     const msg = refusal(err);
     if (msg !== null) return { refused: msg };
     logger.error({ taskCodeId: code.id, errName: err instanceof Error ? err.name : "Error" }, "Merge sul branch del lavoro non riuscito");

@@ -73,7 +73,8 @@ import { SkillError } from "../lib/teams/skills";
 import { correctPlan, getPlan, markManualActionDone } from "../lib/teams/plan";
 import { saveInstanceAsTemplate } from "../lib/teams/save-as-template";
 import { TeamRuleError } from "../lib/teams/rules";
-import { TemplateError } from "../lib/teams/templates";
+import { TemplateError, getTemplate } from "../lib/teams/templates";
+import { AGENT_MERGE_DENIED, isAgentRequest, mergeGrantAllowed } from "../lib/teams/merge-guard";
 import { applyUpdates, getUpdates } from "../lib/teams/updates";
 import { teamReadiness } from "../lib/teams/readiness";
 import { listWorks } from "../lib/teams/works";
@@ -109,6 +110,21 @@ function attachmentName(raw: string): string {
   }
 }
 
+/**
+ * Vero se tra gli aggiornamenti scelti ce n'è uno che dà `code: merge` a un ruolo: il cambio del campo «codice» verso
+ * `merge`, o un ruolo nuovo che nel modello corrente unisce.
+ */
+async function updatesGrantMerge(instanceId: number, ids: string[]): Promise<boolean> {
+  const chosen = new Set(ids);
+  const items = (await getUpdates(instanceId)).filter((item) => chosen.has(item.id));
+  if (items.some((item) => item.type === "role_changed" && item.field === "code" && item.to === "merge")) return true;
+  const added = new Set(items.filter((item) => item.type === "role_added").map((item) => item.roleKey));
+  if (added.size === 0) return false;
+  const { template } = await getInstance(instanceId);
+  if (!template) return false;
+  return (await getTemplate(template.id)).roles.some((r) => added.has(r.key) && r.code === "merge");
+}
+
 const router: IRouter = Router();
 
 router.get("/team-instances", async (req, res) => {
@@ -119,6 +135,11 @@ router.get("/team-instances", async (req, res) => {
 router.post("/team-instances", async (req, res) => {
   const body = parseRequest(CreateTeamInstanceBody, req.body);
   await guarded(res, async () => {
+    // Senza ruoli nel corpo la squadra copia quelli del modello: anche così un token d'agente non crea ruoli che uniscono
+    if (isAgentRequest(req)) {
+      const roles = body.roles ?? (body.templateId != null ? (await getTemplate(body.templateId)).roles : undefined);
+      if (!mergeGrantAllowed(req, roles, [])) throw new InstanceError(403, AGENT_MERGE_DENIED);
+    }
     res.status(201).json(CreateTeamInstanceResponse.parse(await createInstance(currentUserId(req), body)));
   });
 });
@@ -134,6 +155,9 @@ router.put("/team-instances/:id", async (req, res) => {
   const { id } = parseRequest(SaveTeamInstanceParams, req.params);
   const body = parseRequest(SaveTeamInstanceBody, req.body);
   await guarded(res, async () => {
+    if (isAgentRequest(req) && !mergeGrantAllowed(req, body.roles, (await getInstance(id)).roles)) {
+      throw new InstanceError(403, AGENT_MERGE_DENIED);
+    }
     res.json(SaveTeamInstanceResponse.parse(await saveInstance(currentUserId(req), id, body)));
   });
 });
@@ -224,6 +248,7 @@ router.post("/team-instances/:id/updates/apply", async (req, res) => {
     return;
   }
   await guarded(res, async () => {
+    if (isAgentRequest(req) && (await updatesGrantMerge(id, ids))) throw new InstanceError(403, AGENT_MERGE_DENIED);
     res.json(ApplyTeamInstanceUpdatesResponse.parse(await applyUpdates(currentUserId(req), id, ids)));
   });
 });

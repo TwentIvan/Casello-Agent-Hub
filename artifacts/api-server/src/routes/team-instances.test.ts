@@ -248,3 +248,90 @@ describe("route delle squadre", () => {
     expect((await api("POST", "/team-instances", body, wt)).status).toBe(201);
   });
 });
+
+describe("concessione del merge: solo l'utente", () => {
+  const DENIED = "il token non ha l'ambito per questa operazione: solo l'utente concede il merge a un ruolo";
+  const dev = (over: Record<string, unknown> = {}) => role({ key: "dev", name: "Sviluppo", isLead: false, ...over });
+  const body = (roles: unknown[]) => ({ name: "Squadra", roles, localSkills: [] });
+  const agentToken = async () => (await createApiToken(userId, "Agente", 30, ["agent"])).token;
+
+  beforeEach(async () => {
+    // Un ruolo con il codice vuole l'App collegata a GitHub tramite installazione
+    await pool.query("UPDATE apps SET source_type = 'github', source_repo = 'acme/app', source_installation_id = 77 WHERE id = $1", [appId]);
+  });
+
+  it("PUT della squadra: con il token d'agente un ruolo non riceve il merge; l'utente sì", async () => {
+    const created = await api("POST", "/team-instances", { name: "Squadra", ref: { appId, type: "wi", id: "1" }, roles: [role(), dev({ code: "write" })] });
+    expect(created.status, created.text).toBe(201);
+    const id = created.json.id;
+    const token = await agentToken();
+
+    const denied = await api("PUT", `/team-instances/${id}`, body([role(), dev({ code: "merge" })]), token);
+    expect(denied.status, denied.text).toBe(403);
+    expect(denied.json.error).toBe(DENIED);
+    // Anche sul capo
+    expect((await api("PUT", `/team-instances/${id}`, body([role({ code: "merge" }), dev({ code: "write" })]), token)).status).toBe(403);
+    expect((await api("GET", `/team-instances/${id}`)).json.roles.map((r: { code?: string }) => r.code ?? "none")).toEqual(["none", "write"]);
+    // Il resto lo salva
+    expect((await api("PUT", `/team-instances/${id}`, body([role(), dev({ code: "write", name: "Sviluppatore" })]), token)).status).toBe(200);
+
+    const granted = await api("PUT", `/team-instances/${id}`, body([role(), dev({ code: "merge" })]));
+    expect(granted.status, granted.text).toBe(200);
+    // Un ruolo che il merge l'aveva già lo tiene anche in un salvataggio dell'agente
+    const kept = await api("PUT", `/team-instances/${id}`, body([role(), dev({ code: "merge", name: "Sviluppo e merge" })]), token);
+    expect(kept.status, kept.text).toBe(200);
+    // Ma non lo riceve un ruolo nuovo, né un ruolo rinominato di chiave
+    const other = await api("PUT", `/team-instances/${id}`, body([role(), dev({ code: "merge" }), dev({ key: "dev2", name: "Altro", code: "merge" })]), token);
+    expect(other.status).toBe(403);
+  });
+
+  it("creazione: con il token d'agente niente squadra con un ruolo che unisce, né da zero né da un modello", async () => {
+    const token = await agentToken();
+    const ref = { appId, type: "wi", id: "2" };
+    const fromScratch = await api("POST", "/team-instances", { name: "S", ref, roles: [role(), dev({ code: "merge" })] }, token);
+    expect(fromScratch.status, fromScratch.text).toBe(403);
+    expect(fromScratch.json.error).toBe(DENIED);
+
+    const tpl = await api("POST", "/team-templates", { name: "Con merge", roles: [role(), dev({ code: "merge" })] });
+    expect(tpl.status, tpl.text).toBe(201);
+    expect((await api("POST", "/team-instances", { name: "S", ref, templateId: tpl.json.id }, token)).status).toBe(403);
+    // L'utente la crea; l'agente crea le squadre senza merge
+    expect((await api("POST", "/team-instances", { name: "S", ref, templateId: tpl.json.id })).status).toBe(201);
+    expect((await api("POST", "/team-instances", { name: "S2", ref, roles: [role(), dev({ code: "write" })] }, token)).status).toBe(201);
+  });
+
+  it("aggiornamenti dal modello: con il token d'agente non si applica quello che dà il merge", async () => {
+    const tpl = await api("POST", "/team-templates", { name: "Modello", roles: [role(), dev({ code: "write" })] });
+    const inst = await api("POST", "/team-instances", { name: "S", ref: { appId, type: "wi", id: "3" }, templateId: tpl.json.id });
+    expect(inst.status, inst.text).toBe(201);
+    // L'utente cambia il modello: lo sviluppatore unisce, e c'è un ruolo nuovo che unisce
+    const saved = await api("PUT", `/team-templates/${tpl.json.id}`, {
+      name: "Modello",
+      roles: [role(), dev({ code: "merge", name: "Sviluppo 2" }), dev({ key: "rel", name: "Rilascio", code: "merge" })],
+    });
+    expect(saved.status, saved.text).toBe(200);
+    const updates = (await api("GET", `/team-instances/${inst.json.id}/updates`)).json.items as { id: string }[];
+    const ids = updates.map((u) => u.id);
+    expect(ids).toEqual(expect.arrayContaining(["role_changed:dev:code", "role_changed:dev:name", "role_added:rel"]));
+    const token = await agentToken();
+    for (const id of ["role_changed:dev:code", "role_added:rel"]) {
+      const res = await api("POST", `/team-instances/${inst.json.id}/updates/apply`, { ids: [id] }, token);
+      expect(res.status, id).toBe(403);
+      expect(res.json.error).toBe(DENIED);
+    }
+    expect((await api("POST", `/team-instances/${inst.json.id}/updates/apply`, { ids: ["role_changed:dev:name"] }, token)).status).toBe(200);
+    expect((await api("POST", `/team-instances/${inst.json.id}/updates/apply`, { ids: ["role_changed:dev:code"] })).status).toBe(200);
+  });
+
+  it("modelli di squadra: con il token d'agente niente ruolo nuovo che unisce, in creazione e in modifica", async () => {
+    const token = await agentToken();
+    const created = await api("POST", "/team-templates", { name: "M", roles: [role(), dev({ code: "merge" })] }, token);
+    expect(created.status, created.text).toBe(403);
+    expect(created.json.error).toBe(DENIED);
+    const tpl = await api("POST", "/team-templates", { name: "M", roles: [role(), dev({ code: "write" })] }, token);
+    expect(tpl.status, tpl.text).toBe(201);
+    expect((await api("PUT", `/team-templates/${tpl.json.id}`, { name: "M", roles: [role(), dev({ code: "merge" })] }, token)).status).toBe(403);
+    expect((await api("PUT", `/team-templates/${tpl.json.id}`, { name: "M", roles: [role(), dev({ code: "merge" })] })).status).toBe(200);
+    expect((await api("PUT", `/team-templates/${tpl.json.id}`, { name: "M2", roles: [role(), dev({ code: "merge" })] }, token)).status).toBe(200);
+  });
+});

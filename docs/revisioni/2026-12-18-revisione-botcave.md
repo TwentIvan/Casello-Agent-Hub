@@ -22,6 +22,12 @@ Revisione dell'intero repository al commit `957d2887` (branch `main`). La revisi
 > - **Punto 5 (I26)**: funzione unica «usi di un modello» su tutte le sedi, usata dagli avvisi di dismissione, dall'eliminazione dell'account (ora blocca anche squadre e cicli attivi) e dalla prontezza delle squadre; `expiration_date` di OpenRouter letta per le sue offerte.
 > - **Punto 7, in parte**: prezzo di riserva dall'offerta OpenRouter dell'autore per i modelli senza offerta diretta (all'arricchimento, senza creare offerte finte presso il provider) e `usage.cost` di OpenRouter come costo della chiamata.
 > - **Restano**: il punto 6 (massimo di uscita, parametri accettati, ragionamento, successore, scaglioni e scrittura in cache, con l'esecutore che adatta la richiesta), il blocco dei modelli senza prezzo quando c'è un tetto (è B9), le funzioni nuove 8–11 e le proposte sulle skill.
+>
+> **Aggiornamento del 20 dicembre 2026 (CI, merge, costi).** Nel branch `feat/ci-merge-costi`:
+> - **I28**: il controllo «solo l'utente concede il merge a un ruolo» è collegato a ogni strada che scrive i ruoli (squadre, modelli di squadra, aggiornamenti dal modello).
+> - **I27**: job «Tipi e codegen» nella CI, richiesto dal deploy.
+> - **I4**: `packages: write` solo ai job che pubblicano, `persist-credentials: false` su ogni checkout. Resta che chi scrive il codice scrive anche i test che la CI esegue.
+> - **B9, in parte**: con un tetto attivo un modello senza prezzo non si usa; il costo parziale si salva come minimo noto invece di null. Restano l'indicatore `cost_partial` in console e il tetto predefinito non nullo per utenti e agenti nuovi (decisione di prodotto).
 
 ## In breve
 

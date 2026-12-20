@@ -47,7 +47,7 @@ const MAX_LOCAL_SKILLS = 100;
 
 export class InstanceError extends Error {
   constructor(
-    readonly status: 404 | 409,
+    readonly status: 403 | 404 | 409,
     message: string,
   ) {
     super(message);

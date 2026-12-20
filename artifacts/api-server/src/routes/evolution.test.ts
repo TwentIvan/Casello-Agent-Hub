@@ -99,7 +99,7 @@ beforeEach(async () => {
     .insert(aiAccountsTable)
     .values({ userId: devId, name: "Account", provider: "custom", baseUrl: "https://llm.example.com/v1", apiKeyEnc: encryptSecret("sk-x"), status: "ok" })
     .returning();
-  const [model] = await db.insert(aiModelsTable).values({ accountId: account!.id, modelId: "fake", displayName: "Fake" }).returning();
+  const [model] = await db.insert(aiModelsTable).values({ accountId: account!.id, modelId: "fake", displayName: "Fake", priceInputPerMtok: "1", priceOutputPerMtok: "2" }).returning();
   modelId = model!.id;
   const [app] = await db
     .insert(appsTable)

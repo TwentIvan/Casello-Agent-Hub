@@ -363,17 +363,18 @@ type SegmentUsage = LoopUsage;
 
 /**
  * Costo totale della run (segmenti precedenti + questo), come stringa per la colonna numeric.
- * Null se nessuna chiamata ha consumato token o se il costo è parziale: una run precedente con
- * token ma senza costo era già parziale e resta tale.
+ * Null se nessuna chiamata ha consumato token o se di nessuna si conosce il costo. Con un costo parziale (una
+ * chiamata senza prezzo o interrotta in volo, o un segmento precedente senza costo) resta il costo noto, come
+ * minimo: una run annullata non esce dalla spesa del mese.
  */
 function totalCost(run: Run, usage: SegmentUsage): string | null {
   const priorTokens = (run.promptTokens ?? 0) + (run.completionTokens ?? 0);
   const segmentTokens = usage.promptTokens + usage.completionTokens;
-  if (usage.costPartial) return null;
-  if (priorTokens > 0 && run.costUsd === null) return null;
   if (priorTokens + segmentTokens === 0) return null;
   const total = Number(run.costUsd ?? 0) + usage.costUsd;
   if (!Number.isFinite(total)) return null;
+  const partial = usage.costPartial || (priorTokens > 0 && run.costUsd === null);
+  if (partial && total === 0) return null;
   return String(Math.round(total * 1e8) / 1e8);
 }
 

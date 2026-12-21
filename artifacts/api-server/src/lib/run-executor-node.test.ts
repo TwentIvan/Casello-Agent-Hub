@@ -263,6 +263,22 @@ describe("run delegate al nodo", () => {
     expect(await getSteps(id)).toHaveLength(0);
   });
 
+  it("«Annulla» arrivato all'altro processo durante il turno: la chiamata successiva non si esegue, turno cancelled, run resta cancelled", async () => {
+    await markNodeReady();
+    const id = await seedRun([GET_ITEM]);
+    const running = startRun(id);
+    const pkg = await claim();
+    // Annullamento scritto da un altro processo: l'interruttore in memoria di questo processo non scatta
+    await db.update(runsTable).set({ status: "cancelled", errorMessage: "Annullata dall'utente.", finishedAt: new Date() }).where(eq(runsTable.id, id));
+    const text = await turnEntry(pkg.id)!.dispatch({ id: "c1", name: "get_item", arguments: JSON.stringify({ id: "42" }) });
+    expect(JSON.parse(text)).toMatchObject({ ok: false });
+    await running;
+    expect(appRequests).toHaveLength(0);
+    const [turn] = await db.select().from(nodeTurnsTable);
+    expect(turn!.status).toBe("cancelled");
+    expect(await getRun(id)).toMatchObject({ status: "cancelled", errorMessage: "Annullata dall'utente.", output: null });
+  });
+
   it("nodo offline con ripiego: ciclo cloud sul ripiego, passo «Claude Code non disponibile», ai_model_id = ripiego", async () => {
     const fallbackId = await seedFallback();
     const id = await seedRun([GET_ITEM]);

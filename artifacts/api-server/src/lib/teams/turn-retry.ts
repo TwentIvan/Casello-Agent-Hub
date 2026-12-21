@@ -67,11 +67,15 @@ export function isTransientTurnError(error: string | null): boolean {
 export type RetryTurnRow = Pick<TeamTurnRow, "id" | "status" | "error" | "reasons" | "promptTokens" | "completionTokens" | "finishedAt">;
 
 /**
- * Turno fallito senza token registrati: prima del modello (0) o interrotto dal riavvio (null). Per un turno delegato
- * a Claude Code 0 token non basta a dire che il capo non ha agito: chi ritenta controlla anche i passi (`turnCalledTools`).
+ * Turno fallito senza token registrati: prima del modello (0) o interrotto dal riavvio. Un turno interrotto conta
+ * comunque: da quando token e costo si scrivono dopo ogni chiamata al modello (B1, punto 4) può averne, mentre prima
+ * restavano null. Per un turno delegato a Claude Code o interrotto 0 token non basta a dire che il capo non ha agito:
+ * chi ritenta controlla anche i passi (`turnCalledTools`).
  */
-export function failedWithoutTokens(turn: Pick<RetryTurnRow, "status" | "promptTokens" | "completionTokens">): boolean {
-  return turn.status === "failed" && (turn.promptTokens ?? 0) === 0 && (turn.completionTokens ?? 0) === 0;
+export function failedWithoutTokens(turn: Pick<RetryTurnRow, "status" | "error" | "promptTokens" | "completionTokens">): boolean {
+  if (turn.status !== "failed") return false;
+  if (turn.error === TASK_MESSAGES.interrupted) return true;
+  return (turn.promptTokens ?? 0) === 0 && (turn.completionTokens ?? 0) === 0;
 }
 
 const isRetry = (turn: Pick<RetryTurnRow, "reasons">) => turn.reasons.some((r) => r.type === "retry");

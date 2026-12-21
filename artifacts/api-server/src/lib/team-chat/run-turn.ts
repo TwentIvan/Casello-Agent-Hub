@@ -2,7 +2,7 @@
 // strumenti della squadra. `startTeamChatTurn` risponde subito con il messaggio dell'utente e lancia il turno in
 // background. Nei log solo id e conteggi: mai il contenuto dei messaggi.
 
-import { and, asc, eq, inArray, isNull, lt, notInArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import {
   db,
   teamChatConversationsTable,
@@ -13,6 +13,7 @@ import {
   type TeamChatMessage,
 } from "@workspace/db";
 import { logger } from "../logger";
+import { filterIdCondition } from "../live-work";
 import { trackTurn, type StaleTurnFilter } from "../stale-turns";
 import { ProviderError } from "../ai/discovery";
 import { ModelAccessError, resolveModel } from "../ai/executor";
@@ -343,7 +344,7 @@ async function closeInterruptedTeamChatTurns(filter?: StaleTurnFilter): Promise<
         and(
           eq(teamChatConversationsTable.turnStatus, "running"),
           filter ? lt(teamChatConversationsTable.updatedAt, filter.olderThan) : undefined,
-          filter && filter.exclude.length > 0 ? notInArray(teamChatConversationsTable.id, filter.exclude) : undefined,
+          filterIdCondition(teamChatConversationsTable.id, filter),
         ),
       )
       .returning({ id: teamChatConversationsTable.id });

@@ -23,6 +23,13 @@ export function releaseAnalysisAbort(id: number): void {
   controllers.delete(id);
 }
 
+/** Ferma tutte le analisi di questo processo (spegnimento); restituisce quante erano. */
+export function abortAllAnalyses(): number {
+  const all = [...controllers.values()];
+  for (const c of all) c.abort();
+  return all.length;
+}
+
 /** Analisi in esecuzione in questo processo: la pulizia del lavoro interrotto non le tocca. */
 export function liveAnalysisIds(): number[] {
   return [...controllers.keys()];

@@ -9,8 +9,8 @@
 // testo generico in italiano.
 
 import { setTimeout as sleep } from "node:timers/promises";
-import { and, desc, eq, inArray, lt, notInArray, sql } from "drizzle-orm";
-import type { StaleWorkFilter } from "../live-work";
+import { and, desc, eq, inArray, lt, sql } from "drizzle-orm";
+import { filterIdCondition, type StaleWorkFilter } from "../live-work";
 import { APIConnectionTimeoutError } from "openai";
 import type { ChatCompletionMessageParam, ChatCompletionTool } from "openai/resources/chat/completions";
 import {
@@ -789,7 +789,7 @@ export async function failInterruptedAnalyses(filter?: StaleWorkFilter): Promise
         eq(analysesTable.executor, "cloud"),
         inArray(analysesTable.status, ["queued", "running"]),
         filter ? lt(analysesTable.createdAt, filter.olderThan) : undefined,
-        filter && filter.exclude.length > 0 ? notInArray(analysesTable.id, filter.exclude) : undefined,
+        filterIdCondition(analysesTable.id, filter),
       ),
     )
     .returning({ id: analysesTable.id });

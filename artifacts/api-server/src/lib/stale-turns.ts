@@ -54,6 +54,13 @@ export function liveTurnId(kind: ChatTurnKind, conversationId: number): number |
   return entry === undefined ? undefined : entry.turnId;
 }
 
+/** Interrompe tutti i turni di quel tipo in corso in questo processo (spegnimento); restituisce quanti erano. */
+export function abortAllTurns(kind: ChatTurnKind): number {
+  const entries = [...live[kind].values()];
+  for (const e of entries) e.controller.abort();
+  return entries.length;
+}
+
 /** Il turno della conversazione gira in questo processo. */
 export function isLiveTurn(kind: ChatTurnKind, conversationId: number): boolean {
   return live[kind].has(conversationId);
@@ -69,6 +76,8 @@ export interface StaleTurnFilter {
   olderThan: Date;
   /** Conversazioni da non toccare (turni vivi in questo processo). */
   exclude: number[];
+  /** Solo queste conversazioni: lo spegnimento del processo chiude i turni che esegue lui (`lib/shutdown.ts`). */
+  only?: number[];
 }
 
 export type StaleTurnCloser = (filter: StaleTurnFilter) => Promise<number>;

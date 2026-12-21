@@ -1333,6 +1333,56 @@ describe("annullamento: uso registrato", () => {
     expect(run.durationMs).toBeGreaterThan(0);
   });
 
+  // B1, punti 3 e 4: la riga chiusa da un altro processo (annullamento arrivato all'altro container, pulizia del lavoro
+  // interrotto) si simula con un UPDATE diretto: l'interruttore in memoria di questo processo non scatta
+  it("«Annulla» arrivato all'altro processo durante un tool: costo già nella riga, nessuna chiamata successiva, resta cancelled", async () => {
+    const id = await seedRun(GET_ITEM);
+    await linkAgent(id);
+    fake.chatReply = toolCall;
+    appDelayMs = 300;
+    const running = startWithToken(id, "t");
+    await waitFor(() => appRequests.length === 1);
+
+    // Token e costo della prima chiamata sono già nella riga, prima della fine della run
+    let run = await getRun(id);
+    expect(run.status).toBe("running");
+    expect(run.promptTokens).toBe(1000);
+    expect(Number(run.costUsd)).toBeCloseTo(0.002, 8);
+
+    await db.update(runsTable).set({ status: "cancelled", errorMessage: RUN_CANCELLED_MESSAGE, finishedAt: new Date() }).where(eq(runsTable.id, id));
+    await running;
+
+    run = await getRun(id);
+    expect(fake.requests.filter((r) => r.path === "/v1/chat/completions")).toHaveLength(1);
+    expect(run.status).toBe("cancelled");
+    expect(run.errorMessage).toBe(RUN_CANCELLED_MESSAGE);
+    expect(run.output).toBeNull();
+    expect(run.promptTokens).toBe(1000);
+    expect(run.completionTokens).toBe(500);
+    expect(Number(run.costUsd)).toBeCloseTo(0.002, 8);
+    expect(run.costPartial).toBe(false);
+  });
+
+  it("chiusa dalla pulizia di un altro processo durante la chiamata al modello: le chiamate della risposta non si eseguono, esito intatto, costo registrato", async () => {
+    const id = await seedRun(GET_ITEM);
+    await linkAgent(id);
+    fake.chatReply = toolCall;
+    fake.delayMs = 300;
+    const running = startWithToken(id, "t");
+    await waitFor(() => fake.requests.filter((r) => r.path === "/v1/chat/completions").length === 1);
+
+    await db.update(runsTable).set({ status: "failed", errorMessage: "Esecuzione interrotta dal riavvio del server.", finishedAt: new Date() }).where(eq(runsTable.id, id));
+    await running;
+
+    const run = await getRun(id);
+    expect(appRequests).toHaveLength(0);
+    expect(fake.requests.filter((r) => r.path === "/v1/chat/completions")).toHaveLength(1);
+    expect(run.status).toBe("failed");
+    expect(run.errorMessage).toBe("Esecuzione interrotta dal riavvio del server.");
+    expect(run.promptTokens).toBe(1000);
+    expect(Number(run.costUsd)).toBeCloseTo(0.002, 8);
+  });
+
   it("run pending annullata prima dell'avvio: startRun esce senza lanciare", async () => {
     const id = await seedRun(GET_ITEM);
     await cancelRun(id);

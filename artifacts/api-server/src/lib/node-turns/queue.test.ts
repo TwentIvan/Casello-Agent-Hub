@@ -5,8 +5,9 @@ import { db, nodeTurnsTable, pool } from "@workspace/db";
 import { queueSample, seedNodeTurnSetup, type NodeTurnSetup } from "../../../test/node-turn-fixture";
 import { deleteNode, disableNode, regenerateNodeToken } from "../nodes/nodes";
 import { claimTurn, reportTurn } from "./protocol";
-import { cancelTurn, turnByToken, waitTurn } from "./queue";
-import { failInterruptedNodeTurns, sweepNodeTurns } from "./sweeper";
+import { cancelTurn, forgetPendingToken, turnByToken, waitTurn } from "./queue";
+import { registerTurn, unregisterTurn } from "./registry";
+import { cancelOwnedNodeTurns, failInterruptedNodeTurns, sweepNodeTurns } from "./sweeper";
 
 // Coda dei turni delegati al nodo: accodamento, attesa dell'esito, annullamento, scadenze e pulizie (orologio esplicito).
 
@@ -149,21 +150,82 @@ describe("sweepNodeTurns", () => {
 });
 
 describe("failInterruptedNodeTurns", () => {
-  it("queued e running → failed restart; poi il report è rifiutato e il token non vale", async () => {
+  // Durante un deploy il container precedente è ancora acceso e serve i suoi turni: l'avvio non li tocca, chiude solo
+  // quelli che nessun processo vivo può più servire (stesse regole del controllo ogni 5 s, con il codice `restart`).
+  it("turni aperti e recenti (forse del container precedente) restano; il report del nodo vale ancora", async () => {
     const running = await queueSample(setup);
     const pkg = await claimTurn(setup.nodeId, 0);
     expect(pkg?.id).toBe(running.turnId);
-    expect(await turnByToken(running.turnToken)).toEqual({ id: running.turnId, userId: setup.userId });
     const queued = await queueSample(setup);
+    forgetPendingToken(queued.turnId);
     const done = await queueSample(setup);
     await cancelTurn(done.turnId);
 
-    expect(await failInterruptedNodeTurns()).toBe(2);
-    expect(await turnRow(running.turnId)).toMatchObject({ status: "failed", errorCode: "restart", package: null });
-    expect(await turnRow(queued.turnId)).toMatchObject({ status: "failed", errorCode: "restart" });
+    expect(await failInterruptedNodeTurns()).toBe(0);
+    expect((await turnRow(running.turnId)).status).toBe("running");
+    expect((await turnRow(queued.turnId)).status).toBe("queued");
     expect((await turnRow(done.turnId)).status).toBe("cancelled");
-    await expect(reportTurn(setup.nodeId, running.turnId, { leaseToken: pkg!.leaseToken, status: "done", content: "tardi" })).rejects.toMatchObject({ status: 409 });
-    expect(await turnByToken(running.turnToken)).toBeNull();
+    expect(await turnByToken(running.turnToken)).toEqual({ id: running.turnId, userId: setup.userId });
+    await reportTurn(setup.nodeId, running.turnId, { leaseToken: pkg!.leaseToken, status: "done", content: "ok" });
+    expect((await turnRow(running.turnId)).status).toBe("done");
+  });
+
+  it("lease scaduta, oltre il tempo massimo o in coda oltre la scadenza della presa → failed restart; poi il report è rifiutato", async () => {
+    const lost = await queueSample(setup);
+    const lostPkg = (await claimTurn(setup.nodeId, 0))!;
+    const overdue = await queueSample(setup, { timeoutMs: 300_000 });
+    await claimTurn(setup.nodeId, 0);
+    await db.update(nodeTurnsTable).set({ leaseExpiresAt: new Date(Date.now() + DAY) }).where(eq(nodeTurnsTable.id, overdue.turnId));
+    // Sposto all'indietro la presa: il turno è oltre timeoutMs + 60 s
+    await db.update(nodeTurnsTable).set({ claimedAt: new Date(Date.now() - 400 * SEC) }).where(eq(nodeTurnsTable.id, overdue.turnId));
+    await db.update(nodeTurnsTable).set({ leaseExpiresAt: new Date(Date.now() - SEC) }).where(eq(nodeTurnsTable.id, lost.turnId));
+    const stale = await queueSample(setup);
+    forgetPendingToken(stale.turnId);
+    await db.update(nodeTurnsTable).set({ createdAt: new Date(Date.now() - 11 * 60 * SEC) }).where(eq(nodeTurnsTable.id, stale.turnId));
+    const fresh = await queueSample(setup);
+
+    expect(await failInterruptedNodeTurns()).toBe(3);
+    expect(await turnRow(lost.turnId)).toMatchObject({ status: "failed", errorCode: "restart", package: null });
+    expect(await turnRow(overdue.turnId)).toMatchObject({ status: "failed", errorCode: "restart" });
+    expect(await turnRow(stale.turnId)).toMatchObject({ status: "failed", errorCode: "restart" });
+    expect((await turnRow(fresh.turnId)).status).toBe("queued");
+    await expect(reportTurn(setup.nodeId, lost.turnId, { leaseToken: lostPkg.leaseToken, status: "done", content: "tardi" })).rejects.toMatchObject({ status: 409 });
+    expect(await turnByToken(lost.turnToken)).toBeNull();
+  });
+});
+
+describe("cancelOwnedNodeTurns", () => {
+  it("chiude cancelled solo i turni di questo processo (in coda o in attesa nel registro), non quelli dell'altro", async () => {
+    const own = await queueSample(setup);
+    const ownRunning = await queueSample(setup);
+    // Il secondo turno proprio è già preso: non è più tra i token in memoria, resta nel registro di chi attende
+    await db.update(nodeTurnsTable).set({ createdAt: new Date(Date.now() - 1_000) }).where(eq(nodeTurnsTable.id, ownRunning.turnId));
+    const pkg = await claimTurn(setup.nodeId, 0);
+    expect(pkg?.id).toBe(ownRunning.turnId);
+    registerTurn(ownRunning.turnId, { tools: [], maxCalls: 4, dispatch: async () => "{}" });
+    const foreign = await queueSample(setup);
+    forgetPendingToken(foreign.turnId);
+    try {
+      expect(await cancelOwnedNodeTurns()).toBe(2);
+      expect((await turnRow(own.turnId)).status).toBe("cancelled");
+      expect((await turnRow(ownRunning.turnId)).status).toBe("cancelled");
+      expect((await turnRow(foreign.turnId)).status).toBe("queued");
+    } finally {
+      unregisterTurn(ownRunning.turnId);
+    }
+  });
+});
+
+describe("sweepNodeTurns con due processi", () => {
+  it("non chiude i turni recenti di un altro processo (nessuna regola legata alla memoria)", async () => {
+    const running = await queueSample(setup);
+    const pkg = await claimTurn(setup.nodeId, 0);
+    expect(pkg?.id).toBe(running.turnId);
+    const queued = await queueSample(setup);
+    forgetPendingToken(queued.turnId);
+    await sweepNodeTurns(new Date(Date.now() + 5 * SEC));
+    expect((await turnRow(running.turnId)).status).toBe("running");
+    expect((await turnRow(queued.turnId)).status).toBe("queued");
   });
 });
 

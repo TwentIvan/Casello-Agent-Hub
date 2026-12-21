@@ -2,23 +2,36 @@
 // turno delegato (spec §4). Streamable HTTP stateless come /mcp, ma autenticato solo con il token `cat_…` del turno
 // (turno `running` con lease valida) e con strumenti presi dal registro in memoria: schemi JSON già pronti, quindi
 // `Server` di basso livello. Nei log solo id del turno, nome dello strumento ed esito: mai argomenti né token.
+//
+// Due processi dell'API accesi insieme (deploy): nginx può mandare una chiamata di Claude Code al processo che non ha
+// il registro del turno (il dispatcher è una funzione in memoria dell'altro, e senza un indirizzo dei processi non si
+// può inoltrare). Quel processo non risponde più 401 (Claude Code perderebbe il server per tutto il turno): risponde a
+// `tools/list` con gli strumenti salvati nel pacchetto del turno e a `tools/call` con un errore che invita a riprovare,
+// SENZA eseguire nulla (nessun doppione possibile); al tentativo successivo la chiamata può arrivare al processo giusto.
 
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import express, { type ErrorRequestHandler, type RequestHandler, type Router } from "express";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { bearerToken } from "../api-tokens";
 import { logger } from "../logger";
 import { rateLimit } from "../../middlewares/rate-limit";
-import { turnByToken } from "../node-turns/queue";
+import { savedTurnTools, turnByToken, type TurnToolDef } from "../node-turns/queue";
 import { turnEntry, type TurnEntry } from "../node-turns/registry";
 import { MCP_UNAUTHORIZED } from "./auth";
 
 /** Chiamate al minuto per turno (spec §4). */
 export const TURN_MCP_RATE_LIMIT = { limit: 60, windowMs: 60_000 } as const;
 const TURN_BODY_LIMIT = "2mb";
+
+/**
+ * Risposta di un processo che non segue il turno (deploy in corso): la chiamata non è stata eseguita da nessuno, quindi
+ * si può ripetere senza doppioni. Il limite dei tentativi copre il caso del processo che segue il turno spento di colpo.
+ */
+export const TURN_ELSEWHERE_MESSAGE =
+  "chiamata non eseguita: Botcave si sta aggiornando e la richiesta è arrivata a un'istanza che non segue questo turno. Riprova subito la stessa chiamata; se succede più di 3 volte di fila, concludi senza questo strumento.";
 const SERVER_INFO = { name: "casello-turno", version: "1.0.0" } as const;
 
 export interface McpTurnRouterOptions {
@@ -70,6 +83,34 @@ function createTurnServer(turnId: number, entry: TurnEntry): Server {
   return server;
 }
 
+const toolListing = (tools: TurnToolDef[]) =>
+  tools.map((t) => ({ name: t.name, description: t.description ?? "", inputSchema: { type: "object" as const, ...(t.parameters ?? {}) } }));
+
+/**
+ * Server per un turno valido che questo processo non segue (nessuna voce nel registro): elenca gli strumenti salvati
+ * nel pacchetto e non esegue mai nulla. Senza strumenti salvati (turno accodato da una versione precedente) anche
+ * `tools/list` è un errore da riprovare.
+ */
+function createElsewhereServer(turnId: number): Server {
+  const server = new Server(SERVER_INFO, { capabilities: { tools: {} } });
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const tools = await savedTurnTools(turnId);
+    if (!tools) throw new McpError(ErrorCode.InternalError, TURN_ELSEWHERE_MESSAGE);
+    return { tools: toolListing(tools) };
+  });
+
+  server.setRequestHandler(CallToolRequestSchema, async (req): Promise<CallToolResult> => {
+    const name = req.params.name;
+    const tools = await savedTurnTools(turnId);
+    if (tools && !tools.some((t) => t.name === name)) return textResult(`strumento sconosciuto: ${name}`, true);
+    logger.info({ turnId, tool: name }, "Strumento del turno arrivato a un processo che non segue il turno: non eseguito");
+    return textResult(TURN_ELSEWHERE_MESSAGE, true);
+  });
+
+  return server;
+}
+
 const bodyErrorHandler: ErrorRequestHandler = (err: { status?: number }, _req, res, _next) => {
   const status = err.status === 413 ? 413 : 400;
   res.status(status).json({
@@ -95,14 +136,14 @@ export function mcpTurnRouter(opts: McpTurnRouterOptions = {}): Router {
     }
     turnByToken(token)
       .then((turn) => {
-        const entry = turn ? turnEntry(turn.id) : undefined;
-        // Turno chiuso, scaduto o senza voce nel registro (riavvio): come un token non valido
-        if (!turn || !entry) {
+        // Turno chiuso o lease scaduta: come un token non valido
+        if (!turn) {
           unauthorized(res);
           return;
         }
         res.locals["turnId"] = turn.id;
-        res.locals["turnEntry"] = entry;
+        // Senza voce nel registro il turno lo segue un altro processo (deploy): vedi `createElsewhereServer`
+        res.locals["turnEntry"] = turnEntry(turn.id);
         next();
       })
       .catch((err: unknown) => {
@@ -112,7 +153,9 @@ export function mcpTurnRouter(opts: McpTurnRouterOptions = {}): Router {
   };
 
   const handle: RequestHandler = async (req, res) => {
-    const server = createTurnServer(res.locals["turnId"] as number, res.locals["turnEntry"] as TurnEntry);
+    const turnId = res.locals["turnId"] as number;
+    const entry = res.locals["turnEntry"] as TurnEntry | undefined;
+    const server = entry ? createTurnServer(turnId, entry) : createElsewhereServer(turnId);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       void transport.close();

@@ -3,7 +3,7 @@ import { db, pendingActionsTable, teamCodeTasksTable, teamInstancesTable, teamTa
 import { cyclePausedForTeam } from "../evolution/cycle-team";
 import { logger } from "../logger";
 import { getPlan } from "./plan";
-import { errName } from "./task-runner";
+import { errName, resumeQueuedTasks } from "./task-runner";
 import { teamCapBlock } from "./team-budget";
 import { carriedReasons, pumpTurn, readyTaskIds } from "./turn-runner";
 import {
@@ -238,9 +238,12 @@ export function startTeamStallWatcher(): () => void {
   const tick = (): void => {
     if (running) return;
     running = true;
-    // Prima i turni rimasti in coda (tetto orario dei turni automatici), poi ritenti e solleciti
+    // Prima i turni rimasti in coda (tetto orario dei turni automatici, processo spento durante un deploy), poi i compiti
+    // cloud rimasti in coda (lasciati dal processo spento: nessun altro evento li farebbe partire), poi ritenti e solleciti
     resumeDeferredTurns()
       .catch((err: unknown) => logger.error({ errName: errName(err) }, "Ripresa dei turni in coda non riuscita"))
+      .then(() => resumeQueuedTasks())
+      .catch((err: unknown) => logger.error({ errName: errName(err) }, "Ripresa dei compiti in coda non riuscita"))
       .then(() => watchTeamsOnce())
       .catch((err: unknown) => logger.error({ errName: errName(err) }, "Controllo delle squadre ferme non riuscito"))
       .finally(() => {

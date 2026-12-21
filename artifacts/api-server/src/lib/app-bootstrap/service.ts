@@ -1,4 +1,4 @@
-import { and, eq, inArray, lt, notInArray } from "drizzle-orm";
+import { and, eq, inArray, lt } from "drizzle-orm";
 import {
   db,
   agentsTable,
@@ -13,7 +13,7 @@ import {
   type PendingActionRow,
 } from "@workspace/db";
 import { logger } from "../logger";
-import type { StaleWorkFilter } from "../live-work";
+import { filterIdCondition, type StaleWorkFilter } from "../live-work";
 import { isUniqueViolation } from "../pg-errors";
 import { looksLikeCredential } from "../memory/credentials";
 import { MODEL_UNAVAILABLE, ModelChoiceError, chooseCloudModel, type ModelChoice } from "../ai/choice";
@@ -489,7 +489,7 @@ export function liveBootstrapIds(): number[] {
  */
 export async function failInterruptedBootstraps(filter?: StaleWorkFilter): Promise<number> {
   const stale = (olderThan: Date) => lt(appBootstrapsTable.updatedAt, olderThan);
-  const notLive = filter && filter.exclude.length > 0 ? notInArray(appBootstrapsTable.id, filter.exclude) : undefined;
+  const notLive = filterIdCondition(appBootstrapsTable.id, filter);
   const rows = await db
     .select()
     .from(appBootstrapsTable)

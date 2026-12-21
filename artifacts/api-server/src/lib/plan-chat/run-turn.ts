@@ -2,7 +2,7 @@
 // `startPlanTurn` risponde subito con il messaggio dell'utente e lancia il turno in background.
 // Nei log solo id e conteggi: mai il contenuto dei messaggi.
 
-import { and, asc, desc, eq, inArray, isNull, lt, ne, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, ne, sql } from "drizzle-orm";
 import {
   db,
   analysesTable,
@@ -16,6 +16,7 @@ import {
   type PlanMessage,
 } from "@workspace/db";
 import { logger } from "../logger";
+import { filterIdCondition } from "../live-work";
 import { trackTurn, type StaleTurnFilter } from "../stale-turns";
 import { characterBudgetBlock } from "../budget";
 import { ProviderError } from "../ai/discovery";
@@ -453,7 +454,7 @@ async function closeInterruptedPlanTurns(filter?: StaleTurnFilter): Promise<numb
         and(
           eq(planConversationsTable.turnStatus, "running"),
           filter ? lt(planConversationsTable.updatedAt, filter.olderThan) : undefined,
-          filter && filter.exclude.length > 0 ? notInArray(planConversationsTable.id, filter.exclude) : undefined,
+          filterIdCondition(planConversationsTable.id, filter),
         ),
       )
       .returning({ id: planConversationsTable.id });

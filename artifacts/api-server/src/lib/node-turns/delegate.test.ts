@@ -8,6 +8,7 @@ import { NODE_TURN_MESSAGES } from "./messages";
 import { claimTurn, reportTurn, type TurnPackage } from "./protocol";
 import { delegateTurn, type DelegateInput } from "./delegate";
 import { TOOLS_LINE } from "./prompt";
+import { localQueuedTurnIds } from "./queue";
 import { turnEntry } from "./registry";
 import { sweepNodeTurns } from "./sweeper";
 
@@ -101,6 +102,34 @@ describe("delegateTurn", () => {
     const [row] = await turnRows();
     expect(row).toMatchObject({ consumer: "character", refId: 10, messageId: 20, aiModelId: setup.aiModelId, userId: setup.userId });
   });
+
+  it("gli strumenti del turno sono salvati nella riga (per l'altro processo durante un deploy), non nel pacchetto del nodo", async () => {
+    await markNodeReady();
+    const outcome = delegateTurn(input());
+    const pkg = await claim();
+    expect(pkg).not.toHaveProperty("tools");
+    const [row] = await turnRows();
+    expect((row!.package as { tools?: unknown }).tools).toEqual([
+      { name: "leggi_prova", description: "Legge", parameters: { type: "object", properties: {} } },
+    ]);
+    await reportTurn(setup.nodeId, pkg.id, { leaseToken: pkg.leaseToken, status: "done", content: "ok" });
+    expect((await outcome).kind).toBe("done");
+  });
+
+  it("turno chiuso da un altro processo (scaduto prima della presa): l'esito arriva dalla rilettura e il token non resta in memoria", async () => {
+    await markNodeReady();
+    const outcome = delegateTurn(input());
+    // Attendo che il turno sia in coda, poi lo chiudo nel DB senza avvisi (come farebbe l'altro processo)
+    let turnId: number | undefined;
+    for (let i = 0; i < 50 && turnId === undefined; i++) {
+      turnId = (await turnRows())[0]?.id;
+      if (turnId === undefined) await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(turnId).toBeDefined();
+    await db.update(nodeTurnsTable).set({ status: "expired", package: null, finishedAt: new Date() }).where(eq(nodeTurnsTable.id, turnId!));
+    expect(await outcome).toEqual({ kind: "fallback", reason: "expired", message: NODE_TURN_MESSAGES.offline("Mac di Ivan") });
+    expect(localQueuedTurnIds()).not.toContain(turnId);
+  }, 15_000);
 
   it("nodo mai collegato → fallback offline senza righe in node_turns", async () => {
     const outcome = await delegateTurn(input());

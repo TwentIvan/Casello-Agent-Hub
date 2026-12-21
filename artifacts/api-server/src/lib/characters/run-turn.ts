@@ -3,7 +3,7 @@
 // `startCharacterTurn` risponde subito con il messaggio dell'utente e lancia il turno in background.
 // Nei log solo id e conteggi: mai il contenuto dei messaggi.
 
-import { and, asc, eq, inArray, isNull, lt, notInArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import { resolveBotNames } from "../apps/bot-names";
 import {
@@ -16,6 +16,7 @@ import {
   type CharacterMessage,
 } from "@workspace/db";
 import { logger } from "../logger";
+import { filterIdCondition } from "../live-work";
 import { trackTurn, type StaleTurnFilter } from "../stale-turns";
 import type { ChatToolCall } from "../ai/chat-types";
 import { ProviderError } from "../ai/discovery";
@@ -573,7 +574,7 @@ async function closeInterruptedCharacterTurns(filter?: StaleTurnFilter): Promise
         and(
           eq(characterConversationsTable.turnStatus, "running"),
           filter ? lt(characterConversationsTable.updatedAt, filter.olderThan) : undefined,
-          filter && filter.exclude.length > 0 ? notInArray(characterConversationsTable.id, filter.exclude) : undefined,
+          filterIdCondition(characterConversationsTable.id, filter),
         ),
       )
       .returning({ id: characterConversationsTable.id });

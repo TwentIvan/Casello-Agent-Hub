@@ -846,3 +846,53 @@ describe("runAgentLoop: istruzioni dell'utente durante la run (issue #119)", () 
     expect(await runAgentLoop(initialState(), deps)).toMatchObject({ type: "finished", content: "ok" });
   });
 });
+
+describe("runAgentLoop: riga chiusa da altri (isAlive, B1 punto 3)", () => {
+  it("riga chiusa durante un tool: nessuna altra chiamata al modello, esito cancelled", async () => {
+    let alive = true;
+    const { deps, chat, executeTool } = makeDeps(
+      [callTools([{ id: "c1", name: "leggi_rosa", args: "{}" }]), reply("mai")],
+      { isAlive: async () => alive },
+    );
+    executeTool.mockImplementation(async () => {
+      alive = false;
+      return { ok: true, status: 200, content: "rosa" };
+    });
+    const out = await runAgentLoop(initialState(), deps);
+    expect(out.type).toBe("cancelled");
+    expect(chat).toHaveBeenCalledTimes(1);
+  });
+
+  it("riga chiusa durante la chiamata al modello: le chiamate della risposta non si eseguono né si accodano", async () => {
+    let alive = true;
+    const { deps, executeTool, queueAction } = makeDeps(
+      [callTools([{ id: "c1", name: "scrivi", args: "{}" }, { id: "c2", name: "proponi_scambio", args: SCAMBIO }])],
+      { isAlive: async () => alive },
+    );
+    (deps.chat as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+      alive = false;
+      return callTools([{ id: "c1", name: "scrivi", args: "{}" }, { id: "c2", name: "proponi_scambio", args: SCAMBIO }]);
+    });
+    const out = await runAgentLoop(initialState(), deps);
+    expect(out.type).toBe("cancelled");
+    expect(executeTool).not.toHaveBeenCalled();
+    expect(queueAction).not.toHaveBeenCalled();
+  });
+
+  it("riga chiusa prima della prima chiamata: nessuna chiamata al modello né istruzioni consegnate", async () => {
+    const takeInstructions = vi.fn(async () => [{ id: 1, content: "x" }]);
+    const { deps, chat } = makeDeps([reply("mai")], { isAlive: async () => false, takeInstructions });
+    expect((await runAgentLoop(initialState(), deps)).type).toBe("cancelled");
+    expect(chat).not.toHaveBeenCalled();
+    expect(takeInstructions).not.toHaveBeenCalled();
+  });
+
+  it("un errore nel controllo conta come vivo: il ciclo prosegue", async () => {
+    const { deps } = makeDeps([callTools([{ id: "c1", name: "leggi_rosa", args: "{}" }]), reply("ok")], {
+      isAlive: async () => {
+        throw new Error("db giù");
+      },
+    });
+    expect(await runAgentLoop(initialState(), deps)).toMatchObject({ type: "finished", content: "ok" });
+  });
+});

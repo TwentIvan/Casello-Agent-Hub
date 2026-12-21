@@ -300,6 +300,21 @@ describe("collaudatore", () => {
     expect(row.promptTokens).toBe(1000);
   });
 
+  it("chiuso da un altro processo durante la chiamata al modello: nessun comando né altra chiamata, error di chi ha chiuso intatto, uso registrato", async () => {
+    script = [call("shell", { command: "ls" }), call("consegna_collaudo", { esito: "ok", resoconto: "mai" })];
+    fake.delayMs = 300;
+    const running = runReleaseTest(testId);
+    await vi.waitFor(() => expect(fake.requests.filter((r) => r.path === "/v1/chat/completions")).toHaveLength(1));
+    // Chiusura scritta da un altro processo (collaudo annullato): nessun segnale arriva a questo processo
+    await db.update(releaseTestsTable).set({ status: "cancelled", error: COLLAUDO_MESSAGES.timeout }).where(eq(releaseTestsTable.id, testId));
+    await running;
+    fake.delayMs = 0;
+    const row = await testRow();
+    expect(runner.received).toHaveLength(0);
+    expect(fake.requests.filter((r) => r.path === "/v1/chat/completions")).toHaveLength(1);
+    expect(row).toMatchObject({ status: "cancelled", error: COLLAUDO_MESSAGES.timeout, outcome: null, promptTokens: 1000 });
+  });
+
   it("capo senza modello: error e nessuna chiamata al modello", async () => {
     await db.update(teamInstancesTable).set({ roles: [{ ...lead(aiModelId), aiModelId: null }] }).where(eq(teamInstancesTable.id, instanceId));
     await runReleaseTest(testId);

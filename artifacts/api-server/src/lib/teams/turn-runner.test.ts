@@ -712,6 +712,43 @@ describe("turni del capo", () => {
       expect(await carriedReasons(current!)).toEqual([]);
       await db.update(teamTurnsTable).set({ status: "failed", finishedAt: new Date() }).where(eq(teamTurnsTable.id, current!.id));
     });
+
+    it("turno interrotto con i token già scritti (dopo ogni chiamata, B1 punto 4): i motivi si riportano lo stesso", async () => {
+      const id = await seedActiveApproved();
+      await db.insert(teamTurnsTable).values({
+        instanceId: id,
+        reasons: [{ type: "request", text: "scritto prima del riavvio", source: "user" }],
+        status: "failed",
+        error: TASK_MESSAGES.interrupted,
+        promptTokens: 120,
+        completionTokens: 30,
+        finishedAt: new Date(),
+      });
+      const [current] = await db.insert(teamTurnsTable).values({ instanceId: id, reasons: [{ type: "restart" }], status: "running" }).returning();
+      const { reasons, interrupted: maybeRead } = await carriedTurnReasons(current!);
+      expect(reasons).toEqual([{ type: "request", text: "scritto prima del riavvio", source: "user" }]);
+      expect(maybeRead.size).toBe(1);
+      await db.update(teamTurnsTable).set({ status: "failed", finishedAt: new Date() }).where(eq(teamTurnsTable.id, current!.id));
+    });
+  });
+
+  it("turno chiuso da un altro processo durante la chiamata al modello: gli strumenti della risposta non si eseguono, esito intatto, costo registrato", async () => {
+    const id = await seedActiveApproved();
+    const [running] = await db.insert(teamTurnsTable).values({ instanceId: id, status: "running", reasons: [{ type: "restart" }], startedAt: new Date() }).returning();
+    leadScript.push(call("assegna_compito", { taskId: "t1" }), text("mai"));
+    fake.delayMs = 300;
+    const done = runTurn(running!.id);
+    await vi.waitFor(() => expect(chatCount()).toBe(1));
+    // Chiusura scritta da un altro processo (pulizia del lavoro interrotto)
+    await db.update(teamTurnsTable).set({ status: "failed", error: TASK_MESSAGES.interrupted, finishedAt: new Date() }).where(eq(teamTurnsTable.id, running!.id));
+    await done;
+    fake.delayMs = 0;
+
+    expect(chatCount()).toBe(1);
+    expect(await db.select().from(teamTasksTable).where(eq(teamTasksTable.instanceId, id))).toHaveLength(0);
+    const [row] = await db.select().from(teamTurnsTable).where(eq(teamTurnsTable.id, running!.id));
+    expect(row).toMatchObject({ status: "failed", error: TASK_MESSAGES.interrupted, promptTokens: 10, completionTokens: 5, aiModelId: modelId });
+    expect(Number(row!.costUsd)).toBeCloseTo(0.02, 8);
   });
 
   it("motivi retry e nudge: novità fisse per il capo, mai come messaggio dell'utente", async () => {

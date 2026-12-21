@@ -11,7 +11,7 @@ import type { ChatToolCall } from "../ai/chat-types";
 import { claimTurn, reportTurn } from "../node-turns/protocol";
 import { registerTurn, unregisterTurn } from "../node-turns/registry";
 import { mcpRouter } from "./server";
-import { mcpTurnRouter, type McpTurnRouterOptions } from "./turn-server";
+import { mcpTurnRouter, TURN_ELSEWHERE_MESSAGE, type McpTurnRouterOptions } from "./turn-server";
 
 // Server MCP del turno: app Express vera con il client MCP dell'SDK; turno `running` ottenuto con claimTurn.
 
@@ -126,7 +126,7 @@ describe("/mcp/turn", () => {
     expect(textOf(res)).toBe("limite di strumenti del turno raggiunto");
   });
 
-  it("401 per token di un turno chiuso, cas_/cao_, senza token e turno senza voce nel registro", async () => {
+  it("401 per token di un turno chiuso, cas_/cao_ e senza token", async () => {
     const url = `${await start()}/mcp/turn`;
     expect((await rawPost(url, null)).status).toBe(401);
     const cas = await createApiToken(setup.userId, "t", 30, ["mcp"]);
@@ -134,13 +134,53 @@ describe("/mcp/turn", () => {
     expect((await rawPost(url, "cao_abc")).status).toBe(401);
     expect((await rawPost(url, turnToken)).status).toBe(200);
 
-    unregisterTurn(turnId);
-    expect((await rawPost(url, turnToken)).status).toBe(401);
-    registerTurn(turnId, { tools: TOOLS, maxCalls: 1, dispatch: async () => "{}" });
-    expect((await rawPost(url, turnToken)).status).toBe(200);
-
     await reportTurn(setup.nodeId, turnId, { leaseToken, status: "done", content: "ok" });
     expect((await rawPost(url, turnToken)).status).toBe(401);
+  });
+
+  // Due processi dell'API accesi insieme (deploy): il registro del turno vive solo nel processo che lo ha delegato,
+  // ma nginx può mandare le chiamate di Claude Code all'altro. Qui l'«altro processo» è questo senza voce nel registro.
+  describe("turno servito da un altro processo (nessuna voce nel registro)", () => {
+    it("tools/list dagli strumenti salvati nel turno; tools/call non eseguita, con l'invito a riprovare", async () => {
+      const other = await queueSample(setup, {
+        tools: TOOLS.map((t) => ({ name: t.function.name, description: t.function.description, parameters: t.function.parameters })),
+      });
+      const otherPkg = (await claimTurn(setup.nodeId, 0))!;
+      expect(otherPkg.id).toBe(other.turnId);
+      // Il pacchetto consegnato al nodo non porta gli strumenti
+      expect(otherPkg).not.toHaveProperty("tools");
+      const client = await connect(`${await start()}/mcp/turn`, other.turnToken);
+      const { tools } = await client.listTools();
+      expect(tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }))).toEqual(
+        TOOLS.map((t) => ({ name: t.function.name, description: t.function.description, inputSchema: t.function.parameters })),
+      );
+      const res = (await client.callTool({ name: "leggi_x", arguments: { a: 1 } })) as { isError?: boolean };
+      expect(res.isError).toBe(true);
+      expect(textOf(res)).toBe(TURN_ELSEWHERE_MESSAGE);
+      const unknown = (await client.callTool({ name: "boh", arguments: {} })) as { isError?: boolean };
+      expect(textOf(unknown)).toBe("strumento sconosciuto: boh");
+      // Nessun dispatcher chiamato: la chiamata non è stata eseguita da nessuno
+      expect(calls).toHaveLength(0);
+
+      // Quando la chiamata arriva al processo che ha il registro, si esegue
+      registerTurn(other.turnId, { tools: TOOLS, maxCalls: 28, dispatch: async (call) => (calls.push(call), '{"ok":true}') });
+      try {
+        const ok = (await client.callTool({ name: "leggi_x", arguments: {} })) as { isError?: boolean };
+        expect(ok.isError).toBeUndefined();
+        expect(calls).toHaveLength(1);
+      } finally {
+        unregisterTurn(other.turnId);
+      }
+    });
+
+    it("senza strumenti salvati (turno di una versione precedente): tools/list è un errore da riprovare, non un 401", async () => {
+      unregisterTurn(turnId);
+      const url = `${await start()}/mcp/turn`;
+      const res = await rawPost(url, turnToken);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { error?: { message: string } };
+      expect(body.error?.message).toContain(TURN_ELSEWHERE_MESSAGE);
+    });
   });
 
   it("un cat_ su /mcp è 401", async () => {

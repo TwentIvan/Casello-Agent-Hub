@@ -103,6 +103,78 @@ export interface ModelChatDepsInput {
   temperature?: number;
   /** Modello già risolto da chi chiama (stesso `aiModelId`): evita una seconda lettura. */
   resolved?: ResolvedModel;
+  /**
+   * Scrittura intermedia dell'uso (B1, punto 4 della revisione), dopo ogni chiamata al modello conclusa o interrotta
+   * dall'annullamento: riceve `usage` con i totali cumulativi dell'esecuzione e li scrive nella riga con un UPDATE non
+   * condizionato allo stato (il totale, mai un incremento: una ripetizione non raddoppia). Così il costo resta anche se la
+   * riga viene chiusa da un altro processo. Un errore si registra (solo il nome) e non ferma il ciclo.
+   */
+  onUsage?: (usage: LoopUsage) => Promise<unknown>;
+}
+
+/** Esegue la scrittura intermedia dell'uso; un errore si registra con il contesto e il solo nome dell'errore. */
+async function writeUsage(input: ModelChatDepsInput): Promise<void> {
+  if (!input.onUsage) return;
+  try {
+    await input.onUsage(input.usage);
+  } catch (err) {
+    logger.warn({ ...input.logContext, errName: err instanceof Error ? err.name : typeof err }, "Uso dell'esecuzione non registrato");
+  }
+}
+
+/**
+ * `LoopDeps["isAlive"]` per la riga di un lavoro letta per chiave primaria (B1, punto 3): viva se lo stato letto è tra
+ * `aliveStatuses`; riga sparita = non viva. Un errore del DB nella lettura si registra (solo il nome) e conta come vivo:
+ * il controllo è una sicurezza in più, come `assertStillRunning` delle analisi.
+ */
+export function rowAliveCheck(
+  readStatus: () => Promise<string | null | undefined>,
+  aliveStatuses: readonly string[],
+  logContext: Record<string, unknown>,
+): () => Promise<boolean> {
+  return async () => {
+    let status: string | null | undefined;
+    try {
+      status = await readStatus();
+    } catch (err) {
+      logger.warn({ ...logContext, errName: err instanceof Error ? err.name : typeof err }, "Controllo dello stato del lavoro non riuscito");
+      return true;
+    }
+    const alive = status != null && aliveStatuses.includes(status);
+    if (!alive) logger.info({ ...logContext, status: status ?? null }, "Lavoro chiuso da altri: si ferma senza altre chiamate");
+    return alive;
+  };
+}
+
+/** Risposta a una chiamata di Claude Code sul nodo arrivata dopo che la riga del lavoro è stata chiusa da altri. */
+export const WORK_CLOSED_REPLY = JSON.stringify({ ok: false, error: "esecuzione chiusa: chiamata non eseguita" });
+
+/** Ogni quanto si ricontrolla la riga mentre un turno delegato al nodo lavora (oltre al controllo a ogni sua chiamata). */
+export const NODE_ALIVE_CHECK_MS = 15_000;
+
+/**
+ * Sorveglia la riga di un lavoro delegato a Claude Code sul nodo: a ogni chiamata agli strumenti (`guardDispatch`) e ogni
+ * `NODE_ALIVE_CHECK_MS` rilegge lo stato con `isAlive`; se la riga è stata chiusa da altri chiama `stop` (che interrompe la
+ * delega: il turno del nodo si chiude e Claude Code si ferma al ping successivo). `dispose` ferma il controllo periodico.
+ */
+export function nodeAliveGuard(
+  isAlive: () => Promise<boolean>,
+  stop: () => void,
+): { guardDispatch: <T>(call: () => Promise<T>, closed: T) => Promise<T>; dispose: () => void } {
+  let stopped = false;
+  const check = async (): Promise<boolean> => {
+    if (stopped) return false;
+    if (await isAlive()) return true;
+    stopped = true;
+    stop();
+    return false;
+  };
+  const timer = setInterval(() => void check().catch(() => undefined), NODE_ALIVE_CHECK_MS);
+  timer.unref();
+  return {
+    guardDispatch: async (call, closed) => ((await check()) ? call() : closed),
+    dispose: () => clearInterval(timer),
+  };
 }
 
 /**
@@ -126,9 +198,13 @@ export function modelChatDeps(input: ModelChatDepsInput): LoopDeps["chat"] {
         signal,
       });
       addUsage(input.usage, reply);
+      await writeUsage(input);
       return reply;
     } catch (err) {
-      if (input.signal.aborted) input.usage.costPartial = true;
+      if (input.signal.aborted) {
+        input.usage.costPartial = true;
+        await writeUsage(input);
+      }
       throw loopModelCallError(input.logContext, err);
     }
   };

@@ -13,7 +13,7 @@ import { nodeTurnReady } from "../ai/node-account";
 import { logger } from "../logger";
 import { NODE_TURN_MESSAGES, nodeTurnErrorMessage, type NodeTurnErrorCode } from "./messages";
 import { toClaudePrompt } from "./prompt";
-import { cancelTurn, enqueueTurn, waitTurn, type NodeTurnConsumer, type NodeTurnResult } from "./queue";
+import { cancelTurn, enqueueTurn, forgetPendingToken, waitTurn, type NodeTurnConsumer, type NodeTurnResult } from "./queue";
 import { registerTurn, turnEntry, unregisterTurn } from "./registry";
 
 /** Chiamate agli strumenti per giro di Claude Code: il turno ne ammette al massimo 4 × `maxTurns` (spec §4). */
@@ -134,7 +134,19 @@ export async function delegateTurn(input: DelegateInput): Promise<DelegateOutcom
     consumer: input.consumer,
     refId: input.refId,
     messageId: input.messageId,
-    pkg: { model: resolved.modelId, systemPrompt, prompt, maxTurns: input.maxTurns, timeoutMs: input.timeoutMs },
+    pkg: {
+      model: resolved.modelId,
+      systemPrompt,
+      prompt,
+      maxTurns: input.maxTurns,
+      timeoutMs: input.timeoutMs,
+      // Solo nella riga: l'altro processo acceso durante un deploy risponde a `tools/list` di /mcp/turn
+      tools: input.tools.map((t) => ({
+        name: t.function.name,
+        ...(t.function.description === undefined ? {} : { description: t.function.description }),
+        ...(t.function.parameters === undefined ? {} : { parameters: t.function.parameters as Record<string, unknown> }),
+      })),
+    },
   });
   try {
     registerTurn(turnId, {
@@ -156,5 +168,7 @@ export async function delegateTurn(input: DelegateInput): Promise<DelegateOutcom
     throw err;
   } finally {
     unregisterTurn(turnId);
+    // Un turno chiuso dall'altro processo (deploy) non passa da `notifyTurnsClosed` qui: il token in coda si dimentica comunque
+    forgetPendingToken(turnId);
   }
 }

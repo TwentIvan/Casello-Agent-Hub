@@ -15,7 +15,7 @@ import {
   type Run,
 } from "@workspace/db";
 import { BOT_NAME_DEFAULTS, resolveBotNames } from "./apps/bot-names";
-import { and, eq, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type { ChatCompletionFunctionTool, ChatCompletionTool } from "openai/resources/chat/completions";
 import { enqueueAction } from "./actions/queue";
 import { requestClientAction } from "./client-actions";
@@ -40,7 +40,16 @@ import { logger } from "./logger";
 import { publishRunChange } from "./live/events";
 import { dropPendingRunMessages, takeRunInstructions } from "./run-messages";
 import { applyRunActivity, beginRunActivity, endRunActivity } from "./live/run-activity";
-import { loopModelCallError, modelChatDeps, newUsage, stepWriter, type LoopUsage } from "./loop-wiring";
+import {
+  loopModelCallError,
+  modelChatDeps,
+  newUsage,
+  nodeAliveGuard,
+  rowAliveCheck,
+  stepWriter,
+  WORK_CLOSED_REPLY,
+  type LoopUsage,
+} from "./loop-wiring";
 import { ARCHITECTURE_TOOL_NAME, architecturePromptBlock, architectureTool, handleReadArchitecture } from "./architecture/tool";
 import { ESCALATION_TOOL_NAME, escalationTool, handleEscalation, productLead } from "./escalation";
 import { handleTriageTool, isTriageToolName, triageReportForRun, triageTools } from "./bugs/triage-tools";
@@ -51,7 +60,7 @@ import { maskArgsWithSchema } from "./tools/sensitive";
 import { executeTool } from "./tools/executor";
 import type { AppConnection, CatalogTool, ToolResult } from "./tools/types";
 import { clearUserToken, getUserToken } from "./user-tokens";
-import type { StaleWorkFilter } from "./live-work";
+import { filterIdCondition, type StaleWorkFilter } from "./live-work";
 
 // Orchestrazione delle run: collega il ciclo dell'agente (puro) al DB, all'esecutore dei tool (HTTP e
 // MCP), all'esecutore dei modelli (account AI) e alla coda delle azioni. Ogni passo diventa una riga di
@@ -120,6 +129,16 @@ function adoptRun(runId: number, controller: AbortController): void {
 
 function untrackRun(runId: number, controller: AbortController): void {
   if (activeRuns.get(runId) === controller) activeRuns.delete(runId);
+}
+
+/**
+ * Interrompe tutte le run di questo processo (spegnimento, `lib/shutdown.ts`, dopo averne chiuso le righe): le scritture
+ * finali del ciclo sono condizionate a `running`, quindi non cambiano nulla. Restituisce quante erano.
+ */
+export function abortAllRuns(): number {
+  const all = [...activeRuns.values()];
+  for (const c of all) c.abort();
+  return all.length;
 }
 
 /** Run in esecuzione in questo processo (anche in attesa del client): la pulizia del lavoro interrotto non le tocca. */
@@ -398,25 +417,56 @@ export function totalCostPartial(
 }
 
 /**
- * Uso di un segmento interrotto da un annullamento: lo stato lo ha già scritto cancelRun, qui si
- * registrano solo durata, token e costo (UPDATE condizionato a `cancelled`, non cambia altro).
+ * Token e costo della run: segmenti precedenti (`run` com'era alla presa in carico) più questo. Sono totali, non
+ * incrementi: riscriverli non raddoppia nulla.
+ */
+function runUsageTotals(run: Run, usage: SegmentUsage) {
+  return {
+    promptTokens: (run.promptTokens ?? 0) + usage.promptTokens,
+    completionTokens: (run.completionTokens ?? 0) + usage.completionTokens,
+    cachedTokens: run.cachedTokens + usage.cachedTokens,
+    costUsd: totalCost(run, usage),
+    costPartial: totalCostPartial(run, usage),
+  };
+}
+
+/** Il segmento ha consumato qualcosa (token o una chiamata interrotta in volo): c'è un uso da registrare. */
+function segmentUsed(usage: SegmentUsage): boolean {
+  return usage.promptTokens + usage.completionTokens > 0 || usage.costPartial;
+}
+
+/**
+ * Scrittura intermedia dopo ogni chiamata al modello (B1, punto 4 della revisione): token e costo della run, UPDATE NON
+ * condizionato allo stato. Se la run viene chiusa da un altro processo (pulizia del lavoro interrotto, annullamento
+ * arrivato all'altro processo) il costo delle chiamate già fatte resta e conta nei tetti.
+ */
+function runUsageWriter(run: Run): (usage: SegmentUsage) => Promise<unknown> {
+  return (usage) => db.update(runsTable).set(runUsageTotals(run, usage)).where(eq(runsTable.id, run.id));
+}
+
+/**
+ * Uso di un segmento fermato da fuori (annullamento, run chiusa da un altro processo) o chiuso da altri prima della
+ * scrittura finale: lo stato lo ha già scritto chi l'ha chiusa, qui si registrano solo durata, token e costo, con un
+ * UPDATE non condizionato allo stato (non cambia altro).
  */
 async function writeCancelledUsage(run: Run, segmentStart: number, usage: SegmentUsage): Promise<void> {
   try {
     await db
       .update(runsTable)
-      .set({
-        promptTokens: (run.promptTokens ?? 0) + usage.promptTokens,
-        completionTokens: (run.completionTokens ?? 0) + usage.completionTokens,
-        cachedTokens: run.cachedTokens + usage.cachedTokens,
-        costUsd: totalCost(run, usage),
-        costPartial: totalCostPartial(run, usage),
-        durationMs: (run.durationMs ?? 0) + (Date.now() - segmentStart),
-      })
-      .where(and(eq(runsTable.id, run.id), eq(runsTable.status, "cancelled")));
+      .set({ ...runUsageTotals(run, usage), durationMs: (run.durationMs ?? 0) + (Date.now() - segmentStart) })
+      .where(eq(runsTable.id, run.id));
   } catch (dbErr) {
-    logger.error({ runId: run.id, error: errorMessage(dbErr) }, "Impossibile registrare l'uso della run annullata");
+    logger.error({ runId: run.id, errName: dbErr instanceof Error ? dbErr.name : typeof dbErr }, "Impossibile registrare l'uso della run chiusa");
   }
+}
+
+/** Controllo di stato della run prima di ogni chiamata al modello (B1, punto 3): viva se `running` (o in attesa del client). */
+function runAliveCheck(runId: number): () => Promise<boolean> {
+  return rowAliveCheck(
+    async () => (await db.select({ status: runsTable.status }).from(runsTable).where(eq(runsTable.id, runId)).limit(1))[0]?.status,
+    ["running", "awaiting_client"],
+    { runId },
+  );
 }
 
 /**
@@ -520,24 +570,22 @@ function runFunctionTools(ctx: RunContext): ChatCompletionTool[] {
 
 type RunEnd = { status: "succeeded"; output: string } | { status: "failed"; error: string };
 
-/** Chiude la run (solo se ancora `running`) con l'esito e i totali: segmenti precedenti più questo. */
+/**
+ * Chiude la run (solo se ancora `running`) con l'esito e i totali: segmenti precedenti più questo. Se la run è stata
+ * chiusa da altri nel frattempo l'esito resta il loro, ma token, costo e durata si scrivono comunque.
+ */
 async function finishRun(ctx: RunContext, segmentStart: number, usage: SegmentUsage, end: RunEnd): Promise<void> {
-  const totals = {
-    promptTokens: (ctx.run.promptTokens ?? 0) + usage.promptTokens,
-    completionTokens: (ctx.run.completionTokens ?? 0) + usage.completionTokens,
-    cachedTokens: ctx.run.cachedTokens + usage.cachedTokens,
-    costUsd: totalCost(ctx.run, usage),
-    costPartial: totalCostPartial(ctx.run, usage),
-    durationMs: (ctx.run.durationMs ?? 0) + (Date.now() - segmentStart),
-  };
-  await db
+  const totals = { ...runUsageTotals(ctx.run, usage), durationMs: (ctx.run.durationMs ?? 0) + (Date.now() - segmentStart) };
+  const [closed] = await db
     .update(runsTable)
     .set(
       end.status === "succeeded"
         ? { ...totals, status: "succeeded", output: end.output, finishedAt: new Date() }
         : { ...totals, status: "failed", errorMessage: end.error, finishedAt: new Date() },
     )
-    .where(and(eq(runsTable.id, ctx.run.id), eq(runsTable.status, "running")));
+    .where(and(eq(runsTable.id, ctx.run.id), eq(runsTable.status, "running")))
+    .returning({ id: runsTable.id });
+  if (!closed && segmentUsed(usage)) await writeCancelledUsage(ctx.run, segmentStart, usage);
   clearUserToken(ctx.run.id);
   publishRunChange(ctx.run.id, ctx.run.agentId);
 }
@@ -596,6 +644,8 @@ async function driveCloudLoop(
     signal: abort,
     logContext: { runId },
     ...(resolved ? { resolved } : {}),
+    // Token e costo nella riga dopo ogni chiamata (B1, punto 4)
+    onUsage: runUsageWriter(ctx.run),
   });
 
   const outcome = await runAgentLoop(state, {
@@ -606,6 +656,8 @@ async function driveCloudLoop(
     onActivity: runActivitySink(ctx.run),
     // Istruzioni dell'utente mandate durante la run (issue #119), lette tra un passo e l'altro
     takeInstructions: () => takeRunInstructions(runId, ctx.run.agentId),
+    // Run chiusa da un altro processo (pulizia, «Annulla» arrivato all'altro processo): si ferma alla chiamata successiva
+    isAlive: runAliveCheck(runId),
   });
 
   switch (outcome.type) {
@@ -688,6 +740,9 @@ async function driveNodeTurn(
   const deps = runToolDeps(ctx, resolved.aiModelId, writeStep, abort);
   const onActivity = runActivitySink(ctx.run);
   const t0 = Date.now();
+  // Run chiusa da un altro processo (pulizia, «Annulla» arrivato all'altro processo): l'interruttore della run ferma la
+  // delega come un annullamento locale (B1, punto 3); controllo a ogni chiamata di Claude Code e a intervalli
+  const guard = nodeAliveGuard(runAliveCheck(runId), () => activeRuns.get(runId)?.abort());
   // Mentre Claude Code lavora sul nodo la run «pensa»; le sue chiamate agli strumenti si vedono una per una
   onActivity({ type: "model_start" });
   const outcome = await delegateTurn({
@@ -697,19 +752,23 @@ async function driveNodeTurn(
     refId: runId,
     messages: state.messages,
     tools: runFunctionTools(ctx).filter((t): t is ChatCompletionFunctionTool => t.type === "function"),
-    dispatch: async (call) => {
-      onActivity({ type: "tool_start", callId: call.id, toolName: call.name });
-      try {
-        return await dispatchAgentCall(call, deps);
-      } finally {
-        onActivity({ type: "tool_end", callId: call.id });
-      }
-    },
+    dispatch: (call) =>
+      guard.guardDispatch(async () => {
+        onActivity({ type: "tool_start", callId: call.id, toolName: call.name });
+        try {
+          return await dispatchAgentCall(call, deps);
+        } finally {
+          onActivity({ type: "tool_end", callId: call.id });
+        }
+      }, WORK_CLOSED_REPLY),
     // Giri del ciclo cloud più la risposta finale
     maxTurns: (runLimitsFor(ctx.agent).maxRounds ?? DEFAULT_LIMITS.maxRounds) + 1,
     timeoutMs: ctx.agent.role === "general" ? PRODUCT_LEAD_NODE_TIMEOUT_MS : RUN_NODE_TIMEOUT_MS,
     signal: abort,
-  }).finally(() => onActivity({ type: "model_end" }));
+  }).finally(() => {
+    guard.dispose();
+    onActivity({ type: "model_end" });
+  });
   const durationMs = Date.now() - t0;
 
   switch (outcome.kind) {
@@ -783,20 +842,19 @@ async function failRun(
   else if (overBudget) logger.info({ runId }, "Run ferma per il tetto di spesa: non eseguita");
   else logger.error({ runId, error: message }, "Run fallita per un errore inatteso");
   try {
-    await db
+    const [closed] = await db
       .update(runsTable)
       .set({
         status: "failed",
         errorMessage: withoutModel || overBudget ? message : `Errore durante l'esecuzione: ${message}`,
         durationMs: (run.durationMs ?? 0) + (Date.now() - segmentStart),
-        promptTokens: (run.promptTokens ?? 0) + usage.promptTokens,
-        completionTokens: (run.completionTokens ?? 0) + usage.completionTokens,
-        cachedTokens: run.cachedTokens + usage.cachedTokens,
-        costUsd: totalCost(run, usage),
-        costPartial: totalCostPartial(run, usage),
+        ...runUsageTotals(run, usage),
         finishedAt: new Date(),
       })
-      .where(and(eq(runsTable.id, runId), eq(runsTable.status, "running")));
+      .where(and(eq(runsTable.id, runId), eq(runsTable.status, "running")))
+      .returning({ id: runsTable.id });
+    // Chiusa da altri nel frattempo: l'esito resta il loro, l'uso del segmento si registra comunque
+    if (!closed && segmentUsed(usage)) await writeCancelledUsage(run, segmentStart, usage);
   } catch (dbErr) {
     logger.error({ runId, error: errorMessage(dbErr) }, "Impossibile chiudere la run fallita");
   }
@@ -886,7 +944,7 @@ export interface InterruptedRunsFilter {
   queuedWithToken: StaleWorkFilter;
 }
 
-const notExcluded = (f: StaleWorkFilter) => (f.exclude.length > 0 ? notInArray(runsTable.id, f.exclude) : undefined);
+const notExcluded = (f: StaleWorkFilter) => filterIdCondition(runsTable.id, f);
 
 /**
  * Le run girano nel processo dell'API: se il processo si ferma (deploy, crash) quelle in corso non finiranno mai e si

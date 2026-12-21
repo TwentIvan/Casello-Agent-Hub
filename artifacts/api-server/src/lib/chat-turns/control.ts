@@ -7,6 +7,7 @@
 import { sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { logger } from "../logger";
+import { isShuttingDown } from "../shutdown-state";
 import { abortTurn, liveTurnId } from "../stale-turns";
 import { cancelOpenTurnsFor } from "../node-turns/queue";
 import { STOPPED_TURN_MESSAGE } from "../plan-chat/turn";
@@ -213,6 +214,8 @@ function isExpectedRefusal(err: unknown): boolean {
  * parte la riga resta (l'utente la vede ancora in coda). Non lancia mai.
  */
 export async function drainQueued(spec: ChatKindSpec, conversationId: number): Promise<void> {
+  // Processo in spegnimento: il turno nascerebbe qui e morirebbe subito; il messaggio resta in coda
+  if (isShuttingDown()) return;
   try {
     const queued = await readQueued(spec, conversationId);
     if (!queued) return;

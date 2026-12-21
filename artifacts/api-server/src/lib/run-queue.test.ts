@@ -360,6 +360,23 @@ describe("coda delle run", () => {
     expect(dump.rows[0].runs).not.toContain("tok-utente");
   });
 
+  it("una run con token utente parte solo nel processo che ha il token (deploy con due container)", async () => {
+    const [agent] = await seedAgents(1);
+    // Run creata dall'altro container: il token è nella sua memoria, non qui
+    const [other] = await db
+      .insert(runsTable)
+      .values({ agentId: agent!.id, aiModelId: agent!.aiModelId, input: "altrove", hasUserToken: true })
+      .returning();
+    const mine = await createQueuedRun({ agent: agent!, input: "qui", userToken: "tok-utente" });
+    expect(mine.ok).toBe(true);
+    await waitFor(() => held.length === 1);
+    await scheduleRuns();
+    await pause(50);
+    expect((await statuses()).get(other!.id)).toBe("pending");
+    expect(held).toHaveLength(1);
+    expect(held[0]!.body.messages.at(-1).content).toBe("qui");
+  });
+
   it("una run pending annullata non parte", async () => {
     const [agent] = await seedAgents(1);
     const ids: number[] = [];

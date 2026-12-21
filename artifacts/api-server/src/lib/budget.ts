@@ -299,6 +299,35 @@ export async function userSpend(userId: number, since: Date = monthStart()): Pro
   return (await spendsBy(aiAccountsTable.userId, [userId], since)).get(userId)!;
 }
 
+/**
+ * Esecuzioni del mese con costo parziale (`cost_partial`: l'importo salvato è un minimo, una chiamata senza prezzo o
+ * interrotta in volo) sugli account AI dell'utente: run, compiti e turni del capo delle squadre. La spesa reale è più alta.
+ */
+export async function userPartialCount(userId: number, since: Date = monthStart()): Promise<number> {
+  const count = sql<number>`count(*)::int`;
+  const [runs, tasks, turns] = await Promise.all([
+    db
+      .select({ n: count })
+      .from(runsTable)
+      .innerJoin(aiModelsTable, eq(runsTable.aiModelId, aiModelsTable.id))
+      .innerJoin(aiAccountsTable, eq(aiModelsTable.accountId, aiAccountsTable.id))
+      .where(and(eq(aiAccountsTable.userId, userId), eq(runsTable.costPartial, true), gte(runsTable.createdAt, since))),
+    db
+      .select({ n: count })
+      .from(teamTasksTable)
+      .innerJoin(aiModelsTable, eq(teamTasksTable.aiModelId, aiModelsTable.id))
+      .innerJoin(aiAccountsTable, eq(aiModelsTable.accountId, aiAccountsTable.id))
+      .where(and(eq(aiAccountsTable.userId, userId), eq(teamTasksTable.costPartial, true), gte(teamTasksTable.createdAt, since))),
+    db
+      .select({ n: count })
+      .from(teamTurnsTable)
+      .innerJoin(aiModelsTable, eq(teamTurnsTable.aiModelId, aiModelsTable.id))
+      .innerJoin(aiAccountsTable, eq(aiModelsTable.accountId, aiAccountsTable.id))
+      .where(and(eq(aiAccountsTable.userId, userId), eq(teamTurnsTable.costPartial, true), gte(teamTurnsTable.createdAt, since))),
+  ]);
+  return (runs[0]?.n ?? 0) + (tasks[0]?.n ?? 0) + (turns[0]?.n ?? 0);
+}
+
 /** Spesa del mese su ciascun account AI (tutti i suoi modelli). */
 export function accountSpends(accountIds: number[], since: Date = monthStart()): Promise<Map<number, Spend>> {
   return spendsBy(aiModelsTable.accountId, accountIds, since);
@@ -494,7 +523,8 @@ export interface ActiveRun {
 
 export interface BudgetSummary {
   month: string;
-  user: Spend & { capUsd: number | null };
+  /** `partialCount`: esecuzioni del mese con costo parziale (vedi `userPartialCount`). */
+  user: Spend & { capUsd: number | null; partialCount: number };
   agents: AgentBudget[];
   /** Account AI dell'utente con un tetto. */
   accounts: AccountBudget[];
@@ -511,9 +541,10 @@ export interface BudgetSummary {
 export async function budgetSummary(userId: number, now: Date = new Date()): Promise<BudgetSummary> {
   const since = monthStart(now);
   const owned = eq(aiAccountsTable.userId, userId);
-  const [cap, spend, capped, cappedAccounts, cappedModels] = await Promise.all([
+  const [cap, spend, partialCount, capped, cappedAccounts, cappedModels] = await Promise.all([
     userCap(userId),
     userSpend(userId, since),
+    userPartialCount(userId, since),
     db
       .select({ id: agentsTable.id, name: agentsTable.name, appId: agentsTable.appId, cap: agentsTable.monthlyBudgetUsd })
       .from(agentsTable)
@@ -596,7 +627,7 @@ export async function budgetSummary(userId: number, now: Date = new Date()): Pro
 
   return {
     month: monthLabel(now),
-    user: { capUsd: cap, ...spend },
+    user: { capUsd: cap, ...spend, partialCount },
     agents,
     accounts,
     models,

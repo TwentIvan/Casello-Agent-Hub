@@ -39,6 +39,7 @@ import { RunStatusBadge } from "@/components/run-status-badge";
 import { useToast } from "@/hooks/use-toast";
 import { apiErrorMessage } from "@/lib/api-errors";
 import { formatUsd } from "@/lib/format";
+import { partialCostNote } from "@/lib/partial-cost";
 
 // Tetti di spesa mensili: riepilogo dall'API (GET /budget), avviso all'80% e finestra per annullare le run
 // che continuano a spendere su un tetto già raggiunto.
@@ -63,7 +64,7 @@ function unpricedNote(count: number): string {
 }
 
 /** Riga "spesi X su Y" con barra; senza tetto solo la spesa. */
-export function SpendLine({ spent, cap, unpriced }: { spent: number; cap: number | null; unpriced: number }) {
+export function SpendLine({ spent, cap, unpriced, partial = 0 }: { spent: number; cap: number | null; unpriced: number; partial?: number }) {
   const r = ratio(spent, cap);
   return (
     <div className="space-y-2">
@@ -76,7 +77,10 @@ export function SpendLine({ spent, cap, unpriced }: { spent: number; cap: number
             {r !== null && <span className="text-muted-foreground"> ({Math.round(r * 100)}%)</span>}
           </>
         )}
-        <span className="text-muted-foreground">{unpricedNote(unpriced)}</span>
+        <span className="text-muted-foreground">
+          {unpricedNote(unpriced)}
+          {partialCostNote(partial)}
+        </span>
       </p>
       {r !== null && <Progress value={Math.min(100, r * 100)} className={r >= 1 ? "[&>div]:bg-destructive" : undefined} />}
     </div>
@@ -168,7 +172,7 @@ export function UserBudgetCard() {
           <p className="text-sm text-muted-foreground">Caricamento…</p>
         ) : (
           <>
-            <SpendLine spent={user.spentUsd} cap={user.capUsd} unpriced={user.unpricedCount} />
+            <SpendLine spent={user.spentUsd} cap={user.capUsd} unpriced={user.unpricedCount} partial={user.partialCount} />
             <CapForm
               key={String(user.capUsd)}
               value={user.capUsd}
@@ -312,7 +316,7 @@ function warnings(budget: Budget): Warning[] {
     result.push({
       key: "user",
       title: r >= 1 ? "Tetto di spesa raggiunto" : "Tetto di spesa quasi raggiunto",
-      text: `Questo mese hai speso ${formatUsd(user.spentUsd)} su ${formatUsd(user.capUsd!)} (${Math.round(r * 100)}%).${unpricedNote(user.unpricedCount)}`,
+      text: `Questo mese hai speso ${formatUsd(user.spentUsd)} su ${formatUsd(user.capUsd!)} (${Math.round(r * 100)}%).${unpricedNote(user.unpricedCount)}${partialCostNote(user.partialCount)}`,
       href: "/account/modelli",
       exhausted: r >= 1,
     });

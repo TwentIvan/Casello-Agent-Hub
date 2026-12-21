@@ -66,6 +66,8 @@ export const teamTasksTable = pgTable(
     cachedTokens: integer("cached_tokens").notNull().default(0),
     // Costo in USD, null se un prezzo del modello manca
     costUsd: numeric("cost_usd", { precision: 12, scale: 6 }),
+    // Il costo salvato è un minimo: una chiamata senza prezzo o interrotta in volo (falso con il costo null)
+    costPartial: boolean("cost_partial").notNull().default(false),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     startedAt: timestamp("started_at"),
     finishedAt: timestamp("finished_at"),
@@ -121,6 +123,8 @@ export const teamTurnsTable = pgTable(
     completionTokens: integer("completion_tokens"),
     cachedTokens: integer("cached_tokens").notNull().default(0),
     costUsd: numeric("cost_usd", { precision: 12, scale: 6 }),
+    // Il costo salvato è un minimo: una chiamata senza prezzo o interrotta in volo (falso con il costo null)
+    costPartial: boolean("cost_partial").notNull().default(false),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     startedAt: timestamp("started_at"),
     finishedAt: timestamp("finished_at"),

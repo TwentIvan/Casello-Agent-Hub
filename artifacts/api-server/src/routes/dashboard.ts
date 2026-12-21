@@ -1,11 +1,12 @@
 import { Router, type IRouter } from "express";
 import { sql, eq, and, gte, desc } from "drizzle-orm";
 import { currentUserId } from "../lib/auth";
-import { db, aiAccountsTable, appsTable, agentsTable, agentTriggersTable, evolutionCyclesTable, nodesTable, runsTable, pendingActionsTable } from "@workspace/db";
+import { db, aiAccountsTable, appsTable, agentsTable, agentTriggersTable, evolutionCyclesTable, nodesTable, runsTable, pendingActionsTable, usersTable } from "@workspace/db";
 import { GetDashboardStatsResponse } from "@workspace/api-zod";
 import { fleetPaused } from "../lib/fleet/policy";
 import { catalogHealth } from "../lib/catalog/health";
 import { findDeprecatingUses } from "../lib/catalog/model-deprecations";
+import { QUEUE_DROP_WINDOW_DAYS } from "../lib/actions/queue";
 
 const router: IRouter = Router();
 
@@ -95,6 +96,18 @@ router.get("/dashboard/stats", async (req, res) => {
     return reason ? [{ nodeId: r.nodeId, nodeName: r.nodeName, reason }] : [];
   });
 
+  // Azioni scartate per «Da confermare» piena: l'episodio in corso, visibile per 7 giorni dall'ultimo scarto
+  const [drops] = await db
+    .select({
+      recent: sql<boolean>`coalesce(${usersTable.queueFullLastAt} >= now() - ${QUEUE_DROP_WINDOW_DAYS} * interval '1 day', false)`,
+      count: usersTable.queueFullDrops,
+      lastAt: usersTable.queueFullLastAt,
+    })
+    .from(usersTable)
+    .where(eq(usersTable.id, userId));
+  const queueFullDrops = drops?.recent ? drops.count : 0;
+  const queueFullLastAt = drops?.recent ? drops.lastAt : null;
+
   // Usi di modelli ritirati o in dismissione che toccano l'utente: modelli dei suoi account e sue impostazioni
   const modelDeprecations = (await findDeprecatingUses()).filter((u) => u.ownerUserId === userId || u.userId === userId).length;
 
@@ -115,6 +128,8 @@ router.get("/dashboard/stats", async (req, res) => {
       modelDeprecations,
       recentlyPairedNodes,
       nodeClaudeWarnings,
+      queueFullDrops,
+      queueFullLastAt,
       avgDurationMs,
     })
   );

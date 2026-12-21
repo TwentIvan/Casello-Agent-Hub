@@ -5,7 +5,7 @@ import { logger } from "../logger";
 import { getPlan } from "./plan";
 import { errName } from "./task-runner";
 import { teamCapBlock } from "./team-budget";
-import { carriedReasons, readyTaskIds } from "./turn-runner";
+import { carriedReasons, pumpTurn, readyTaskIds } from "./turn-runner";
 import {
   TURN_RETRY_DELAYS_MS,
   emitOncePerTurn,
@@ -198,13 +198,50 @@ export async function watchTeamsOnce(now: Date = new Date()): Promise<{ instance
   return results;
 }
 
+/** Quante squadre con un turno in coda e nessuno in corso si riprendono al più per giro. */
+export const DEFERRED_TURNS_BATCH = 50;
+
+/**
+ * Riprende i turni rimasti in coda senza un turno in corso, dai più vecchi: soprattutto quelli rimandati dal tetto orario dei
+ * turni automatici (`turn-throttle.ts`), che nessun altro evento farebbe ripartire (il controllo «squadra ferma» salta le
+ * squadre con un turno in coda). `pumpTurn` ricontrolla tutto (squadra attiva, ciclo in pausa, tetto orario), quindi un
+ * turno ancora oltre il tetto resta in coda fino al giro dopo. Risponde quanti turni ha avviato.
+ */
+export async function resumeDeferredTurns(): Promise<number> {
+  const rows = await db
+    .select({ instanceId: teamTurnsTable.instanceId })
+    .from(teamTurnsTable)
+    .innerJoin(teamInstancesTable, eq(teamTurnsTable.instanceId, teamInstancesTable.id))
+    .where(
+      and(
+        eq(teamTurnsTable.status, "queued"),
+        eq(teamInstancesTable.status, "active"),
+        sql`not exists (select 1 from team_turns r where r.instance_id = ${teamTurnsTable.instanceId} and r.status = 'running')`,
+      ),
+    )
+    .orderBy(teamTurnsTable.createdAt, teamTurnsTable.id)
+    .limit(DEFERRED_TURNS_BATCH);
+  let started = 0;
+  for (const { instanceId } of rows) {
+    try {
+      if (await pumpTurn(instanceId)) started++;
+    } catch (err) {
+      logger.error({ instanceId, errName: errName(err) }, "Ripresa del turno in coda non riuscita");
+    }
+  }
+  return started;
+}
+
 /** Avvia il controllo periodico (primo giro dopo 2 minuti, poi ogni minuto, un giro alla volta); restituisce la funzione che lo ferma. */
 export function startTeamStallWatcher(): () => void {
   let running = false;
   const tick = (): void => {
     if (running) return;
     running = true;
-    watchTeamsOnce()
+    // Prima i turni rimasti in coda (tetto orario dei turni automatici), poi ritenti e solleciti
+    resumeDeferredTurns()
+      .catch((err: unknown) => logger.error({ errName: errName(err) }, "Ripresa dei turni in coda non riuscita"))
+      .then(() => watchTeamsOnce())
       .catch((err: unknown) => logger.error({ errName: errName(err) }, "Controllo delle squadre ferme non riuscito"))
       .finally(() => {
         running = false;

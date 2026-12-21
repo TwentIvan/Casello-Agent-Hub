@@ -32,6 +32,10 @@ export const usersTable = pgTable(
     luciusBestPractice: bestPracticeModeEnum("lucius_best_practice").notNull().default("on_request"),
     luciusSearchAiModelId: integer("lucius_search_ai_model_id").references((): AnyPgColumn => aiModelsTable.id, { onDelete: "set null" }),
     luciusSources: jsonb("lucius_sources").$type<{ url: string; label: string }[]>().notNull().default([]),
+    // Azioni non messe in «Da confermare» perché la coda era piena: conteggio dell'episodio in corso (riparte da 1 dopo
+    // 7 giorni senza scarti) e ultimo scarto. Avviso in «Oggi» per 7 giorni dall'ultimo
+    queueFullDrops: integer("queue_full_drops").notNull().default(0),
+    queueFullLastAt: timestamp("queue_full_last_at"),
   },
   (table) => [unique("users_email_unique").on(table.email)],
 );

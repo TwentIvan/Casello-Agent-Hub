@@ -6,7 +6,7 @@ import { scheduleRuns } from "../run-queue";
 import { formatLocal, nextCronTime, parseCron } from "./cron";
 import { buildScheduleInput } from "./input";
 import { TRIGGER_MESSAGES } from "./messages";
-import { isActive, lockActive, NotActive, QueueFull, queueTriggerRun } from "./queue-run";
+import { DailyCapReached, isActive, lockActive, NotActive, QueueFull, queueTriggerRun } from "./queue-run";
 
 // Run programmate (issue #107): a ogni scadenza dell'espressione cron di un innesco `schedule` si mette in coda una
 // run dell'agente, come `POST /agents/:id/runs` (coda, limiti e tetti di sempre). Nessun utente né token utente: i tool
@@ -106,6 +106,12 @@ async function queueScheduledRun(trigger: AgentTrigger, scheduledFor: Date): Pro
       await finish(trigger, { lastError: TRIGGER_MESSAGES.queueFull });
       logger.info({ triggerId: id, outcome: "queue_full" }, "Run programmata saltata: coda piena");
       return "skipped";
+    }
+    if (err instanceof DailyCapReached) {
+      // Tetto giornaliero: l'innesco si ferma in `error` (si riprende con «Riprendi»).
+      await finish(trigger, { status: "error", lastError: TRIGGER_MESSAGES.dailyCap });
+      logger.info({ triggerId: id, outcome: "daily_cap" }, "Run programmata non avviata: tetto giornaliero");
+      return { error: TRIGGER_MESSAGES.dailyCap };
     }
     throw err;
   }

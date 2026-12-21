@@ -9,7 +9,7 @@ import { RUN_QUEUE_MESSAGES, scheduleRuns } from "../run-queue";
 import { itemKey, matchesFilter, type ExtractConfig } from "./extract";
 import { buildTriggerInput } from "./input";
 import { TRIGGER_MESSAGES } from "./messages";
-import { lockActive, NotActive, QueueFull, queueTriggerRun } from "./queue-run";
+import { DailyCapReached, lockActive, NotActive, QueueFull, queueTriggerRun, stopForDailyCap } from "./queue-run";
 import { hashWebhookSecret, secretMatches } from "./secrets";
 
 // Webhook in entrata (spec §5): `POST /api/hooks/:triggerId/:secret`, pubblico. Prima di arrivare qui, nella route,
@@ -170,6 +170,11 @@ export async function handleWebhook(input: WebhookInput): Promise<WebhookResult>
       });
     }
     if (err instanceof NotActive) return done(triggerId, "not_active", notActive);
+    if (err instanceof DailyCapReached) {
+      // Tetto giornaliero: l'innesco si ferma in `error`; niente run né chiave vista.
+      await stopForDailyCap(trigger.id, eq(agentTriggersTable.secretHash, trigger.secretHash!));
+      return done(triggerId, "daily_cap", { status: 409, body: { error: TRIGGER_MESSAGES.dailyCap } });
+    }
     throw err;
   }
   if (runId === null) return done(triggerId, "duplicate", { status: 200, body: { duplicate: true } });

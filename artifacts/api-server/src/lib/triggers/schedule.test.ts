@@ -145,6 +145,20 @@ describe("fireSchedule", () => {
     expect(await db.select().from(runsTable)).toHaveLength(0);
   });
 
+  it("tetto giornaliero dell'innesco: nessuna run, innesco in errore con il messaggio fisso", async () => {
+    const { trigger, agentId } = await seed();
+    await pool.query(
+      `INSERT INTO runs (agent_id, trigger_id, status, input) SELECT $1, $2, 'succeeded', 'vecchia' FROM generate_series(1, 300)`,
+      [agentId, trigger.id],
+    );
+    expect(await fireSchedule(trigger.id, NOW)).toEqual({ error: TRIGGER_MESSAGES.dailyCap });
+    expect(await db.select().from(runsTable).where(eq(runsTable.status, "pending"))).toHaveLength(0);
+    const after = await getTrigger(trigger.id);
+    expect(after.status).toBe("error");
+    expect(after.lastError).toBe(TRIGGER_MESSAGES.dailyCap);
+    expect(after.runsCreated).toBe(0);
+  });
+
   it("una scadenza persa da tempo vale una volta, poi la successiva da adesso", async () => {
     const { trigger, agentId } = await seed({ trigger: { nextPollAt: new Date("2026-11-20T07:00:00Z") } });
     await fireSchedule(trigger.id, NOW);

@@ -41,6 +41,7 @@ import {
   CODE_TASK_INSTRUCTIONS,
   MAX_RUNNING_TASKS,
   TASK_MESSAGES,
+  closeTaskRow,
   failInterruptedTeamWork,
   settleTaskExecutions,
   startTask,
@@ -489,12 +490,32 @@ describe("compiti dei ruoli cloud", () => {
     expect((await getPlan(instanceId)).tasks[0]).toMatchObject({ status: "blocked", outcome: TEAM_BUDGET_REACHED });
   });
 
+  it("costo parziale: cost_partial vero solo con un importo, falso con il costo null", async () => {
+    const instanceId = await seedTeam([cloudRole([])]);
+    const insert = async () =>
+      (await db.insert(teamTasksTable).values({ instanceId, planTaskId: "t1", roleKey: "analista", instructions: "", status: "running" }).returning())[0]!;
+    const result = { status: "done" as const, outcome: "fatto" };
+    const minimum = await insert();
+    expect(await closeTaskRow(db, minimum, result, { promptTokens: 10, completionTokens: 5, costUsd: 0.01, costPartial: true })).toBe(true);
+    const unpriced = await insert();
+    expect(await closeTaskRow(db, unpriced, result, { promptTokens: 10, completionTokens: 5, costUsd: null, costPartial: true })).toBe(true);
+    const exact = await insert();
+    expect(await closeTaskRow(db, exact, result, { promptTokens: 10, completionTokens: 5, costUsd: 0.01 })).toBe(true);
+    const rows = await db.select().from(teamTasksTable).where(eq(teamTasksTable.instanceId, instanceId)).orderBy(teamTasksTable.id);
+    expect(rows.map((r) => [r.costUsd, r.costPartial])).toEqual([
+      ["0.010000", true],
+      [null, false],
+      ["0.010000", false],
+    ]);
+  });
+
   it("la spesa di compiti e turni conta in userSpend e modelSpends", async () => {
     const instanceId = await seedTeam([cloudRole([])]);
     script = [report("fatto")];
     const task = await runOne(instanceId);
     // 10 token di prompt a 1000 $/M + 5 di completamento a 2000 $/M
     expect(Number(task.costUsd)).toBeCloseTo(0.02);
+    expect(task.costPartial).toBe(false);
     await db.insert(teamTurnsTable).values({ instanceId, status: "done", aiModelId: modelId, costUsd: "0.500000", promptTokens: 1, completionTokens: 1 });
     await db.insert(teamTurnsTable).values({ instanceId, status: "failed", aiModelId: modelId, costUsd: null, promptTokens: 5, completionTokens: 1 });
 

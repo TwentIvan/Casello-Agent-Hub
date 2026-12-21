@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, lt, notInArray } from "drizzle-orm";
 import {
   db,
   agentsTable,
@@ -13,6 +13,7 @@ import {
   type PendingActionRow,
 } from "@workspace/db";
 import { logger } from "../logger";
+import type { StaleWorkFilter } from "../live-work";
 import { isUniqueViolation } from "../pg-errors";
 import { looksLikeCredential } from "../memory/credentials";
 import { MODEL_UNAVAILABLE, ModelChoiceError, chooseCloudModel, type ModelChoice } from "../ai/choice";
@@ -474,9 +475,26 @@ export async function retryBootstrap(userId: number, id: number): Promise<RetryB
   return { ok: true, row: updated };
 }
 
-/** All'avvio: le richieste rimaste `running` falliscono «interrotto dal riavvio» sul passo in corso, con la loro voce. */
-export async function failInterruptedBootstraps(): Promise<number> {
-  const rows = await db.select().from(appBootstrapsTable).where(eq(appBootstrapsTable.status, "running"));
+/** Richieste in esecuzione in questo processo: la pulizia del lavoro interrotto non le tocca. */
+export function liveBootstrapIds(): number[] {
+  return [...inFlight.keys()];
+}
+
+/**
+ * Richieste rimaste `running` senza processo (riavvio, container vecchio spento durante un deploy): falliscono «interrotto
+ * dal riavvio» sul passo in corso, con la loro voce, e si riprendono con «Riprova». Con `filter` (avvio e giro periodico)
+ * solo quelle senza progressi (`updated_at`, scritto a ogni passo) da prima della soglia e mai quelle di questo processo;
+ * senza filtro (test) tutte. La chiusura è condizionata a stato ed età: un passo salvato nel frattempo vince, e la voce si
+ * chiude solo se la richiesta è stata chiusa qui. Restituisce quante richieste ha chiuso.
+ */
+export async function failInterruptedBootstraps(filter?: StaleWorkFilter): Promise<number> {
+  const stale = (olderThan: Date) => lt(appBootstrapsTable.updatedAt, olderThan);
+  const notLive = filter && filter.exclude.length > 0 ? notInArray(appBootstrapsTable.id, filter.exclude) : undefined;
+  const rows = await db
+    .select()
+    .from(appBootstrapsTable)
+    .where(and(eq(appBootstrapsTable.status, "running"), filter ? stale(filter.olderThan) : undefined, notLive));
+  let closed = 0;
   for (const row of rows) {
     const steps = row.steps.map((s) => ({ ...s }));
     const step = steps.find((s) => s.status !== "done");
@@ -486,10 +504,13 @@ export async function failInterruptedBootstraps(): Promise<number> {
       step.message = M.interrupted;
       step.at = new Date().toISOString();
     }
-    await db
+    const [failed] = await db
       .update(appBootstrapsTable)
       .set({ status: "failed", steps, updatedAt: new Date() })
-      .where(and(eq(appBootstrapsTable.id, row.id), eq(appBootstrapsTable.status, "running")));
+      .where(and(eq(appBootstrapsTable.id, row.id), eq(appBootstrapsTable.status, "running"), filter ? stale(filter.olderThan) : undefined))
+      .returning({ id: appBootstrapsTable.id });
+    if (!failed) continue;
+    closed++;
     if (row.pendingActionId !== null) {
       await db
         .update(pendingActionsTable)
@@ -497,5 +518,5 @@ export async function failInterruptedBootstraps(): Promise<number> {
         .where(and(eq(pendingActionsTable.id, row.pendingActionId), eq(pendingActionsTable.status, "executing")));
     }
   }
-  return rows.length;
+  return closed;
 }

@@ -22,3 +22,8 @@ export function abortAnalysis(id: number): boolean {
 export function releaseAnalysisAbort(id: number): void {
   controllers.delete(id);
 }
+
+/** Analisi in esecuzione in questo processo: la pulizia del lavoro interrotto non le tocca. */
+export function liveAnalysisIds(): number[] {
+  return [...controllers.keys()];
+}

@@ -18,7 +18,7 @@ import { validateTriggerConfig, type NormalizedTriggerConfig, type TriggerConfig
 import { toolUsableByTrigger } from "./eligibility";
 import { extractItems } from "./extract";
 import { TRIGGER_MESSAGES } from "./messages";
-import { callTriggerTool, cursorArg, uniqueByKey } from "./poller";
+import { callTriggerTool, cursorArg, pollStale, uniqueByKey } from "./poller";
 import { generateWebhookSecret, webhookUrl } from "./secrets";
 
 // Gestione degli inneschi (spec §7): creazione, modifica, pausa e ripresa, segreti del webhook e «Prova».
@@ -324,26 +324,35 @@ export async function pauseTrigger(id: number): Promise<AgentTrigger | null> {
 
 /**
  * Attiva o riprende: errori azzerati; per la sorveglianza giro subito, per la run programmata la prossima occorrenza
- * da adesso (le occorrenze passate durante la pausa non si recuperano).
+ * da adesso (le occorrenze passate durante la pausa non si recuperano). Una sorveglianza senza giri da oltre 30 giorni
+ * rifà la linea di partenza (chiavi viste tolte, cursore azzerato), come dopo un cambio di configurazione: gli elementi
+ * arrivati intanto non diventano una raffica di run.
  */
 export async function resumeTrigger(id: number): Promise<AgentTrigger | null> {
   const current = await loadTrigger(id);
   if (!current) return null;
   const scheduled = current.kind === "schedule" ? nextScheduledRun(current.cron) : null;
-  const [row] = await db
-    .update(agentTriggersTable)
-    .set({
-      status: "active",
-      consecutiveErrors: 0,
-      lastError: null,
-      nextPollAt: scheduled
-        ? sql`case when ${agentTriggersTable.kind} = 'schedule' and ${agentTriggersTable.cron} = ${current.cron} then ${scheduled.toISOString()}::timestamptz else ${agentTriggersTable.nextPollAt} end`
-        : sql`case when ${agentTriggersTable.kind} = 'poll' then now() else ${agentTriggersTable.nextPollAt} end`,
-      updatedAt: new Date(),
-    })
-    .where(eq(agentTriggersTable.id, id))
-    .returning();
-  return row ?? null;
+  return db.transaction(async (tx) => {
+    const [locked] = await tx.select().from(agentTriggersTable).where(eq(agentTriggersTable.id, id)).for("update");
+    if (!locked) return null;
+    const rebase = locked.kind === "poll" && pollStale(locked.lastPolledAt ?? locked.createdAt);
+    if (rebase) await tx.delete(triggerSeenItemsTable).where(eq(triggerSeenItemsTable.triggerId, id));
+    const [row] = await tx
+      .update(agentTriggersTable)
+      .set({
+        status: "active",
+        consecutiveErrors: 0,
+        lastError: null,
+        ...(rebase ? { baselineDone: false, cursorValue: null } : {}),
+        nextPollAt: scheduled
+          ? sql`case when ${agentTriggersTable.kind} = 'schedule' and ${agentTriggersTable.cron} = ${current.cron} then ${scheduled.toISOString()}::timestamptz else ${agentTriggersTable.nextPollAt} end`
+          : sql`case when ${agentTriggersTable.kind} = 'poll' then now() else ${agentTriggersTable.nextPollAt} end`,
+        updatedAt: new Date(),
+      })
+      .where(eq(agentTriggersTable.id, id))
+      .returning();
+    return row ?? null;
+  });
 }
 
 /** Nuovo segreto dell'URL del webhook: il precedente smette di valere. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addUsage, newUsage, usageCost } from "./loop-wiring";
+import { addUsage, newUsage, usageCost, usageCostPartial } from "./loop-wiring";
 
 const reply = (promptTokens: number, completionTokens: number, costUsd: number | null) => ({
   content: null,
@@ -39,5 +39,25 @@ describe("usageCost", () => {
     addUsage(cancelled, reply(1000, 500, 0.004));
     cancelled.costPartial = true;
     expect(usageCost(cancelled)).toBe("0.004");
+  });
+});
+
+describe("usageCostPartial", () => {
+  it("vero solo se il costo salvato è un numero ed è un minimo", () => {
+    expect(usageCostPartial(newUsage())).toBe(false);
+    const full = newUsage();
+    addUsage(full, reply(1000, 500, 0.001));
+    expect(usageCostPartial(full)).toBe(false);
+    const partial = newUsage();
+    addUsage(partial, reply(1000, 500, 0.001));
+    addUsage(partial, reply(1000, 500, null));
+    expect(usageCostPartial(partial)).toBe(true);
+  });
+
+  it("costo null («senza prezzo») → falso, anche con l'uso parziale", () => {
+    const unpriced = newUsage();
+    addUsage(unpriced, reply(1000, 500, null));
+    expect(unpriced.costPartial).toBe(true);
+    expect(usageCostPartial(unpriced)).toBe(false);
   });
 });

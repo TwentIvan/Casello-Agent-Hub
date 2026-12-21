@@ -23,7 +23,8 @@ import { Led } from "@/components/brand/led";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiErrorMessage } from "@/lib/api-errors";
-import { formatCost, formatDuration, formatRelative } from "@/lib/format";
+import { formatDuration, formatRelative } from "@/lib/format";
+import { formatExecutionCost, PARTIAL_COST_TITLE } from "@/lib/partial-cost";
 import { ACTIVITY_KIND_LABELS, type ActivityKind, activityLimitNotice, filterActivity } from "@/lib/team-activity";
 import { TEAM_POLL_MS, isTaskLive, isTurnLive, teamPollInterval } from "@/lib/team-poll";
 import { reasonText } from "@/lib/turn-reasons";
@@ -91,11 +92,11 @@ function elapsed(startedAt: string | null, finishedAt: string | null): string | 
 
 /** Costo, durata e momento di un turno o di un compito. */
 function Meta({ item }: { item: TeamTurn | TeamTask }) {
-  const cost = formatCost(item.costUsd, tokens(item));
+  const cost = formatExecutionCost(item.costUsd, tokens(item), item.costPartial);
   const duration = elapsed(item.startedAt, item.finishedAt);
   return (
     <span className="ml-auto flex flex-wrap items-center gap-x-2 text-xs font-mono tabular-nums text-muted-foreground">
-      {cost && <span>{cost}</span>}
+      {cost && <span title={cost.partial ? PARTIAL_COST_TITLE : undefined}>{cost.text}</span>}
       {duration && <span>{duration}</span>}
       <span>{formatRelative(item.createdAt)}</span>
     </span>

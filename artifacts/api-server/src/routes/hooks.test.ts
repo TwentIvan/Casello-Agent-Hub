@@ -313,6 +313,22 @@ describe("webhook in entrata", () => {
     expect(await triggerRuns(trigger.id)).toHaveLength(0);
   });
 
+  it("tetto giornaliero dell'innesco: 409 col messaggio fisso, innesco in errore, nessuna run né chiave", async () => {
+    const { trigger, agentId, secret } = await seed({ trigger: { dedupHeader: "X-Id" } });
+    await pool.query(
+      `INSERT INTO runs (agent_id, trigger_id, status, input) SELECT $1, $2, 'succeeded', 'vecchia' FROM generate_series(1, 300)`,
+      [agentId, trigger.id],
+    );
+    const res = await hook(trigger.id, secret, "{}", { "content-type": "application/json", "x-id": "e1" });
+    expect(res.status).toBe(409);
+    expect(res.json).toEqual({ error: "tetto giornaliero di 300 run raggiunto: controlla l'innesco e riprendilo" });
+    expect(await keys(trigger.id)).toEqual([]);
+    expect((await triggerRuns(trigger.id)).filter((r) => r.status === "pending")).toHaveLength(0);
+    const t = await getTrigger(trigger.id);
+    expect(t.status).toBe("error");
+    expect(t.lastError).toBe("tetto giornaliero di 300 run raggiunto: controlla l'innesco e riprendilo");
+  });
+
   it("61 richieste autenticate in un minuto: 429", async () => {
     const { trigger, secret } = await seed();
     const statuses: number[] = [];

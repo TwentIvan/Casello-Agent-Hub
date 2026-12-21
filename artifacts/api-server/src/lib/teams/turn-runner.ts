@@ -6,7 +6,8 @@ import { dispatchAgentCall } from "../agent-dispatch";
 import { resolveModel, type ResolvedModel } from "../ai/executor";
 import { delegateTurn } from "../node-turns/delegate";
 import { logger } from "../logger";
-import { modelChatDeps, newUsage, stepWriter, usageCost, type LoopUsage } from "../loop-wiring";
+import { trackLiveWork } from "../live-work";
+import { modelChatDeps, newUsage, stepWriter, usageCost, usageCostPartial, type LoopUsage } from "../loop-wiring";
 import { isUniqueViolation } from "../pg-errors";
 import { listAttachments, type AttachmentView } from "./attachments";
 import { MAX_BULLETIN, emitEvent } from "./events";
@@ -23,6 +24,7 @@ import { teamBudgetBlock } from "./team-budget";
 import { usableNodeFallback } from "./node-fallback";
 import { cyclePausedForTeam } from "../evolution/cycle-team";
 import { enqueueTurnReason, notifyTurnQueued } from "./turn-queue";
+import { deferAutomaticTurn } from "./turn-throttle";
 
 // Turni del capo: il capo non resta acceso, lavora a turni guidati dagli eventi (richieste, compiti finiti, decisioni
 // sulla coda, attivazione, riavvio). Un turno alla volta per squadra: presa in carico con un UPDATE condizionato
@@ -160,6 +162,8 @@ export async function pumpTurn(instanceId: number): Promise<TeamTurnRow | null> 
     }
     return null;
   }
+  // Tetto orario dei turni automatici: oltre il tetto il turno resta in coda e lo riprende il giro periodico (turn-throttle.ts)
+  if (await deferAutomaticTurn(instanceId)) return null;
   let row: TeamTurnRow | undefined;
   try {
     [row] = await db
@@ -180,7 +184,8 @@ export async function pumpTurn(instanceId: number): Promise<TeamTurnRow | null> 
     throw err;
   }
   if (!row) return null;
-  track(runTurn(row.id));
+  // Registrato in questo processo: la pulizia del lavoro interrotto non lo chiude mentre gira
+  track(trackLiveWork("teamTurn", row.id, () => runTurn(row.id)));
   return row;
 }
 
@@ -682,6 +687,7 @@ async function finishTurn(turn: TeamTurnRow, result: TurnResult, usage: LoopUsag
       completionTokens: usage.completionTokens,
       cachedTokens: usage.cachedTokens,
       costUsd: usageCost(usage),
+      costPartial: usageCostPartial(usage),
       finishedAt: now,
     })
     .where(and(eq(teamTurnsTable.id, turn.id), eq(teamTurnsTable.status, "running")))

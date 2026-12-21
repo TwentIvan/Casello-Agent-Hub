@@ -1,4 +1,11 @@
 // Messaggi fissi degli inneschi: mai testo delle app o del DB.
+
+/**
+ * Run create al più da uno stesso innesco nelle ultime 24 ore (una run programmata ogni 5 minuti ne fa 288). Oltre,
+ * l'innesco si ferma in `error`: una sorveglianza che vede tutto «nuovo» o un webhook a raffica non riempiono la coda.
+ */
+export const MAX_TRIGGER_RUNS_PER_DAY = 300;
+
 export const TRIGGER_MESSAGES = {
   notFound: "innesco non trovato",
   tooMany: "troppi inneschi",
@@ -45,4 +52,6 @@ export const TRIGGER_MESSAGES = {
   cronNever: "l'espressione cron non scatta mai",
   cronTooFrequent: "run programmate troppo frequenti: almeno 5 minuti tra due run",
   instructionsRequired: "le run programmate vogliono le istruzioni",
+  // Tetto giornaliero di run per innesco.
+  dailyCap: `tetto giornaliero di ${MAX_TRIGGER_RUNS_PER_DAY} run raggiunto: controlla l'innesco e riprendilo`,
 } as const;

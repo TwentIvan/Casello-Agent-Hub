@@ -1873,10 +1873,12 @@ export interface Run {
   /** Quanti dei token di prompt il provider ha letto dalla cache (0 se non lo riporta) */
   cachedTokens: number;
   /**
-     * Costo in USD; null se un prezzo manca o la run usa il vecchio gateway (costo parziale)
+     * Costo in USD; null se di nessuna chiamata si conosce il prezzo («senza prezzo»). Con `costPartial` è un minimo.
      * @nullable
      */
   costUsd?: number | null;
+  /** Il costo è un minimo: una chiamata non aveva prezzo o è stata interrotta in volo (sempre falso con il costo null) */
+  costPartial: boolean;
   /**
      * Run che ha segnalato al Responsabile di prodotto e da cui è nata questa run
      * @nullable
@@ -2403,6 +2405,13 @@ export interface DashboardStats {
   recentlyPairedNodes: DashboardStatsRecentlyPairedNodesItem[];
   /** Nodi con un account «Claude Code (nodo)» dell'utente il cui Claude non è pronto */
   nodeClaudeWarnings: DashboardStatsNodeClaudeWarningsItem[];
+  /** Azioni dell'utente corrente non messe in «Da confermare» perché la coda era piena (azioni delle run e delle squadre, proposte, piani, merge). Conta gli scarti dell'episodio in corso: cresce finché arrivano a meno di 7 giorni l'uno dall'altro e torna a 0 sette giorni dopo l'ultimo */
+  queueFullDrops: number;
+  /**
+     * Ultimo scarto per coda piena negli ultimi 7 giorni; null se non ce ne sono
+     * @nullable
+     */
+  queueFullLastAt: string | null;
   /** @nullable */
   avgDurationMs?: number | null;
 }
@@ -2653,6 +2662,8 @@ export interface UserBudget {
   spentUsd: number;
   /** Esecuzioni del mese con token consumati ma senza prezzo (la spesa reale è più alta) */
   unpricedCount: number;
+  /** Run, compiti e turni del capo del mese con costo parziale: l'importo contato è un minimo (la spesa reale è più alta) */
+  partialCount: number;
 }
 
 export interface AgentBudget {
@@ -6221,6 +6232,8 @@ export interface TeamTask {
   cachedTokens: number;
   /** @nullable */
   costUsd: number | null;
+  /** Il costo è un minimo (una chiamata senza prezzo o interrotta in volo); falso con il costo null */
+  costPartial: boolean;
   createdAt: string;
   /** @nullable */
   startedAt: string | null;
@@ -6332,6 +6345,8 @@ export interface TeamTurn {
   cachedTokens: number;
   /** @nullable */
   costUsd: number | null;
+  /** Il costo è un minimo (una chiamata senza prezzo o interrotta in volo); falso con il costo null */
+  costPartial: boolean;
   createdAt: string;
   /** @nullable */
   startedAt: string | null;

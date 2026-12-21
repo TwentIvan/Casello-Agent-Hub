@@ -2145,3 +2145,15 @@ ALTER TABLE "team_code_tasks" ADD COLUMN IF NOT EXISTS "watch_failed_since" time
 ALTER TABLE "team_code_tasks" ADD COLUMN IF NOT EXISTS "watch_error_notified" boolean DEFAULT false NOT NULL;
 ALTER TABLE "team_works" ADD COLUMN IF NOT EXISTS "release_blocked_since" timestamp;
 ALTER TABLE "team_works" ADD COLUMN IF NOT EXISTS "release_blocked_notified" boolean DEFAULT false NOT NULL;
+
+-- Costo parziale (docs/migrations/2026-12-22-costo-parziale.sql)
+ALTER TABLE "runs" ADD COLUMN IF NOT EXISTS "cost_partial" boolean DEFAULT false NOT NULL;
+ALTER TABLE "team_tasks" ADD COLUMN IF NOT EXISTS "cost_partial" boolean DEFAULT false NOT NULL;
+ALTER TABLE "team_turns" ADD COLUMN IF NOT EXISTS "cost_partial" boolean DEFAULT false NOT NULL;
+
+-- Azioni scartate per coda piena (docs/migrations/2026-12-22-coda-piena-scartate.sql)
+ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "queue_full_drops" integer DEFAULT 0 NOT NULL;
+ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "queue_full_last_at" timestamp;
+
+-- Inizio dell'esecuzione delle run (docs/migrations/2026-12-22-inizio-run.sql)
+ALTER TABLE "runs" ADD COLUMN IF NOT EXISTS "started_at" timestamp;

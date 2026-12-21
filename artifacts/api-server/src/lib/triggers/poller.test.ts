@@ -17,7 +17,8 @@ import {
   type AgentTrigger,
 } from "@workspace/db";
 import { pollTrigger, sweepSeenItems } from "./poller";
-import { updateTrigger } from "./service";
+import { resumeTrigger, updateTrigger } from "./service";
+import { MAX_TRIGGER_RUNS_PER_DAY } from "./queue-run";
 import { toolUsableByTrigger } from "./eligibility";
 import { TRIGGER_MESSAGES } from "./messages";
 import { MAX_PENDING_PER_AGENT } from "../run-queue";
@@ -637,5 +638,92 @@ describe("modifica a giro in corso", () => {
     const after = await getTrigger(trigger.id);
     expect(after.toolId).toBe(toolId);
     expect(after.lastError).toBeNull();
+  });
+});
+
+/** Run già create dall'innesco, `hoursAgo` ore fa. */
+async function pastRuns(triggerId: number, agentId: number, n: number, hoursAgo: number): Promise<void> {
+  await pool.query(
+    `INSERT INTO runs (agent_id, trigger_id, input, status, created_at)
+     SELECT $1, $2, 'vecchia', 'succeeded', now() - $3 * interval '1 hour' FROM generate_series(1, $4)`,
+    [agentId, triggerId, hoursAgo, n],
+  );
+}
+
+describe("tetto giornaliero di run per innesco", () => {
+  it(`al più ${MAX_TRIGGER_RUNS_PER_DAY} run in 24 ore: poi l'innesco si ferma in errore con il messaggio fisso`, async () => {
+    expect(MAX_TRIGGER_RUNS_PER_DAY).toBe(300);
+    expect(TRIGGER_MESSAGES.dailyCap).toBe("tetto giornaliero di 300 run raggiunto: controlla l'innesco e riprendilo");
+    const { trigger, agentId } = await seed({ trigger: { baselineDone: true, cursorParam: "since", cursorField: "id" } });
+    await pastRuns(trigger.id, agentId, MAX_TRIGGER_RUNS_PER_DAY - 2, 1);
+    // Le run di oltre 24 ore fa non contano
+    await pastRuns(trigger.id, agentId, 50, 25);
+    appBody = items([1, 2, 3, 4]);
+    expect(await pollTrigger(trigger.id)).toEqual({ created: 2, more: false });
+    expect((await triggerRuns(trigger.id)).filter((r) => r.status === "pending")).toHaveLength(2);
+    // Solo le chiavi delle run create: le altre restano per dopo la ripresa
+    expect(await keys(trigger.id)).toEqual(["1", "2"]);
+    const t = await getTrigger(trigger.id);
+    expect(t.status).toBe("error");
+    expect(t.lastError).toBe(TRIGGER_MESSAGES.dailyCap);
+    expect(t.cursorValue).toBe("2");
+    // Fermo: il giro dopo non parte
+    await makeDue(trigger.id);
+    expect(await pollTrigger(trigger.id)).toBe("skipped");
+  });
+});
+
+describe("pause lunghe", () => {
+  it("la pulizia per età tocca solo le chiavi degli inneschi attivi", async () => {
+    const { trigger } = await seed({ trigger: { baselineDone: true } });
+    await pool.query(
+      `INSERT INTO trigger_seen_items (trigger_id, item_key, seen_at) VALUES ($1, 'vecchia', now() - interval '40 days')`,
+      [trigger.id],
+    );
+    for (const status of ["paused", "error"] as const) {
+      await db.update(agentTriggersTable).set({ status }).where(eq(agentTriggersTable.id, trigger.id));
+      await sweepSeenItems();
+      expect(await keys(trigger.id)).toEqual(["vecchia"]);
+    }
+    await db.update(agentTriggersTable).set({ status: "active" }).where(eq(agentTriggersTable.id, trigger.id));
+    await sweepSeenItems();
+    expect(await keys(trigger.id)).toEqual([]);
+  });
+
+  it("ripresa dopo oltre 30 giorni senza giri: linea di partenza rifatta, nessuna raffica", async () => {
+    const old = new Date(Date.now() - 40 * 86_400_000);
+    const { trigger } = await seed({
+      trigger: { baselineDone: true, status: "paused", lastPolledAt: old, cursorParam: "since", cursorField: "id", cursorValue: "5" },
+    });
+    await pool.query(`INSERT INTO trigger_seen_items (trigger_id, item_key) VALUES ($1, '5')`, [trigger.id]);
+    const resumed = await resumeTrigger(trigger.id);
+    expect(resumed).toMatchObject({ status: "active", baselineDone: false, cursorValue: null });
+    expect(await keys(trigger.id)).toEqual([]);
+    appBody = items([6, 7, 8]);
+    expect(await pollTrigger(trigger.id)).toBe("baseline");
+    expect(await triggerRuns(trigger.id)).toHaveLength(0);
+  });
+
+  it("ripresa dopo una pausa breve: chiavi e cursore restano", async () => {
+    const recent = new Date(Date.now() - 2 * 86_400_000);
+    const { trigger } = await seed({
+      trigger: { baselineDone: true, status: "paused", lastPolledAt: recent, cursorParam: "since", cursorField: "id", cursorValue: "5" },
+    });
+    await pool.query(`INSERT INTO trigger_seen_items (trigger_id, item_key) VALUES ($1, '5')`, [trigger.id]);
+    const resumed = await resumeTrigger(trigger.id);
+    expect(resumed).toMatchObject({ status: "active", baselineDone: true, cursorValue: "5" });
+    expect(await keys(trigger.id)).toEqual(["5"]);
+  });
+
+  it("innesco attivo senza giri da oltre 30 giorni (agente spento): il primo giro rifà la linea di partenza", async () => {
+    const { trigger } = await seed({ trigger: { baselineDone: true, lastPolledAt: new Date(Date.now() - 35 * 86_400_000) } });
+    appBody = items([1, 2]);
+    expect(await pollTrigger(trigger.id)).toBe("baseline");
+    expect(await triggerRuns(trigger.id)).toHaveLength(0);
+    expect(await keys(trigger.id)).toEqual(["1", "2"]);
+    // Dal giro dopo gli elementi nuovi ridiventano run
+    await makeDue(trigger.id);
+    appBody = items([1, 2, 3]);
+    expect(await pollTrigger(trigger.id)).toEqual({ created: 1, more: false });
   });
 });

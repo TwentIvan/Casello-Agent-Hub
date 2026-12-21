@@ -1,6 +1,7 @@
-import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import { db, appToolsTable, pendingActionStepsTable, pendingActionsTable, type PendingActionRow } from "@workspace/db";
 import { logger } from "../logger";
+import { trackLiveWork, type StaleWorkFilter } from "../live-work";
 import { decryptSecret } from "../secrets";
 import { loadAppConnection, resolveCompositeTools, toCatalogTool } from "../tools/catalog";
 import { executeTool, redact } from "../tools/executor";
@@ -80,7 +81,15 @@ export async function approveAction(
     .limit(1);
   if (!action) return fail(404, ACTION_MESSAGES.notFound);
   if (action.status !== "pending") return fail(409, ACTION_MESSAGES.alreadyDecided);
+  // Registrata in questo processo per tutta l'esecuzione: la pulizia del lavoro interrotto non la segna «esito incerto»
+  return trackLiveWork("action", action.id, () => approvePendingAction(userId, action, opts));
+}
 
+async function approvePendingAction(
+  userId: number,
+  action: PendingActionRow,
+  opts: { userToken?: string; exclude?: string[] },
+): Promise<DecideResult> {
   const exclude = opts.exclude ?? [];
   // Le esclusioni valgono solo per i passi di una proposta
   if (action.kind !== "proposal" && exclude.length > 0) return fail(400, PROPOSAL_MESSAGES.badExclude);
@@ -222,11 +231,14 @@ export async function rejectAction(userId: number, number: number, note: string 
 }
 
 /**
- * All'avvio: le azioni rimaste in esecuzione hanno un esito incerto (il servizio può averle eseguite). Nelle proposte
- * interrotte il primo passo ancora `pending` (per posizione) può essere stato eseguito: diventa `failed` «esito
- * incerto», così non lo si ripropone alla cieca; gli altri `pending` diventano `not_run`.
+ * Azioni rimaste in esecuzione senza processo (riavvio, container vecchio spento durante un deploy): l'esito è incerto
+ * (il servizio può averle eseguite). Nelle proposte interrotte il primo passo ancora `pending` (per posizione) può essere
+ * stato eseguito: diventa `failed` «esito incerto», così non lo si ripropone alla cieca; gli altri `pending` diventano
+ * `not_run`. Con `filter` (avvio e giro periodico) solo le voci passate a `executing` (`decided_at`) prima della soglia e
+ * mai quelle in esecuzione in questo processo; senza filtro (test) tutte. UPDATE condizionato: una voce chiusa nel
+ * frattempo dal suo esecutore non cambia, e i passi si toccano solo per le voci chiuse qui.
  */
-export async function failInterruptedActions(): Promise<number> {
+export async function failInterruptedActions(filter?: StaleWorkFilter): Promise<number> {
   const rows = await db
     .update(pendingActionsTable)
     .set({ status: "failed", errorMessage: ACTION_MESSAGES.uncertain, finishedAt: sql`now()` })
@@ -238,6 +250,13 @@ export async function failInterruptedActions(): Promise<number> {
         eq(pendingActionsTable.status, "executing"),
         ne(pendingActionsTable.kind, "release"),
         ne(pendingActionsTable.kind, "app_bootstrap"),
+        filter
+          ? or(
+              lt(pendingActionsTable.decidedAt, filter.olderThan),
+              and(isNull(pendingActionsTable.decidedAt), lt(pendingActionsTable.createdAt, filter.olderThan)),
+            )
+          : undefined,
+        filter && filter.exclude.length > 0 ? notInArray(pendingActionsTable.id, filter.exclude) : undefined,
       ),
     )
     .returning({ id: pendingActionsTable.id });

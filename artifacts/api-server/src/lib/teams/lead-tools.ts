@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, ne, or } from "drizzle-orm";
 import { hasMissingPull } from "../code-writer/missing-pulls";
 import { WORK_MESSAGES, WorkError, closeWork as closeTeamWork, codeQueueBlock, ensureWorkForCodeTask, getOpenWork, isLegacyCodeTask, releaseBlockReason, roleWritesCode, workPullPending, workSummary, writerTaskActive, type WorkSummary } from "./works";
 import { codeErrorMessage } from "../code-writer/session";
@@ -55,6 +55,10 @@ export const LEAD_MESSAGES = {
   withdrawn: "Il capo ha ritirato la proposta di piano",
   unknownTool: "strumento non disponibile",
   tooManyFailures: "compito fallito 3 volte: segnala all'utente",
+  tooManyEnvFailures:
+    "compito fermato dall'ambiente 3 volte nell'ultima ora: segnala all'utente il problema (accesso, nodo, GitHub) e aspetta che lo risolva",
+  tooManyRuns: "compito eseguito 6 volte nelle ultime 24 ore: segnala all'utente",
+  taskAlreadyDone: (id: string) => `il compito ${id} è già finito: per rifarlo proponi una modifica al piano`,
   noAppPlan: "nessun piano per l'app di riferimento",
   proposeAfterDecision:
     "il PLAN approvato è valido: assegna i compiti pronti con assegna_compito. Proponi una modifica solo se l'utente la chiede o se l'esito di un compito la rende necessaria",
@@ -98,6 +102,17 @@ export function isEnvironmentFailure(text: string | null | undefined): boolean {
 /** Esecuzioni consecutive fallite o bloccate dopo le quali `assegna_compito` rifiuta di riprovare un compito. */
 export const MAX_TASK_FAILURES = 3;
 
+/**
+ * Esecuzioni di uno stesso compito del PLAN finite per l'ambiente (`isEnvironmentFailure`) in `ENV_FAILURE_WINDOW_MS` dopo le
+ * quali `assegna_compito` rifiuta: il freno dei 3 fallimenti le salta, e senza questo tetto un compito che chiude `blocked` in
+ * pochi secondi (GitHub limitato, accesso perso) si riassegnerebbe senza fine.
+ */
+export const MAX_ENV_FAILURES_PER_HOUR = 3;
+export const ENV_FAILURE_WINDOW_MS = 60 * 60_000;
+/** Esecuzioni di uno stesso compito del PLAN, qualunque esito (annullate escluse), in `TASK_RUNS_WINDOW_MS`: oltre, rifiuto. */
+export const MAX_TASK_RUNS_PER_DAY = 6;
+export const TASK_RUNS_WINDOW_MS = 24 * 60 * 60_000;
+
 const MAX_SUMMARY = 500;
 const MAX_RESULT_DETAIL = 12_000;
 
@@ -112,6 +127,12 @@ export interface LeadContext {
   userRequested?: boolean;
   /** Il turno nasce solo da decisioni dell'utente senza nota: `proponi_piano` non riscrive il PLAN approvato. */
   decisionOnly?: boolean;
+}
+
+/** Contesto di un turno con lo stato che dura quanto il turno (un handler per turno, vedi `leadToolHandler`). */
+interface TurnLeadContext extends LeadContext {
+  /** Compiti già assegnati in questo turno: il tentativo concesso da un messaggio dell'utente vale una volta per compito. */
+  granted: Set<string>;
 }
 
 /** Errore da restituire al modello come risultato dello strumento. */
@@ -206,7 +227,7 @@ const LEAD_TOOL_DEFS = [
   ),
   internalTool(
     "aggiorna_piano",
-    "Aggiorna senza approvazione punti aperti, azioni manuali (elenco completo) e stato/esito dei compiti non in corso.",
+    "Aggiorna senza approvazione punti aperti, azioni manuali (elenco completo) e stato/esito dei compiti non in corso. Un compito finito (done) non si riapre: per rifarlo proponi una modifica al piano.",
     {
       type: "object",
       properties: {
@@ -568,6 +589,12 @@ async function updatePlan(ctx: LeadContext, args: Record<string, unknown>): Prom
       const task = byId.get(change.id);
       if (!task) throw new LeadToolError(LEAD_MESSAGES.taskNotFound(change.id));
       if (BUSY.has(task.status)) throw new LeadToolError(LEAD_MESSAGES.taskBusy(change.id));
+      // Un compito finito non si riapre da qui: tornando planned, blocked o failed si potrebbe riassegnare con lo stesso id
+      // (un'esecuzione riuscita azzera il freno dei 3 fallimenti), quindi si rifà con un compito nuovo proposto nel PLAN.
+      // L'esito si può ancora correggere; la correzione del PLAN dall'utente (PUT …/plan) resta libera
+      if (task.status === "done" && change.status !== undefined && change.status !== "done") {
+        throw new LeadToolError(LEAD_MESSAGES.taskAlreadyDone(change.id));
+      }
     }
     let manualActions: ManualAction[] | undefined;
     if (input.manualActions) {
@@ -621,12 +648,45 @@ async function failureBrake(instanceId: number, taskId: string): Promise<boolean
 }
 
 /**
- * `assegna_compito`: solo un compito del PLAN approvato in stato planned, blocked o failed, e non se le sue ultime 3
- * esecuzioni sono tutte fallite o bloccate o se la sua PR ha avuto 3 CI rosse di fila (`team_code_tasks.ci_failures`), salvo
- * in un turno nato da un messaggio dell'utente. Lo stato della squadra lo verifica startTask con la riga della squadra
- * bloccata («la squadra non è attiva»).
+ * Tetti sulle esecuzioni recenti di un compito del PLAN (revisione I22), che valgono anche per gli esiti d'ambiente saltati da
+ * `failureBrake`: al più `MAX_ENV_FAILURES_PER_HOUR` esecuzioni finite per l'ambiente (fallite o bloccate, per `finished_at`)
+ * nell'ultima ora e al più `MAX_TASK_RUNS_PER_DAY` esecuzioni create nelle ultime 24 ore, qualunque esito. Le esecuzioni
+ * annullate non contano. Restituisce il messaggio fisso del rifiuto, o null.
  */
-async function assignTask(ctx: LeadContext, args: Record<string, unknown>): Promise<ToolResult> {
+async function runBrake(instanceId: number, taskId: string, now: Date = new Date()): Promise<string | null> {
+  const hourAgo = new Date(now.getTime() - ENV_FAILURE_WINDOW_MS);
+  const dayAgo = new Date(now.getTime() - TASK_RUNS_WINDOW_MS);
+  const rows = await db
+    .select({ status: teamTasksTable.status, outcome: teamTasksTable.outcome, error: teamTasksTable.error, createdAt: teamTasksTable.createdAt, finishedAt: teamTasksTable.finishedAt })
+    .from(teamTasksTable)
+    .where(
+      and(
+        eq(teamTasksTable.instanceId, instanceId),
+        eq(teamTasksTable.planTaskId, taskId),
+        ne(teamTasksTable.status, "cancelled"),
+        or(gte(teamTasksTable.createdAt, dayAgo), gte(teamTasksTable.finishedAt, hourAgo)),
+      ),
+    );
+  const envFailures = rows.filter(
+    (r) =>
+      (r.status === "failed" || r.status === "blocked") &&
+      r.finishedAt !== null &&
+      r.finishedAt >= hourAgo &&
+      (isEnvironmentFailure(r.outcome) || isEnvironmentFailure(r.error)),
+  ).length;
+  if (envFailures >= MAX_ENV_FAILURES_PER_HOUR) return LEAD_MESSAGES.tooManyEnvFailures;
+  if (rows.filter((r) => r.createdAt >= dayAgo).length >= MAX_TASK_RUNS_PER_DAY) return LEAD_MESSAGES.tooManyRuns;
+  return null;
+}
+
+/**
+ * `assegna_compito`: solo un compito del PLAN approvato in stato planned, blocked o failed, e non se le sue ultime 3
+ * esecuzioni sono tutte fallite o bloccate o se la sua PR ha avuto 3 CI rosse di fila (`team_code_tasks.ci_failures`), né oltre
+ * i tetti di `runBrake` (ambiente nell'ultima ora, esecuzioni nelle 24 ore). In un turno nato da un messaggio dell'utente i freni
+ * non valgono per la prima assegnazione di ciascun compito nel turno (`TurnLeadContext.granted`). Lo stato della squadra lo
+ * verifica startTask con la riga della squadra bloccata («la squadra non è attiva»).
+ */
+async function assignTask(ctx: TurnLeadContext, args: Record<string, unknown>): Promise<ToolResult> {
   const parsed = AssignSchema.safeParse(args);
   if (!parsed.success) return fail(LEAD_MESSAGES.invalidArgs(zodDetail(parsed.error)));
   const { taskId } = parsed.data;
@@ -641,11 +701,15 @@ async function assignTask(ctx: LeadContext, args: Record<string, unknown>): Prom
   const status = current.tasks.find((t) => t.id === taskId)?.status ?? "planned";
   if (BUSY.has(status)) return fail(TASK_MESSAGES.alreadyActive);
   if (status === "done") return fail(TASK_MESSAGES.notInPlan);
-  // Freno ai tentativi: dopo 3 esecuzioni di fila finite male il capo deve passare la mano all'utente. Un messaggio
-  // dell'utente nel turno vale come sua decisione di riprovare: un tentativo, poi il freno torna a valere
-  if (!ctx.userRequested) {
-    const blocked = await failureBrake(ctx.instanceId, taskId);
-    if (blocked) return fail(LEAD_MESSAGES.tooManyFailures);
+  // Freni ai tentativi: dopo 3 esecuzioni di fila finite male, 3 fermate dall'ambiente in un'ora o 6 esecuzioni in un giorno
+  // il capo deve passare la mano all'utente. Un messaggio dell'utente nel turno vale come sua decisione di riprovare: la prima
+  // assegnazione del compito nel turno passa, poi i freni tornano a valere (anche nello stesso turno, se l'esecuzione concessa
+  // finisce subito: un compito d'ambiente si chiude in pochi secondi). Il turno dopo, senza un nuovo messaggio, ha i freni
+  const granted = ctx.userRequested === true && !ctx.granted.has(taskId);
+  if (!granted) {
+    if (await failureBrake(ctx.instanceId, taskId)) return fail(LEAD_MESSAGES.tooManyFailures);
+    const limit = await runBrake(ctx.instanceId, taskId);
+    if (limit !== null) return fail(limit);
   }
   // Lavoro su branch unico: un compito di un ruolo che scrive codice apre (o riusa) il lavoro e va in fila
   let guard: Parameters<typeof startTask>[3] = {};
@@ -672,6 +736,8 @@ async function assignTask(ctx: LeadContext, args: Record<string, unknown>): Prom
   }
   try {
     const row = await startTask(ctx.instanceId, taskId, attachmentIds, guard);
+    // Il tentativo concesso dal messaggio dell'utente è usato: una nuova assegnazione nello stesso turno ha i freni
+    ctx.granted.add(taskId);
     return done(
       row.status === "waiting_node"
         ? `compito ${taskId} assegnato al ruolo ${row.roleKey}: in attesa del nodo locale`
@@ -806,7 +872,7 @@ async function closeWork(ctx: LeadContext, args: Record<string, unknown>): Promi
   return done("lavoro dichiarato finito: l'utente chiuderà la squadra");
 }
 
-const HANDLERS: Record<string, (ctx: LeadContext, args: Record<string, unknown>) => Promise<ToolResult>> = {
+const HANDLERS: Record<string, (ctx: TurnLeadContext, args: Record<string, unknown>) => Promise<ToolResult>> = {
   leggi_piano: readPlan,
   proponi_piano: proposePlan,
   aggiorna_piano: updatePlan,
@@ -819,13 +885,17 @@ const HANDLERS: Record<string, (ctx: LeadContext, args: Record<string, unknown>)
   unisci_pr: (ctx, args) => mergeTeamPull(ctx.instanceId, args),
 };
 
-/** Esecutore degli strumenti interni del capo: un errore atteso torna al modello, uno inatteso diventa un messaggio fisso. */
+/**
+ * Esecutore degli strumenti interni del capo: un errore atteso torna al modello, uno inatteso diventa un messaggio fisso.
+ * Si crea uno per turno: lo stato del turno (tentativi concessi dall'utente) vive nell'esecutore.
+ */
 export function leadToolHandler(ctx: LeadContext): InternalHandler {
+  const turnCtx: TurnLeadContext = { ...ctx, granted: new Set() };
   return async (tool, args) => {
     const handler = HANDLERS[tool.name];
     if (!handler) return fail(LEAD_MESSAGES.unknownTool);
     try {
-      return await handler(ctx, args);
+      return await handler(turnCtx, args);
     } catch (err) {
       if (err instanceof LeadToolError) return fail(err.message);
       if (err instanceof z.ZodError) return fail(LEAD_MESSAGES.invalidArgs(zodDetail(err)));

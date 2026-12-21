@@ -32,6 +32,13 @@ export interface DashboardStats {
   recentlyPairedNodes: DashboardStatsRecentlyPairedNodesItem[];
   /** Nodi con un account «Claude Code (nodo)» dell'utente il cui Claude non è pronto */
   nodeClaudeWarnings: DashboardStatsNodeClaudeWarningsItem[];
+  /** Azioni dell'utente corrente non messe in «Da confermare» perché la coda era piena (azioni delle run e delle squadre, proposte, piani, merge). Conta gli scarti dell'episodio in corso: cresce finché arrivano a meno di 7 giorni l'uno dall'altro e torna a 0 sette giorni dopo l'ultimo */
+  queueFullDrops: number;
+  /**
+     * Ultimo scarto per coda piena negli ultimi 7 giorni; null se non ce ne sono
+     * @nullable
+     */
+  queueFullLastAt: Date | null;
   /** @nullable */
   avgDurationMs?: number | null;
 }

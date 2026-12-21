@@ -38,6 +38,12 @@ Revisione dell'intero repository al commit `957d2887` (branch `main`). La revisi
 > - **I15**: i messaggi dell'utente e le note di un turno interrotto dal riavvio tornano al capo.
 > - **I16**: avviso nel bollettino dopo 5 minuti di controlli falliti su una PR o di voce «Porta in produzione» non accodata; scadenza del rilascio anche con GitHub illeggibile.
 > - **Restano**: il turno fallito scrive ancora un evento a ogni tentativo; nodo disattivato e riavvio chiudono i compiti a passi separati (copre il riconciliatore); un merge riuscito con risposta persa non aggiorna la testa del lavoro; I17–I24.
+>
+> **Aggiornamento del 22 dicembre 2026 (costi e deploy).** Nel branch `feat/freni-costi-deploy`:
+> - **I22**: al più 3 esecuzioni di un compito finite per l'ambiente in un'ora e 6 in 24 ore; un compito `done` non torna indietro con `aggiorna_piano`; al più 12 turni automatici del capo per squadra in un'ora, gli altri aspettano.
+> - **I20**: al più 300 run per innesco in 24 ore, poi l'innesco va in errore; la pulizia delle chiavi viste tocca solo gli inneschi attivi e una sorveglianza ferma da oltre 30 giorni rifà la linea di partenza; avviso in «Oggi» per le azioni scartate a coda piena. Resta il legame run → chiave vista (un elemento la cui run cade al riavvio non si riprova).
+> - **B9**: indicatore `cost_partial` su run, compiti e turni, importo mostrato come minimo in console, conteggio nel riepilogo dei tetti. Restano le altre sedi di spesa e il tetto predefinito non nullo.
+> - **B1, punto 1**: pulizie del lavoro interrotto periodiche, con soglia d'età ed esclusione di ciò che gira nel processo, anche all'avvio; `runs.started_at`. Restano i punti 2–4 (`SIGTERM`, controllo di stato prima di ogni chiamata, costi scritti a ogni chiamata) e I21.
 
 ## In breve
 

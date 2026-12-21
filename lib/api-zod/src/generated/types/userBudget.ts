@@ -16,4 +16,6 @@ export interface UserBudget {
   spentUsd: number;
   /** Esecuzioni del mese con token consumati ma senza prezzo (la spesa reale è più alta) */
   unpricedCount: number;
+  /** Run, compiti e turni del capo del mese con costo parziale: l'importo contato è un minimo (la spesa reale è più alta) */
+  partialCount: number;
 }

@@ -9,7 +9,8 @@
 // testo generico in italiano.
 
 import { setTimeout as sleep } from "node:timers/promises";
-import { and, desc, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, notInArray, sql } from "drizzle-orm";
+import type { StaleWorkFilter } from "../live-work";
 import { APIConnectionTimeoutError } from "openai";
 import type { ChatCompletionMessageParam, ChatCompletionTool } from "openai/resources/chat/completions";
 import {
@@ -773,15 +774,24 @@ export async function startAnalysis(analysisId: number, opts: StartAnalysisOptio
 }
 
 /**
- * Le analisi cloud girano nel processo dell'API: dopo un riavvio quelle in coda o in corso non
- * finiranno mai. All'avvio si chiudono come `interrupted`; gli elementi già salvati restano.
- * Le analisi locali no: le esegue l'agente, che riprende con la sua lease (o la perde allo scadere).
+ * Le analisi cloud girano nel processo dell'API: se il processo si ferma (riavvio, container vecchio spento durante un
+ * deploy) quelle in coda o in corso non finiranno mai e bloccherebbero l'App (un'analisi alla volta). Si chiudono come
+ * `interrupted`; gli elementi già salvati restano. Con `filter` (avvio e giro periodico) solo quelle create prima della
+ * soglia (un'analisi cloud parte subito dopo la creazione: `created_at` vale come inizio) e mai quelle di questo processo.
+ * Senza filtro (test) tutte. Le analisi locali no: le esegue l'agente, che riprende con la sua lease (o la perde allo scadere).
  */
-export async function failInterruptedAnalyses(): Promise<number> {
+export async function failInterruptedAnalyses(filter?: StaleWorkFilter): Promise<number> {
   const rows = await db
     .update(analysesTable)
     .set({ status: "interrupted", error: INTERRUPTED_ERROR, finishedAt: new Date() })
-    .where(and(eq(analysesTable.executor, "cloud"), inArray(analysesTable.status, ["queued", "running"])))
+    .where(
+      and(
+        eq(analysesTable.executor, "cloud"),
+        inArray(analysesTable.status, ["queued", "running"]),
+        filter ? lt(analysesTable.createdAt, filter.olderThan) : undefined,
+        filter && filter.exclude.length > 0 ? notInArray(analysesTable.id, filter.exclude) : undefined,
+      ),
+    )
     .returning({ id: analysesTable.id });
   return rows.length;
 }

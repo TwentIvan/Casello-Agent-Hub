@@ -11,6 +11,9 @@ import {
   analysesTable,
   planConversationsTable,
   runsTable,
+  teamInstancesTable,
+  teamTasksTable,
+  teamTurnsTable,
   usersTable,
 } from "@workspace/db";
 import { allowTestLoopback, startFakeProvider, type FakeProvider } from "../../test/fake-provider";
@@ -189,7 +192,7 @@ describe("GET e PUT /budget", () => {
     expect(res.status, res.text).toBe(200);
     expect(res.json).toEqual({
       month: monthLabel(),
-      user: { capUsd: null, spentUsd: 0, unpricedCount: 0 },
+      user: { capUsd: null, spentUsd: 0, unpricedCount: 0, partialCount: 0 },
       agents: [],
       accounts: [],
       models: [],
@@ -229,7 +232,30 @@ describe("GET e PUT /budget", () => {
     ]);
 
     const { json } = await api("GET", "/budget");
-    expect(json.user).toEqual({ capUsd: null, spentUsd: 2, unpricedCount: 2 });
+    expect(json.user).toEqual({ capUsd: null, spentUsd: 2, unpricedCount: 2, partialCount: 0 });
+  });
+
+  it("conta le esecuzioni del mese con costo parziale (run, compiti e turni) sui propri account", async () => {
+    const dev = await devUserId();
+    const [other] = await db.insert(usersTable).values({ email: "altro@example.com" }).returning();
+    const own = await modelOf(dev, "mio");
+    const theirs = await modelOf(other!.id, "altrui");
+    const appId = await createApp();
+    const agentId = await createAgent(appId, own);
+    await addRun(agentId, own, "0.5", { costPartial: true });
+    await addRun(agentId, own, "0.5");
+    await addRun(agentId, own, "0.5", { costPartial: true, createdAt: LAST_MONTH });
+    await addRun(agentId, theirs, "0.5", { costPartial: true });
+    const [instance] = await db
+      .insert(teamInstancesTable)
+      .values({ name: "Squadra", refAppId: appId, refType: "wi", refId: "1", refTitle: "WI 1", roles: [] })
+      .returning();
+    await db.insert(teamTasksTable).values({ instanceId: instance!.id, planTaskId: "t1", roleKey: "a", instructions: "", status: "done", aiModelId: own, costUsd: "0.1", promptTokens: 1, completionTokens: 1, costPartial: true });
+    await db.insert(teamTurnsTable).values({ instanceId: instance!.id, status: "done", aiModelId: own, costUsd: "0.1", promptTokens: 1, completionTokens: 1, costPartial: true });
+
+    const { json } = await api("GET", "/budget");
+    expect(json.user).toMatchObject({ unpricedCount: 0, partialCount: 3 });
+    expect(json.user.spentUsd).toBeCloseTo(1.2);
   });
 });
 

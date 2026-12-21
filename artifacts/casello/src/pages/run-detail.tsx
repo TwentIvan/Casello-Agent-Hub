@@ -28,7 +28,8 @@ import { isRunActive } from "@/components/runs/run-queries";
 import { useLiveConnected } from "@/components/live/live-updates";
 import { livePollInterval } from "@/lib/live-updates";
 import { apiErrorMessage } from "@/lib/api-errors";
-import { formatCost, formatDuration, formatRelative } from "@/lib/format";
+import { formatDuration, formatRelative } from "@/lib/format";
+import { formatExecutionCost, PARTIAL_COST_TITLE } from "@/lib/partial-cost";
 
 const POLL_MS = 1500;
 
@@ -116,7 +117,7 @@ export default function RunDetailPage() {
   }
 
   const r = run.data;
-  const cost = formatCost(r.costUsd, (r.promptTokens ?? 0) + (r.completionTokens ?? 0));
+  const cost = formatExecutionCost(r.costUsd, (r.promptTokens ?? 0) + (r.completionTokens ?? 0), r.costPartial);
 
   return (
     <div className="mx-auto max-w-screen-2xl space-y-6">
@@ -203,7 +204,9 @@ export default function RunDetailPage() {
           {cost && (
             <div>
               <dt className="text-muted-foreground">Costo</dt>
-              <dd className="font-mono tabular-nums">{cost}</dd>
+              <dd className="font-mono tabular-nums" title={cost.partial ? PARTIAL_COST_TITLE : undefined}>
+                {cost.text}
+              </dd>
             </div>
           )}
         </dl>

@@ -46,10 +46,10 @@ export function finishedRunsText(a: Pick<FleetAgent, "succeeded24h" | "failed24h
   return parts.join(" · ");
 }
 
-/** Costo delle ultime 24 ore: l'importo, «costo parziale» se nessuna run ha prezzo ma qualcuna è senza, altrimenti «—». */
+/** Costo delle ultime 24 ore: l'importo, «senza prezzo» se nessuna run ha prezzo ma qualcuna è senza, altrimenti «—». */
 export function fleetCostText(a: Pick<FleetAgent, "cost24hUsd" | "unpriced24h">): string {
   if (a.cost24hUsd != null) return formatUsd(a.cost24hUsd);
-  return a.unpriced24h > 0 ? "costo parziale" : "—";
+  return a.unpriced24h > 0 ? "senza prezzo" : "—";
 }
 
 /** Controllo dei limiti nel modulo (stessa regola del server); null se validi. */

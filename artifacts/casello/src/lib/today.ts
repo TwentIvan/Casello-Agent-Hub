@@ -16,6 +16,9 @@ const STOPPED = new Set(["bloccato", "interrotto"]);
 
 export const TODAY_LIMITS = { actions: 5, events: 5, teams: 6, agents: 6 } as const;
 
+/** Voci `pending` al più per utente in «Da confermare» (MAX_PENDING_PER_USER dell'API). */
+export const PENDING_QUEUE_LIMIT = 50;
+
 /** Dal più recente; gli eventi sono quelli non letti del bollettino. */
 function newestFirst<T extends TodayEvent>(events: T[]): T[] {
   return [...events].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id);
@@ -59,7 +62,7 @@ export function agentWorkText(a: AgentWork): string {
 
 /** Un fermo che non viene dal bollettino: un contatore con il posto dove sistemarlo. */
 export interface StoppedCounter {
-  key: "fleet" | "triggers" | "cycles" | "catalog" | "models";
+  key: "fleet" | "triggers" | "cycles" | "queue" | "catalog" | "models";
   /** `ko` = fermo; `ask` = avviso da guardare prima che fermi qualcosa. */
   led: "ko" | "ask";
   text: string;
@@ -73,6 +76,8 @@ export function stoppedCounters(stats: {
   evolutionCyclesPaused: number;
   catalogState?: "ok" | "degraded" | "stale";
   modelDeprecations?: number;
+  /** Azioni non messe in «Da confermare» perché era piena (ultimi 7 giorni, vedi GET /dashboard/stats). */
+  queueFullDrops?: number;
 }): StoppedCounter[] {
   const out: StoppedCounter[] = [];
   if (stats.fleetPaused) {
@@ -96,6 +101,16 @@ export function stoppedCounters(stats: {
       text: `${n} ${n === 1 ? "ciclo di evoluzione in pausa" : "cicli di evoluzione in pausa"}`,
       href: "/apps",
       action: "Apri le App",
+    });
+  }
+  const drops = stats.queueFullDrops ?? 0;
+  if (drops > 0) {
+    out.push({
+      key: "queue",
+      led: "ko",
+      text: `${drops} ${drops === 1 ? "azione non messa" : "azioni non messe"} in coda: «Da confermare» è piena (${PENDING_QUEUE_LIMIT} voci). Decidi le voci in attesa.`,
+      href: "/pending-actions",
+      action: "Apri Da confermare",
     });
   }
   // Catalogo e modelli: non fermano nulla oggi, ma prezzi vecchi e modelli ritirati fermano le squadre domani

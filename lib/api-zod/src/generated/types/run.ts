@@ -37,10 +37,12 @@ export interface Run {
   /** Quanti dei token di prompt il provider ha letto dalla cache (0 se non lo riporta) */
   cachedTokens: number;
   /**
-     * Costo in USD; null se un prezzo manca o la run usa il vecchio gateway (costo parziale)
+     * Costo in USD; null se di nessuna chiamata si conosce il prezzo («senza prezzo»). Con `costPartial` è un minimo.
      * @nullable
      */
   costUsd?: number | null;
+  /** Il costo è un minimo: una chiamata non aveva prezzo o è stata interrotta in volo (sempre falso con il costo null) */
+  costPartial: boolean;
   /**
      * Run che ha segnalato al Responsabile di prodotto e da cui è nata questa run
      * @nullable

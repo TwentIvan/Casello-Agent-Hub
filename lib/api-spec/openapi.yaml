@@ -9459,7 +9459,7 @@ components:
 
     Run:
       type: object
-      required: [id, agentId, status, createdAt, cachedTokens]
+      required: [id, agentId, status, createdAt, cachedTokens, costPartial]
       properties:
         id:
           type: integer
@@ -9492,7 +9492,12 @@ components:
           description: Quanti dei token di prompt il provider ha letto dalla cache (0 se non lo riporta)
         costUsd:
           type: ["number", "null"]
-          description: Costo in USD; null se un prezzo manca o la run usa il vecchio gateway (costo parziale)
+          description: >-
+            Costo in USD; null se di nessuna chiamata si conosce il prezzo («senza prezzo»). Con `costPartial` è un minimo.
+        costPartial:
+          type: boolean
+          description: >-
+            Il costo è un minimo: una chiamata non aveva prezzo o è stata interrotta in volo (sempre falso con il costo null)
         parentRunId:
           type: ["integer", "null"]
           description: Run che ha segnalato al Responsabile di prodotto e da cui è nata questa run
@@ -10061,7 +10066,7 @@ components:
 
     DashboardStats:
       type: object
-      required: [totalApps, totalAgents, totalRuns, successfulRuns, failedRuns, cancelledRuns, activeAgents, pendingActions, triggersInError, evolutionCyclesPaused, fleetPaused, catalogState, modelDeprecations, recentlyPairedNodes, nodeClaudeWarnings]
+      required: [totalApps, totalAgents, totalRuns, successfulRuns, failedRuns, cancelledRuns, activeAgents, pendingActions, triggersInError, evolutionCyclesPaused, fleetPaused, catalogState, modelDeprecations, recentlyPairedNodes, nodeClaudeWarnings, queueFullDrops, queueFullLastAt]
       properties:
         totalApps:
           type: integer
@@ -10124,6 +10129,16 @@ components:
               reason:
                 type: string
                 enum: [not_installed, not_logged_in, login_expiring]
+        queueFullDrops:
+          type: integer
+          description: >-
+            Azioni dell'utente corrente non messe in «Da confermare» perché la coda era piena (azioni delle run e delle
+            squadre, proposte, piani, merge). Conta gli scarti dell'episodio in corso: cresce finché arrivano a meno di 7
+            giorni l'uno dall'altro e torna a 0 sette giorni dopo l'ultimo
+        queueFullLastAt:
+          type: ["string", "null"]
+          format: date-time
+          description: Ultimo scarto per coda piena negli ultimi 7 giorni; null se non ce ne sono
         avgDurationMs:
           type: ["number", "null"]
 
@@ -10337,7 +10352,7 @@ components:
 
     UserBudget:
       type: object
-      required: [capUsd, spentUsd, unpricedCount]
+      required: [capUsd, spentUsd, unpricedCount, partialCount]
       properties:
         capUsd:
           type: ["number", "null"]
@@ -10348,6 +10363,10 @@ components:
         unpricedCount:
           type: integer
           description: Esecuzioni del mese con token consumati ma senza prezzo (la spesa reale è più alta)
+        partialCount:
+          type: integer
+          description: >-
+            Run, compiti e turni del capo del mese con costo parziale: l'importo contato è un minimo (la spesa reale è più alta)
 
     AgentBudget:
       type: object
@@ -14442,7 +14461,7 @@ components:
 
     TeamTask:
       type: object
-      required: [id, instanceId, planTaskId, roleKey, instructions, status, outcome, detail, error, aiModelId, promptTokens, completionTokens, cachedTokens, costUsd, createdAt, startedAt, finishedAt, nodeId, nodeName, leaseExpiresAt, sessionId]
+      required: [id, instanceId, planTaskId, roleKey, instructions, status, outcome, detail, error, aiModelId, promptTokens, completionTokens, cachedTokens, costUsd, costPartial, createdAt, startedAt, finishedAt, nodeId, nodeName, leaseExpiresAt, sessionId]
       properties:
         id:
           type: integer
@@ -14473,6 +14492,9 @@ components:
           type: integer
         costUsd:
           type: ["number", "null"]
+        costPartial:
+          type: boolean
+          description: Il costo è un minimo (una chiamata senza prezzo o interrotta in volo); falso con il costo null
         createdAt:
           type: string
           format: date-time
@@ -14543,7 +14565,7 @@ components:
 
     TeamTurn:
       type: object
-      required: [id, instanceId, reasons, status, error, aiModelId, promptTokens, completionTokens, cachedTokens, costUsd, createdAt, startedAt, finishedAt, steps]
+      required: [id, instanceId, reasons, status, error, aiModelId, promptTokens, completionTokens, cachedTokens, costUsd, costPartial, createdAt, startedAt, finishedAt, steps]
       properties:
         id:
           type: integer
@@ -14568,6 +14590,9 @@ components:
           type: integer
         costUsd:
           type: ["number", "null"]
+        costPartial:
+          type: boolean
+          description: Il costo è un minimo (una chiamata senza prezzo o interrotta in volo); falso con il costo null
         createdAt:
           type: string
           format: date-time

@@ -22,7 +22,8 @@ import { startCodeWatcher } from "./lib/code-writer/watcher";
 import { startCollaudoScheduler } from "./lib/collaudo/scheduler";
 import { startEvolutionScheduler } from "./lib/evolution/scheduler";
 import { startTeamStallWatcher } from "./lib/teams/stalled";
-import { failInterruptedTeamWork } from "./lib/teams/task-runner";
+import { failInterruptedTeamWork, resumeQueuedTasks } from "./lib/teams/task-runner";
+import { interruptedWorkFilters, startInterruptedWorkSweeper } from "./lib/interrupted-work";
 import { pumpTurnInBackground, resumeQueuedTurns } from "./lib/teams/turn-runner";
 import { setOnTurnQueued } from "./lib/teams/turn-queue";
 import { failInterruptedActions } from "./lib/actions/decide";
@@ -30,7 +31,7 @@ import { failInterruptedBootstraps } from "./lib/app-bootstrap/service";
 import { failInterruptedPlanTurns } from "./lib/plan-chat/run-turn";
 import { failInterruptedTeamChatTurns } from "./lib/team-chat/run-turn";
 import { failInterruptedCharacterTurns } from "./lib/characters/run-turn";
-import { startStaleTurnSweeper } from "./lib/stale-turns";
+import { STALE_TURN_MS, startStaleTurnSweeper, type StaleTurnFilter } from "./lib/stale-turns";
 import { resetStaleIssueReservations } from "./lib/plan-issues/service";
 import { failInterruptedCatalogRuns } from "./lib/catalog/refresh";
 import { startCatalogScheduler } from "./lib/catalog/scheduler";
@@ -77,11 +78,16 @@ if (!migrationsDisabled()) {
   }
 }
 
-// Una sola istanza dell'API: le run in corso all'avvio sono state interrotte dal riavvio; quelle in attesa
-// restano in coda, tranne quelle partite con un token utente (solo in memoria, perso). Le run rimaste in
+// Lavoro interrotto (lib/interrupted-work.ts): all'avvio si chiude solo quello oltre le soglie, perché durante un deploy il
+// container vecchio è ancora acceso e sta eseguendo il suo; il resto lo chiude il giro periodico quando invecchia (dopo un
+// crash con un solo container il lavoro rimasto aperto aspetta quindi la sua soglia). Filtri letti una volta qui.
+const startupFilters = interruptedWorkFilters();
+
+// Le run in corso oltre la soglia sono state interrotte; quelle in attesa restano in coda, tranne quelle partite con un
+// token utente (solo nella memoria del processo che le ha create) ferme oltre la loro soglia. Le run rimaste in
 // pausa per conferma (meccanismo sostituito dalla coda delle azioni) diventano annullate. Poi parte lo
 // scheduler della coda delle run (subito e ogni 30 s di riserva).
-failInterruptedRuns()
+failInterruptedRuns(startupFilters.runs)
   .then(({ failed, cancelled, userTokenLost }) => {
     if (failed > 0) logger.warn({ count: failed }, "Run interrotte dal riavvio chiuse come fallite");
     if (userTokenLost > 0) logger.warn({ count: userTokenLost }, "Run in coda con token utente perso al riavvio chiuse come fallite");
@@ -116,11 +122,15 @@ setOnTurnQueued(pumpTurnInBackground);
 // Fine di ogni run avviata da questo processo: se è il vaglio di una segnalazione se ne applica l'esito.
 setOnRunSettled(finalizeTriage);
 
-// Turni del capo e compiti delle squadre rimasti in corso: falliti con evento `interrotto` e turno `restart`;
-// poi ripartono i turni rimasti in coda delle squadre attive.
-failInterruptedTeamWork()
+// Turni del capo e compiti delle squadre rimasti in corso oltre la soglia: falliti con evento `interrotto` e turno `restart`;
+// poi ripartono i compiti e i turni rimasti in coda delle squadre attive.
+failInterruptedTeamWork(startupFilters.teamWork)
   .catch((err: unknown) =>
     logger.error({ errName: err instanceof Error ? err.name : "unknown" }, "Chiusura del lavoro delle squadre interrotto non riuscita"),
+  )
+  .then(() => resumeQueuedTasks())
+  .catch((err: unknown) =>
+    logger.error({ errName: err instanceof Error ? err.name : "unknown" }, "Ripartenza dei compiti delle squadre in coda non riuscita"),
   )
   .then(() => resumeQueuedTurns())
   .catch((err: unknown) =>
@@ -129,13 +139,13 @@ failInterruptedTeamWork()
 
 // Nascite di App da zero rimaste in corso: falliscono «interrotto dal riavvio» con la loro voce, PRIMA della chiusura
 // generica delle azioni in esecuzione (che darebbe «esito incerto» senza il passo).
-failInterruptedBootstraps()
+failInterruptedBootstraps(startupFilters.bootstraps)
   .then((count) => {
     if (count > 0) logger.warn({ count }, "Nuove app da zero interrotte dal riavvio segnate come fallite");
   })
   .catch((err: unknown) => logger.error({ errName: err instanceof Error ? err.name : "unknown" }, "Chiusura delle nuove app da zero interrotte non riuscita"))
   // Azioni in coda rimaste in esecuzione: l'esito è incerto (il servizio può averle eseguite).
-  .then(() => failInterruptedActions())
+  .then(() => failInterruptedActions(startupFilters.actions))
   .then((count) => {
     if (count > 0) logger.warn({ count }, "Azioni in coda interrotte dal riavvio segnate come fallite (esito incerto)");
   })
@@ -160,22 +170,26 @@ try {
   logger.error({ errName: err instanceof Error ? err.name : "unknown" }, "Chiusura delle sintesi dell'architettura interrotte non riuscita");
 }
 
+// Turni di chat all'avvio: solo quelli fermi da oltre STALE_TURN_MS. Durante un deploy il container vecchio può ancora
+// eseguire i più recenti; se il vecchio si spegne li chiude il controllo periodico qui sotto.
+const startupChatFilter = (): StaleTurnFilter => ({ olderThan: new Date(Date.now() - STALE_TURN_MS), exclude: [] });
+
 // I turni della chat del piano rimasti in corso: la conversazione torna libera, con un messaggio d'errore.
-failInterruptedPlanTurns()
+failInterruptedPlanTurns(startupChatFilter())
   .then((count) => {
     if (count > 0) logger.warn({ count }, "Turni della chat del piano interrotti dal riavvio chiusi");
   })
   .catch((err: unknown) => logger.error({ err }, "Chiusura dei turni della chat del piano interrotti non riuscita"));
 
 // I turni della chat di squadra rimasti in corso: come quelli della chat del piano.
-failInterruptedTeamChatTurns()
+failInterruptedTeamChatTurns(startupChatFilter())
   .then((count) => {
     if (count > 0) logger.warn({ count }, "Turni della chat di squadra interrotti dal riavvio chiusi");
   })
   .catch((err: unknown) => logger.error({ errName: err instanceof Error ? err.name : "unknown" }, "Chiusura dei turni della chat di squadra interrotti non riuscita"));
 
 // I turni delle conversazioni di Alfred e Lucius rimasti in corso: come quelli della chat di squadra.
-failInterruptedCharacterTurns()
+failInterruptedCharacterTurns(startupChatFilter())
   .then((count) => {
     if (count > 0) logger.warn({ count }, "Turni delle conversazioni dei personaggi interrotti dal riavvio chiusi");
   })
@@ -188,6 +202,10 @@ startStaleTurnSweeper({
   team: failInterruptedTeamChatTurns,
 });
 
+// Lavoro interrotto rimasto aperto dopo l'avvio (container vecchio spento durante un deploy, righe sotto la soglia all'avvio):
+// primo giro dopo 2 minuti, poi ogni minuto.
+startInterruptedWorkSweeper();
+
 // Le voci prenotate per la creazione di un'issue (`creating` senza numero) quando l'API si è fermata.
 resetStaleIssueReservations()
   .then((count) => {
@@ -195,9 +213,9 @@ resetStaleIssueReservations()
   })
   .catch((err: unknown) => logger.error({ err }, "Azzeramento delle prenotazioni di issue non riuscito"));
 
-// Lo stesso vale per le analisi cloud dell'architetto in coda o in corso: diventano `interrupted`.
+// Lo stesso vale per le analisi cloud dell'architetto in coda o in corso oltre la soglia: diventano `interrupted`.
 // Quelle locali restano: le esegue l'agente, e il job delle lease rimette in coda quelle abbandonate.
-failInterruptedAnalyses()
+failInterruptedAnalyses(startupFilters.analyses)
   .then((count) => {
     if (count > 0) logger.warn({ count }, "Analisi rimaste aperte al riavvio segnate come interrotte");
   })

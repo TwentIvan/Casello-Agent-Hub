@@ -1095,6 +1095,7 @@ describe("run sugli account AI (chi configura paga)", () => {
     expect(run.completionTokens).toBe(1000);
     // 2 × (1000 × 1 + 500 × 2) / 1e6
     expect(Number(run.costUsd)).toBeCloseTo(0.004, 8);
+    expect(run.costPartial).toBe(false);
     const chats = fake.requests.filter((r) => r.path === "/v1/chat/completions");
     expect(chats).toHaveLength(2);
     expect(chats.every((r) => r.authorization === `Bearer ${ACCOUNT_KEY}`)).toBe(true);
@@ -1153,6 +1154,8 @@ describe("run sugli account AI (chi configura paga)", () => {
     expect(run.status).toBe("succeeded");
     expect(run.promptTokens).toBe(10);
     expect(run.costUsd).toBeNull();
+    // Senza prezzo non è un minimo: non c'è un importo da qualificare
+    expect(run.costPartial).toBe(false);
   });
 
   it("credito esaurito (402): failed con il messaggio italiano, senza chiave né testo del provider", async () => {
@@ -1300,6 +1303,7 @@ describe("annullamento: uso registrato", () => {
     expect(run.promptTokens).toBe(1000);
     expect(run.completionTokens).toBe(500);
     expect(Number(run.costUsd)).toBeCloseTo(0.002, 8);
+    expect(run.costPartial).toBe(false);
     expect(run.durationMs).toBeGreaterThan(0);
   });
 
@@ -1324,6 +1328,8 @@ describe("annullamento: uso registrato", () => {
     expect(run.completionTokens).toBe(500);
     // La prima chiamata è stata pagata: annullare non la toglie dalla spesa del mese
     expect(Number(run.costUsd)).toBeCloseTo(0.002, 8);
+    // …ma il costo della chiamata interrotta è ignoto: l'importo è un minimo
+    expect(run.costPartial).toBe(true);
     expect(run.durationMs).toBeGreaterThan(0);
   });
 

@@ -18,7 +18,7 @@ describe("flotta degli agenti", () => {
   it("costo delle 24 ore: importo, parziale o nulla", () => {
     expect(fleetCostText({ cost24hUsd: 0.5, unpriced24h: 0 })).toBe("0,5 $");
     expect(fleetCostText({ cost24hUsd: 0.5, unpriced24h: 2 })).toBe("0,5 $");
-    expect(fleetCostText({ cost24hUsd: null, unpriced24h: 2 })).toBe("costo parziale");
+    expect(fleetCostText({ cost24hUsd: null, unpriced24h: 2 })).toBe("senza prezzo");
     expect(fleetCostText({ cost24hUsd: null, unpriced24h: 0 })).toBe("—");
   });
 

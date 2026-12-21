@@ -1,4 +1,4 @@
-import { and, asc, count, eq, gt, inArray, isNull, lte, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, isNull, lt, lte, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { workBaseFor } from "./works";
 import { z } from "zod";
 import {
@@ -24,8 +24,9 @@ import { MERGE_TOOL, mergeTeamPull } from "../code-writer/merge";
 import { githubConfig } from "../github/config";
 import { userHasInstallation } from "../github/installations";
 import { logger } from "../logger";
+import { trackLiveWork, type StaleWorkFilter } from "../live-work";
 import { isNodeModel } from "../ai/node-account";
-import { modelChatDeps, newUsage, stepWriter, usageCost, type LoopUsage } from "../loop-wiring";
+import { modelChatDeps, newUsage, stepWriter, usageCost, usageCostPartial, type LoopUsage } from "../loop-wiring";
 import type { CatalogTool, ToolResult } from "../tools/types";
 import { ATTACHMENT_MESSAGES } from "./attachments";
 import { emitEvent } from "./events";
@@ -474,7 +475,8 @@ export async function pumpTasks(instanceId: number): Promise<TeamTaskRow[]> {
     const row = await claimNext(instanceId);
     if (!row) return claimed;
     claimed.push(row);
-    track(runTask(row.id));
+    // Registrato in questo processo: la pulizia del lavoro interrotto non lo chiude mentre gira
+    track(trackLiveWork("teamTask", row.id, () => runTask(row.id)));
   }
 }
 
@@ -653,6 +655,8 @@ export interface TaskUsage {
   completionTokens: number | null;
   cachedTokens?: number;
   costUsd: number | null;
+  /** Il costo è un minimo (una chiamata senza prezzo o interrotta in volo); ignorato con il costo null. */
+  costPartial?: boolean;
 }
 
 /**
@@ -712,6 +716,7 @@ export async function closeTaskRow(
       completionTokens: usage.completionTokens,
       cachedTokens: usage.cachedTokens ?? 0,
       costUsd: formatCost(usage.costUsd),
+      costPartial: usage.costPartial === true && formatCost(usage.costUsd) !== null,
       finishedAt: new Date(),
       ...(guard?.kind === "lease" && guard.sessionId !== undefined ? { sessionId: guard.sessionId } : {}),
       ...(guard?.kind === "node" ? { leaseToken: null, leaseExpiresAt: null } : {}),
@@ -789,6 +794,7 @@ async function finishTask(task: TeamTaskRow, result: TaskResult, usage: LoopUsag
     completionTokens: usage.completionTokens,
     cachedTokens: usage.cachedTokens,
     costUsd: cost === null ? null : Number(cost),
+    costPartial: usageCostPartial(usage),
   });
 }
 
@@ -820,22 +826,48 @@ export async function runTask(taskId: number): Promise<void> {
 // ─── Riavvio ────────────────────────────────────────────────────────────────
 
 /**
- * Turni e compiti `running` all'avvio sono stati interrotti dal riavvio: diventano `failed` («interrotto dal
- * riavvio») con un evento `interrotto`; le squadre `active` coinvolte ricevono un turno con motivo `restart` e i
- * compiti rimasti `queued` ripartono. I compiti presi da un nodo (con lease) non girano nell'API: restano `running`
- * e li chiude il report del nodo o la scadenza della lease.
+ * Filtro della pulizia del lavoro interrotto (`lib/interrupted-work.ts`): turni del capo e compiti cloud partiti prima della
+ * loro soglia (senza `started_at`: conta `created_at`), tranne quelli in esecuzione in questo processo.
  */
-export async function failInterruptedTeamWork(): Promise<void> {
+export interface InterruptedTeamWorkFilter {
+  turns: StaleWorkFilter;
+  tasks: StaleWorkFilter;
+}
+
+/** Inizio dell'esecuzione prima della soglia e riga non in esecuzione in questo processo. */
+function staleCondition(
+  cols: { id: typeof teamTasksTable.id | typeof teamTurnsTable.id; startedAt: typeof teamTasksTable.startedAt | typeof teamTurnsTable.startedAt; createdAt: typeof teamTasksTable.createdAt | typeof teamTurnsTable.createdAt },
+  f: StaleWorkFilter | undefined,
+): SQL | undefined {
+  if (!f) return undefined;
+  return and(
+    or(lt(cols.startedAt, f.olderThan), and(isNull(cols.startedAt), lt(cols.createdAt, f.olderThan))),
+    f.exclude.length > 0 ? notInArray(cols.id, f.exclude) : undefined,
+  );
+}
+
+/**
+ * Turni e compiti `running` rimasti senza processo (riavvio, container vecchio spento durante un deploy): diventano
+ * `failed` («interrotto dal riavvio») con un evento `interrotto`; le squadre `active` coinvolte ricevono un turno con
+ * motivo `restart` e i loro compiti rimasti `queued` ripartono. I compiti presi da un nodo (con lease) non girano
+ * nell'API: restano `running` e li chiude il report del nodo o la scadenza della lease.
+ *
+ * Con `filter` (avvio e giro periodico) solo le righe oltre la soglia e mai quelle di questo processo: il container vecchio
+ * ancora acceso non si vede chiudere il lavoro che sta eseguendo. Senza filtro (test) tutte, e ripartono i compiti in coda di
+ * tutte le squadre attive (all'avvio lo fa `resumeQueuedTasks`). Le chiusure sono UPDATE condizionati a stato ed età: gli
+ * effetti (PLAN, eventi, turno `restart`) avvengono una volta sola, solo per le righe chiuse qui.
+ */
+export async function failInterruptedTeamWork(filter?: InterruptedTeamWorkFilter): Promise<{ tasks: number; turns: number }> {
   const now = new Date();
   const tasks = await db
     .update(teamTasksTable)
     .set({ status: "failed", outcome: TASK_MESSAGES.interrupted, error: TASK_MESSAGES.interrupted, finishedAt: now })
-    .where(and(eq(teamTasksTable.status, "running"), isNull(teamTasksTable.leaseToken)))
+    .where(and(eq(teamTasksTable.status, "running"), isNull(teamTasksTable.leaseToken), staleCondition(teamTasksTable, filter?.tasks)))
     .returning({ id: teamTasksTable.id, instanceId: teamTasksTable.instanceId, planTaskId: teamTasksTable.planTaskId, roleKey: teamTasksTable.roleKey });
   const turns = await db
     .update(teamTurnsTable)
     .set({ status: "failed", error: TASK_MESSAGES.interrupted, finishedAt: now })
-    .where(eq(teamTurnsTable.status, "running"))
+    .where(and(eq(teamTurnsTable.status, "running"), staleCondition(teamTurnsTable, filter?.turns)))
     .returning({ id: teamTurnsTable.id, instanceId: teamTurnsTable.instanceId });
 
   // Ogni passo per conto suo: un errore (solo il nome nel log) non ferma il recupero degli altri
@@ -873,12 +905,26 @@ export async function failInterruptedTeamWork(): Promise<void> {
     });
   }
 
-  await step("ripartenza dei compiti in coda", async () => {
-    const queued = await db
-      .selectDistinct({ instanceId: teamTasksTable.instanceId })
-      .from(teamTasksTable)
-      .innerJoin(teamInstancesTable, eq(teamTasksTable.instanceId, teamInstancesTable.id))
-      .where(and(eq(teamTasksTable.status, "queued"), eq(teamInstancesTable.status, "active")));
-    for (const { instanceId } of queued) pumpInBackground(instanceId);
-  });
+  await step("ripartenza dei compiti in coda", () => resumeQueuedTasks(filter ? involved : undefined));
+  return { tasks: tasks.length, turns: turns.length };
+}
+
+/**
+ * Fa partire i compiti rimasti `queued` delle squadre attive (all'avvio dell'API), o solo di quelle indicate (squadre
+ * con un compito appena chiuso dalla pulizia: un posto si è liberato).
+ */
+export async function resumeQueuedTasks(instanceIds?: number[]): Promise<void> {
+  if (instanceIds && instanceIds.length === 0) return;
+  const queued = await db
+    .selectDistinct({ instanceId: teamTasksTable.instanceId })
+    .from(teamTasksTable)
+    .innerJoin(teamInstancesTable, eq(teamTasksTable.instanceId, teamInstancesTable.id))
+    .where(
+      and(
+        eq(teamTasksTable.status, "queued"),
+        eq(teamInstancesTable.status, "active"),
+        instanceIds ? inArray(teamTasksTable.instanceId, instanceIds) : undefined,
+      ),
+    );
+  for (const { instanceId } of queued) pumpInBackground(instanceId);
 }

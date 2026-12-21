@@ -14,3 +14,8 @@ export function getUserToken(runId: number): string | undefined {
 export function clearUserToken(runId: number): void {
   tokens.delete(runId);
 }
+
+/** Run con il token utente in memoria in questo processo: solo questo processo può eseguirle con il token. */
+export function heldUserTokenRunIds(): number[] {
+  return [...tokens.keys()];
+}

@@ -1,9 +1,9 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { db, pool, appsTable, appToolsTable, pendingActionsTable, usersTable, type InsertAppTool } from "@workspace/db";
 import { decryptSecret, encryptSecret } from "../secrets";
 import type { CatalogTool } from "../tools/types";
-import { MAX_PENDING_PER_USER, enqueueAction } from "./queue";
+import { MAX_PENDING_PER_USER, enqueueAction, enqueueBugItem, enqueuePlanItem, recordQueueDrop } from "./queue";
 
 const saved = process.env["CASELLO_SECRET_KEY"];
 
@@ -115,6 +115,64 @@ describe("enqueueAction", () => {
     expect(await enqueue(userA)).toEqual({ ok: true, number: 51 });
     // Il limite è per utente
     expect(await enqueue(userB)).toEqual({ ok: true, number: 1 });
+  });
+
+  describe("azioni scartate per coda piena", () => {
+    const fill = (userId: number) =>
+      db.insert(pendingActionsTable).values(
+        Array.from({ length: MAX_PENDING_PER_USER }, (_, i) => ({
+          userId,
+          number: i + 1,
+          appId,
+          toolId: tool.id,
+          argsEnc: encryptSecret("{}"),
+          argsPublic: {},
+          recipient: "x",
+          summary: "x",
+        })),
+      );
+    const drops = async (userId: number) => {
+      const [row] = await db
+        .select({ n: usersTable.queueFullDrops, at: usersTable.queueFullLastAt })
+        .from(usersTable)
+        .where(eq(usersTable.id, userId));
+      return row!;
+    };
+
+    it("ogni azione scartata si conta per l'utente della voce, le altre no", async () => {
+      await fill(userA);
+      expect((await enqueue(userA)).ok).toBe(false);
+      expect((await enqueue(userA)).ok).toBe(false);
+      expect(await enqueue(userB)).toEqual({ ok: true, number: 1 });
+      expect((await drops(userA)).n).toBe(2);
+      expect((await drops(userA)).at).not.toBeNull();
+      expect(await drops(userB)).toEqual({ n: 0, at: null });
+    });
+
+    it("un piano scartato dentro la transazione del chiamante si conta lo stesso", async () => {
+      await fill(userA);
+      const out = await db.transaction((tx) =>
+        enqueuePlanItem({ userId: userA, instanceId: 1, kind: "plan", planVersion: 1, recipient: "Squadra", summary: "Piano", detail: {} }, tx),
+      );
+      expect(out.ok).toBe(false);
+      // Registrato su un'altra connessione, a transazione chiusa
+      await expect.poll(async () => (await drops(userA)).n).toBe(1);
+    });
+
+    it("le voci che si riprovano da sole (segnalazioni dei bug) non si contano", async () => {
+      await fill(userA);
+      expect((await enqueueBugItem({ userId: userA, appId, recipient: "Mister", summary: "Bug", detail: {} })).ok).toBe(false);
+      expect((await drops(userA)).n).toBe(0);
+    });
+
+    it("dopo 7 giorni senza scarti il conteggio riparte da 1", async () => {
+      await recordQueueDrop(userA);
+      await recordQueueDrop(userA);
+      expect((await drops(userA)).n).toBe(2);
+      await db.update(usersTable).set({ queueFullLastAt: sql`now() - interval '8 days'` }).where(eq(usersTable.id, userA));
+      await recordQueueDrop(userA);
+      expect((await drops(userA)).n).toBe(1);
+    });
   });
 
   it("testo con un segnaposto → «testo non pronto: …», nessuna voce", async () => {

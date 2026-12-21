@@ -1,5 +1,6 @@
-import { db, pendingActionStepsTable, pendingActionsTable } from "@workspace/db";
+import { db, pendingActionStepsTable, pendingActionsTable, usersTable } from "@workspace/db";
 import { and, count, eq, sql } from "drizzle-orm";
+import { logger } from "../logger";
 import { isUniqueViolation } from "../pg-errors";
 import { encryptSecret } from "../secrets";
 import { maskArgsWithSchema } from "../tools/sensitive";
@@ -21,6 +22,30 @@ const NUMBER_CONSTRAINT = "pending_actions_user_number_unique";
 
 export type EnqueueResult = { ok: true; number: number } | { ok: false; message: string };
 
+/** Giorni dopo l'ultimo scarto per coda piena in cui «Oggi» mostra l'avviso; dopo, il conteggio riparte da 1. */
+export const QUEUE_DROP_WINDOW_DAYS = 7;
+
+/**
+ * Registra un'azione scartata perché «Da confermare» era piena (MAX_PENDING_PER_USER voci): il conteggio dell'episodio
+ * cresce finché gli scarti arrivano a meno di 7 giorni l'uno dall'altro, poi riparte da 1. Lo legge `GET
+ * /dashboard/stats`. Non lancia mai: un errore qui non deve cambiare l'esito dell'accodamento.
+ */
+export async function recordQueueDrop(userId: number): Promise<void> {
+  try {
+    await db
+      .update(usersTable)
+      .set({
+        queueFullDrops: sql`case when ${usersTable.queueFullLastAt} is null
+          or ${usersTable.queueFullLastAt} < now() - ${QUEUE_DROP_WINDOW_DAYS} * interval '1 day'
+          then 1 else ${usersTable.queueFullDrops} + 1 end`,
+        queueFullLastAt: sql`now()`,
+      })
+      .where(eq(usersTable.id, userId));
+  } catch (err) {
+    logger.error({ userId, errName: err instanceof Error ? err.name : typeof err }, "Scarto per coda piena non registrato");
+  }
+}
+
 export interface EnqueueInput {
   userId: number;
   appId: number;
@@ -41,17 +66,22 @@ export async function enqueueAction(input: EnqueueInput): Promise<EnqueueResult>
   if (problems.length > 0) return { ok: false, message: `testo non pronto: ${problems.join("; ")}` };
 
   const argsEnc = encryptSecret(JSON.stringify(input.args));
-  return insertQueued(input.userId, {
-    appId: input.appId,
-    toolId: input.tool.id,
-    runId: input.runId,
-    agentId: input.agentId,
-    teamInstanceId: input.teamInstanceId ?? null,
-    argsEnc,
-    argsPublic,
-    recipient: input.recipient,
-    summary: input.summary,
-  });
+  return insertQueued(
+    input.userId,
+    {
+      appId: input.appId,
+      toolId: input.tool.id,
+      runId: input.runId,
+      agentId: input.agentId,
+      teamInstanceId: input.teamInstanceId ?? null,
+      argsEnc,
+      argsPublic,
+      recipient: input.recipient,
+      summary: input.summary,
+    },
+    db,
+    true,
+  );
 }
 
 type QueuedValues = Omit<typeof pendingActionsTable.$inferInsert, "userId" | "number">;
@@ -62,14 +92,27 @@ export type QueueExecutor = Pick<typeof db, "select" | "insert" | "transaction">
 /**
  * Limite per utente e numerazione progressiva (con nuovo tentativo sull'unico), uguali per ogni tipo di voce. Dentro
  * una transazione del chiamante ogni tentativo d'inserimento è un savepoint: una violazione dell'unico non annulla
- * la transazione intera.
+ * la transazione intera. Con `recordDrop` una coda piena si registra (`recordQueueDrop`): vale per le voci che nessuno
+ * riprova (azioni delle run e delle squadre, piani, merge); fuori dalla transazione del chiamante, che può annullarsi.
  */
-async function insertQueued(userId: number, values: QueuedValues, executor: QueueExecutor = db): Promise<EnqueueResult> {
+async function insertQueued(
+  userId: number,
+  values: QueuedValues,
+  executor: QueueExecutor = db,
+  recordDrop = false,
+): Promise<EnqueueResult> {
   const [pending] = await executor
     .select({ n: count() })
     .from(pendingActionsTable)
     .where(and(eq(pendingActionsTable.userId, userId), eq(pendingActionsTable.status, "pending")));
-  if (Number(pending?.n ?? 0) >= MAX_PENDING_PER_USER) return { ok: false, message: TOO_MANY_PENDING_MESSAGE };
+  if (Number(pending?.n ?? 0) >= MAX_PENDING_PER_USER) {
+    if (recordDrop) {
+      // Dentro una transazione del chiamante non si aspetta: la scrittura parte su un'altra connessione.
+      if (executor === db) await recordQueueDrop(userId);
+      else void recordQueueDrop(userId);
+    }
+    return { ok: false, message: TOO_MANY_PENDING_MESSAGE };
+  }
 
   for (let attempt = 1; ; attempt++) {
     try {
@@ -116,7 +159,7 @@ export async function enqueuePlanItem(input: EnqueuePlanInput, executor: QueueEx
     argsPublic: input.detail,
     recipient: input.recipient,
     summary: input.summary,
-  }, executor);
+  }, executor, true);
 }
 
 export interface EnqueueProposalInput {
@@ -137,7 +180,7 @@ export interface EnqueueProposalInput {
  * passo, nella stessa transazione. Gli argomenti stanno solo in `args_enc`, cifrati.
  */
 export async function enqueueProposal(input: EnqueueProposalInput): Promise<EnqueueResult> {
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const queued = await insertQueued(
       input.userId,
       {
@@ -164,6 +207,9 @@ export async function enqueueProposal(input: EnqueueProposalInput): Promise<Enqu
     );
     return queued;
   });
+  // Coda piena: si registra a transazione chiusa.
+  if (!result.ok && result.message === TOO_MANY_PENDING_MESSAGE) await recordQueueDrop(input.userId);
+  return result;
 }
 
 export interface EnqueueMergeInput {
@@ -177,14 +223,19 @@ export interface EnqueueMergeInput {
 
 /** Accoda il merge di una PR di una squadra con script `-post` (voce `merge`, senza app né tool; `detail` porta anche `postScripts`). */
 export async function enqueueMergeItem(input: EnqueueMergeInput): Promise<EnqueueResult> {
-  return insertQueued(input.userId, {
-    kind: "merge",
-    teamInstanceId: input.instanceId,
-    argsEnc: encryptSecret(JSON.stringify(input.detail)),
-    argsPublic: input.detail,
-    recipient: input.recipient,
-    summary: input.summary,
-  });
+  return insertQueued(
+    input.userId,
+    {
+      kind: "merge",
+      teamInstanceId: input.instanceId,
+      argsEnc: encryptSecret(JSON.stringify(input.detail)),
+      argsPublic: input.detail,
+      recipient: input.recipient,
+      summary: input.summary,
+    },
+    db,
+    true,
+  );
 }
 
 export interface EnqueueReleaseInput {

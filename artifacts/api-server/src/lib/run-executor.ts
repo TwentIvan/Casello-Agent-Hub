@@ -15,7 +15,7 @@ import {
   type Run,
 } from "@workspace/db";
 import { BOT_NAME_DEFAULTS, resolveBotNames } from "./apps/bot-names";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
 import type { ChatCompletionFunctionTool, ChatCompletionTool } from "openai/resources/chat/completions";
 import { enqueueAction } from "./actions/queue";
 import { requestClientAction } from "./client-actions";
@@ -51,6 +51,7 @@ import { maskArgsWithSchema } from "./tools/sensitive";
 import { executeTool } from "./tools/executor";
 import type { AppConnection, CatalogTool, ToolResult } from "./tools/types";
 import { clearUserToken, getUserToken } from "./user-tokens";
+import type { StaleWorkFilter } from "./live-work";
 
 // Orchestrazione delle run: collega il ciclo dell'agente (puro) al DB, all'esecutore dei tool (HTTP e
 // MCP), all'esecutore dei modelli (account AI) e alla coda delle azioni. Ogni passo diventa una riga di
@@ -119,6 +120,11 @@ function adoptRun(runId: number, controller: AbortController): void {
 
 function untrackRun(runId: number, controller: AbortController): void {
   if (activeRuns.get(runId) === controller) activeRuns.delete(runId);
+}
+
+/** Run in esecuzione in questo processo (anche in attesa del client): la pulizia del lavoro interrotto non le tocca. */
+export function liveRunIds(): number[] {
+  return [...activeRuns.keys()];
 }
 
 export type CancelRunResult =
@@ -367,7 +373,7 @@ type SegmentUsage = LoopUsage;
  * chiamata senza prezzo o interrotta in volo, o un segmento precedente senza costo) resta il costo noto, come
  * minimo: una run annullata non esce dalla spesa del mese.
  */
-function totalCost(run: Run, usage: SegmentUsage): string | null {
+function totalCost(run: Pick<Run, "promptTokens" | "completionTokens" | "costUsd">, usage: SegmentUsage): string | null {
   const priorTokens = (run.promptTokens ?? 0) + (run.completionTokens ?? 0);
   const segmentTokens = usage.promptTokens + usage.completionTokens;
   if (priorTokens + segmentTokens === 0) return null;
@@ -376,6 +382,19 @@ function totalCost(run: Run, usage: SegmentUsage): string | null {
   const partial = usage.costPartial || (priorTokens > 0 && run.costUsd === null);
   if (partial && total === 0) return null;
   return String(Math.round(total * 1e8) / 1e8);
+}
+
+/**
+ * Colonna `cost_partial` della run: vera solo se `totalCost` salva un numero che è un minimo, cioè se questo segmento
+ * o uno precedente è parziale (precedente già segnato, o con token e costo null). Con il costo null resta falsa.
+ */
+export function totalCostPartial(
+  run: Pick<Run, "promptTokens" | "completionTokens" | "costUsd" | "costPartial">,
+  usage: SegmentUsage,
+): boolean {
+  const priorTokens = (run.promptTokens ?? 0) + (run.completionTokens ?? 0);
+  const partial = usage.costPartial || run.costPartial || (priorTokens > 0 && run.costUsd === null);
+  return partial && totalCost(run, usage) !== null;
 }
 
 /**
@@ -391,6 +410,7 @@ async function writeCancelledUsage(run: Run, segmentStart: number, usage: Segmen
         completionTokens: (run.completionTokens ?? 0) + usage.completionTokens,
         cachedTokens: run.cachedTokens + usage.cachedTokens,
         costUsd: totalCost(run, usage),
+        costPartial: totalCostPartial(run, usage),
         durationMs: (run.durationMs ?? 0) + (Date.now() - segmentStart),
       })
       .where(and(eq(runsTable.id, run.id), eq(runsTable.status, "cancelled")));
@@ -507,6 +527,7 @@ async function finishRun(ctx: RunContext, segmentStart: number, usage: SegmentUs
     completionTokens: (ctx.run.completionTokens ?? 0) + usage.completionTokens,
     cachedTokens: ctx.run.cachedTokens + usage.cachedTokens,
     costUsd: totalCost(ctx.run, usage),
+    costPartial: totalCostPartial(ctx.run, usage),
     durationMs: (ctx.run.durationMs ?? 0) + (Date.now() - segmentStart),
   };
   await db
@@ -772,6 +793,7 @@ async function failRun(
         completionTokens: (run.completionTokens ?? 0) + usage.completionTokens,
         cachedTokens: run.cachedTokens + usage.cachedTokens,
         costUsd: totalCost(run, usage),
+        costPartial: totalCostPartial(run, usage),
         finishedAt: new Date(),
       })
       .where(and(eq(runsTable.id, runId), eq(runsTable.status, "running")));
@@ -793,7 +815,7 @@ export async function startRun(runId: number, opts: RunOptions = {}): Promise<vo
   try {
     [run] = await db
       .update(runsTable)
-      .set({ status: "running" })
+      .set({ status: "running", startedAt: new Date() })
       .where(and(eq(runsTable.id, runId), eq(runsTable.status, "pending")))
       .returning();
   } catch (err) {
@@ -851,42 +873,76 @@ export async function startRun(runId: number, opts: RunOptions = {}): Promise<vo
   }
 }
 
+/** Messaggio delle run chiuse dalla pulizia del lavoro interrotto (riavvio o processo spento durante un deploy). */
+export const RUN_INTERRUPTED_MESSAGE = "Esecuzione interrotta dal riavvio del server.";
+
 /**
- * Le run girano nel processo dell'API: se il processo si riavvia (deploy, crash) quelle in corso non
- * finiranno mai. All'avvio si chiudono come fallite, così la UI non le mostra "in corso" per sempre.
+ * Filtro della pulizia periodica (`lib/interrupted-work.ts`). `started`: run `running` o `awaiting_client` partite prima
+ * della soglia (senza `started_at`, run partite prima della colonna: conta `created_at`), tranne quelle in esecuzione qui.
+ * `queuedWithToken`: run `pending` con un token utente create prima della soglia, tranne quelle il cui token è in memoria qui.
+ */
+export interface InterruptedRunsFilter {
+  started: StaleWorkFilter;
+  queuedWithToken: StaleWorkFilter;
+}
+
+const notExcluded = (f: StaleWorkFilter) => (f.exclude.length > 0 ? notInArray(runsTable.id, f.exclude) : undefined);
+
+/**
+ * Le run girano nel processo dell'API: se il processo si ferma (deploy, crash) quelle in corso non finiranno mai e si
+ * chiudono come fallite, così la UI non le mostra "in corso" per sempre e non occupano i posti della flotta.
  * Le run in attesa restano in coda e le riprende lo scheduler (run-queue.ts), tranne quelle partite con un
- * token utente: il token viveva solo in memoria, quindi falliscono con USER_TOKEN_LOST.
+ * token utente: il token viveva solo nella memoria del processo che le ha create, quindi falliscono con USER_TOKEN_LOST.
  * Le run in attesa del client (tool `ui`, `client_action` presente) falliscono come quelle in corso; quelle rimaste
  * nella vecchia pausa per conferma (meccanismo dismesso, senza `client_action`) si chiudono come annullate. Le colonne
  * storiche della pausa non esistono più (le toglie `2026-11-strumenti-mcp-post.sql`): qui non si toccano.
+ *
+ * Con `filter` (avvio e giro periodico) si chiudono solo le run oltre la soglia e mai quelle di questo processo: durante un
+ * deploy il container vecchio è ancora acceso e sta eseguendo le sue. Senza filtro (test) si chiudono tutte. Ogni chiusura è
+ * un UPDATE condizionato a stato ed età: una run chiusa nel frattempo (fine, annullamento, altro processo) non cambia.
  */
-export async function failInterruptedRuns(): Promise<{ failed: number; cancelled: number; userTokenLost: number }> {
-  const failed = await db.execute(sql`
-    update runs
-       set status = 'failed', error_message = ${"Esecuzione interrotta dal riavvio del server."}, finished_at = now()
-     where status = 'running'
-    returning id`);
+export async function failInterruptedRuns(
+  filter?: InterruptedRunsFilter,
+): Promise<{ failed: number; cancelled: number; userTokenLost: number }> {
+  const started = filter
+    ? and(
+        or(lt(runsTable.startedAt, filter.started.olderThan), and(isNull(runsTable.startedAt), lt(runsTable.createdAt, filter.started.olderThan))),
+        notExcluded(filter.started),
+      )
+    : undefined;
+  const returning = { id: runsTable.id, agentId: runsTable.agentId };
+  const failed = await db
+    .update(runsTable)
+    .set({ status: "failed", errorMessage: RUN_INTERRUPTED_MESSAGE, finishedAt: sql`now()` })
+    .where(and(eq(runsTable.status, "running"), started))
+    .returning(returning);
   // In attesa del client (tool `ui`): il ciclo viveva nel processo fermato, la run non può riprendere
-  const clientWait = await db.execute(sql`
-    update runs
-       set status = 'failed', error_message = ${"Esecuzione interrotta dal riavvio del server."}, finished_at = now(),
-           client_action = null
-     where status = 'awaiting_client' and client_action is not null
-    returning id`);
-  const userTokenLost = await db.execute(sql`
-    update runs
-       set status = 'failed', error_message = ${USER_TOKEN_LOST}, finished_at = now()
-     where status = 'pending' and has_user_token
-    returning id`);
-  const cancelled = await db.execute(sql`
-    update runs
-       set status = 'cancelled', error_message = ${PAUSE_REPLACED_MESSAGE}, finished_at = now()
-     where status = 'awaiting_client'
-    returning id`);
+  const clientWait = await db
+    .update(runsTable)
+    .set({ status: "failed", errorMessage: RUN_INTERRUPTED_MESSAGE, finishedAt: sql`now()`, clientAction: null })
+    .where(and(eq(runsTable.status, "awaiting_client"), isNotNull(runsTable.clientAction), started))
+    .returning(returning);
+  const userTokenLost = await db
+    .update(runsTable)
+    .set({ status: "failed", errorMessage: USER_TOKEN_LOST, finishedAt: sql`now()` })
+    .where(
+      and(
+        eq(runsTable.status, "pending"),
+        eq(runsTable.hasUserToken, true),
+        filter ? lt(runsTable.createdAt, filter.queuedWithToken.olderThan) : undefined,
+        filter ? notExcluded(filter.queuedWithToken) : undefined,
+      ),
+    )
+    .returning(returning);
+  // Vecchia pausa per conferma: nessun processo la riprende, qualunque età
+  const cancelled = await db
+    .update(runsTable)
+    .set({ status: "cancelled", errorMessage: PAUSE_REPLACED_MESSAGE, finishedAt: sql`now()` })
+    .where(and(eq(runsTable.status, "awaiting_client"), isNull(runsTable.clientAction)))
+    .returning(returning);
+  const closed = [...failed, ...clientWait, ...userTokenLost, ...cancelled];
   // Istruzioni ancora in attesa per le run chiuse qui: non arriveranno più
-  const closedIds = [...failed.rows, ...clientWait.rows, ...userTokenLost.rows, ...cancelled.rows].map((r) =>
-    Number((r as { id: unknown }).id),
-  );
-  await dropPendingRunMessages(closedIds);
-  return { failed: failed.rows.length + clientWait.rows.length, cancelled: cancelled.rows.length, userTokenLost: userTokenLost.rows.length };
+  await dropPendingRunMessages(closed.map((r) => r.id));
+  for (const r of closed) publishRunChange(r.id, r.agentId);
+  return { failed: failed.length + clientWait.length, cancelled: cancelled.length, userTokenLost: userTokenLost.length };
 }

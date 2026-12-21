@@ -19,7 +19,7 @@ import { toolUsableByTrigger } from "./eligibility";
 import { compareCursor, extractItems, type ExtractedItem } from "./extract";
 import { buildTriggerInput } from "./input";
 import { TRIGGER_MESSAGES } from "./messages";
-import { isActive, lockActive, NotActive, QueueFull, queueTriggerRun } from "./queue-run";
+import { DailyCapReached, isActive, lockActive, NotActive, QueueFull, queueTriggerRun } from "./queue-run";
 import { fireSchedule } from "./schedule";
 import { fleetPaused } from "../fleet/policy";
 
@@ -37,7 +37,8 @@ const POLL_CHECK_MS = 15_000;
 const DUE_PER_CHECK = 20;
 const PARALLEL_POLLS = 4;
 const SWEEP_MS = 60 * 60 * 1000;
-const SEEN_RETENTION_DAYS = 30;
+/** Chiavi viste conservate (degli inneschi attivi) e giorni senza giri dopo i quali si rifà la linea di partenza. */
+export const SEEN_RETENTION_DAYS = 30;
 const MAX_SEEN_PER_TRIGGER = 10_000;
 /** Testo che il tool restituisce per un risultato vuoto (MCP o HTTP senza corpo). */
 const EMPTY_RESULT = "(risposta vuota)";
@@ -257,8 +258,10 @@ async function runPass(trigger: AgentTrigger, deps: { fetchImpl?: typeof fetch }
   // toglie solo le chiavi che l'app non restituisce più e un elemento ancora in elenco non torna «nuovo».
   await refreshSeen(trigger, items.map((i) => i.key));
 
-  // 6. Linea di partenza: tutte le chiavi viste, nessuna run.
-  if (!trigger.baselineDone) {
+  // 6. Linea di partenza: tutte le chiavi viste, nessuna run. Si rifà anche dopo oltre 30 giorni senza giri (agente
+  // spento, tetto di spesa): le chiavi viste di allora possono essere state tolte dalla pulizia e ogni elemento
+  // vecchio sembrerebbe nuovo.
+  if (!trigger.baselineDone || pollStale(trigger.lastPolledAt)) {
     try {
       await db.transaction(async (tx) => {
         await lockActive(tx, id, sameConfig(trigger));
@@ -312,6 +315,7 @@ async function runPass(trigger: AgentTrigger, deps: { fetchImpl?: typeof fetch }
   let created = 0;
   let stoppedAt: number | null = null;
   let queueFull = false;
+  let capped = false;
   for (let index = 0; index < batch.length; index++) {
     const item = batch[index]!;
     try {
@@ -325,6 +329,11 @@ async function runPass(trigger: AgentTrigger, deps: { fetchImpl?: typeof fetch }
         break;
       }
       if (err instanceof NotActive) {
+        stoppedAt = index;
+        break;
+      }
+      if (err instanceof DailyCapReached) {
+        capped = true;
         stoppedAt = index;
         break;
       }
@@ -344,14 +353,16 @@ async function runPass(trigger: AgentTrigger, deps: { fetchImpl?: typeof fetch }
       cursorValue: nextCursor(trigger.cursorValue, processed, left),
       lastPolledAt: new Date(),
       consecutiveErrors: 0,
-      lastError: queueFull ? TRIGGER_MESSAGES.queueFull : null,
+      lastError: capped ? TRIGGER_MESSAGES.dailyCap : queueFull ? TRIGGER_MESSAGES.queueFull : null,
+      // Tetto giornaliero: l'innesco si ferma in `error` (si riprende con «Riprendi»).
+      ...(capped ? { status: "error" as const } : {}),
       ...(more ? { nextPollAt: sql`now()` } : {}),
       updatedAt: new Date(),
     })
     .where(unchanged(trigger));
 
   logger.info(
-    { triggerId: id, outcome: queueFull ? "queue_full" : "ok", created, left: left.length, skipped: extracted.skipped },
+    { triggerId: id, outcome: capped ? "daily_cap" : queueFull ? "queue_full" : "ok", created, left: left.length, skipped: extracted.skipped },
     "Giro dell'innesco",
   );
   return { created, more };
@@ -402,10 +413,22 @@ async function pollDueTriggers(): Promise<void> {
   await Promise.all(Array.from({ length: Math.min(PARALLEL_POLLS, queue.length) }, worker));
 }
 
-/** Pulizia delle chiavi viste: oltre 30 giorni, e oltre 10 000 per innesco le più vecchie. */
+/** Ultimo giro più vecchio di 30 giorni: la linea di partenza va rifatta. */
+export function pollStale(lastPolledAt: Date | null, now: Date = new Date()): boolean {
+  return lastPolledAt !== null && now.getTime() - lastPolledAt.getTime() > SEEN_RETENTION_DAYS * 86_400_000;
+}
+
+/**
+ * Pulizia delle chiavi viste: oltre 30 giorni solo degli inneschi attivi (un innesco in pausa o in errore non rinfresca
+ * le sue chiavi: toglierle farebbe sembrare nuovo ogni elemento alla ripresa), e oltre 10 000 per innesco le più vecchie.
+ */
 export async function sweepSeenItems(): Promise<void> {
   const old = await db.execute(sql`
-    delete from trigger_seen_items where seen_at < now() - ${SEEN_RETENTION_DAYS} * interval '1 day'`);
+    delete from trigger_seen_items s
+     using agent_triggers t
+     where s.trigger_id = t.id
+       and t.status = 'active'
+       and s.seen_at < now() - ${SEEN_RETENTION_DAYS} * interval '1 day'`);
   const extra = await db.execute(sql`
     delete from trigger_seen_items t
      using (

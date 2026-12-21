@@ -54,6 +54,14 @@ export function usageCost(usage: LoopUsage): string | null {
   return String(Math.round(usage.costUsd * 1e8) / 1e8);
 }
 
+/**
+ * Colonna `cost_partial`: vera solo se `usageCost` salva un numero che è un minimo (una chiamata senza prezzo o
+ * interrotta in volo). Con il costo null («senza prezzo») resta falsa: lì non c'è un importo da qualificare.
+ */
+export function usageCostPartial(usage: LoopUsage): boolean {
+  return usage.costPartial && usageCost(usage) !== null;
+}
+
 const MODEL_TIMEOUT_MESSAGE = "il modello non ha risposto in tempo";
 const MODEL_UNEXPECTED_MESSAGE = "errore inatteso nella chiamata al modello";
 

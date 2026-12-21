@@ -574,7 +574,9 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   `x-sensitive` oscurati; messaggi fissi in italiano.
 - Coda (`pending_actions`, numerata per utente, `UNIQUE(user_id, number)`): i tool L2 hanno `destinatario` e `sintesi`;
   proprietario = chi possiede l'account AI del modello della run. Controllo del testo (`text-check.ts`): segnaposto e
-  menzioni sugli argomenti oscurati. Max 50 azioni `pending` per utente. Argomenti cifrati (`args_enc`), copia pubblica
+  menzioni sugli argomenti oscurati. Max 50 azioni `pending` per utente: un'azione scartata per coda piena (`enqueueAction`, `enqueueProposal`, `enqueuePlanItem`, `enqueueMergeItem`; non `release`, `bug`,
+  `app_bootstrap`) si registra con `recordQueueDrop` in `users.queue_full_drops`/`queue_full_last_at` (migrazione `docs/migrations/2026-12-22-coda-piena-scartate.sql`; il conteggio riparte dopo 7 giorni senza scarti) e
+  `GET /api/dashboard/stats` → `queueFullDrops`, `queueFullLastAt`: avviso in «Oggi» («N azioni non messe in coda: «Da confermare» è piena (50 voci)…», `PENDING_QUEUE_LIMIT` in `src/lib/today.ts` allineato a mano). Argomenti cifrati (`args_enc`), copia pubblica
   oscurata (`args_public`). Tipi di voce (`pending_actions.kind`, default `action`): `action` (L2 di un tool), `plan` e
   `plan_change` (piano o modifica del PLAN proposti dal capo di una squadra, vedi "Squadre (esecuzione)"); colonne
   `team_instance_id` (squadra, `SET NULL`) e `plan_version`; per `plan`/`plan_change` `tool_id` e `app_id` sono null
@@ -809,6 +811,14 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   - *Merge sul lavoro*: rete, timeout, 5xx e limite di richieste di GitHub in `mergeIntoWork` valgono `skipped` (si ritenta al giro dopo, senza evento né `merge_failed`), come «PR già unita o chiusa», «merge già in corso» e «squadra non attiva»; il merge ritentato aspetta
     se il compito ha un'esecuzione attiva; un rifiuto vero si riferisce una volta per testa e motivo. Una PR unita dopo un blocco riporta il compito del PLAN a `done` («PR #n unita») se era `blocked` con l'ultima esecuzione `done`.
   - *Errori persistenti di GitHub nel bollettino*: `team_code_tasks.watch_failed_since`/`watch_error_notified`: dopo 5 minuti di controlli falliti di fila un evento `bloccato` «Compito <id>: non riesco a controllare la PR #n su GitHub» col messaggio fisso, una volta sola.
+- **Freni del capo** (voce I22 della revisione; `lead-tools.ts`, `turn-throttle.ts`, nessuna migrazione):
+  - *Esecuzioni per compito* (`runBrake`, dopo il freno dei 3 fallimenti): al più 3 esecuzioni dello stesso compito del PLAN finite per l'ambiente nell'ultima ora (`MAX_ENV_FAILURES_PER_HOUR`, «compito fermato dall'ambiente 3 volte nell'ultima
+    ora: segnala all'utente…») e al più 6 esecuzioni nelle ultime 24 ore qualunque esito (`MAX_TASK_RUNS_PER_DAY`, «compito eseguito 6 volte nelle ultime 24 ore: segnala all'utente»); le annullate non contano. In un turno con un
+    messaggio dell'utente i tre freni saltano una volta per compito (stato del turno in `leadToolHandler`): «riprova» concede un tentativo, non un giro.
+  - *`aggiorna_piano`*: un compito `done` non torna `planned`, `blocked` o `failed` («il compito <id> è già finito: per rifarlo proponi una modifica al piano»); l'esito si può correggere; `PUT …/plan` dell'utente resta libero.
+  - *Turni automatici* (`turn-throttle.ts`): un turno è automatico se tra i motivi non c'è nessuna `request` (dell'utente o di Botcave dopo un'azione dell'utente) né `decision`; al più 12 turni automatici avviati per squadra
+    nell'ultima ora (`MAX_AUTO_TURNS_PER_HOUR`). Oltre, `pumpTurn` lascia il turno in coda (`deferAutomaticTurn`) con un evento `bloccato` «Troppi turni automatici nell'ultima ora: il capo riprende tra poco…» una volta per finestra;
+    lo riprende il giro della squadra ferma (`resumeDeferredTurns` in `stalled.ts`, ogni minuto); un messaggio dell'utente aggiunto al turno lo fa partire subito.
 - **Eventi e bollettino** (`events.ts`; `team_events`): tipi `piano_proposto`, `compito_finito`, `bloccato`, `decisione_richiesta`,
   `azione_manuale_richiesta`, `lavoro_finito`, `interrotto`, `risposta_capo`; bollettino ≤ 300 caratteri, dettaglio ≤ 4 000; mai segreti né
   indirizzi delle app. Il bollettino è dell'utente che ha attivato la squadra. `GET /api/team-instances/:id/events`,
@@ -839,7 +849,7 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
 - **Avvio e riavvio** (`index.ts`): turni e compiti `running` diventano `failed` («interrotto dal riavvio») con un evento
   `interrotto` e il compito nel PLAN `failed`; le squadre `active` coinvolte ricevono un turno `restart`; poi ripartono i turni
   rimasti `queued` e i compiti `queued` delle squadre attive. Turno e compito presi in carico con UPDATE condizionato: una sola
-  esecuzione alla volta.
+  esecuzione alla volta. Le chiusure valgono solo per il lavoro più vecchio di una soglia (vedi "Lavoro interrotto e deploy" in "Deploy").
 - Route: `POST /api/team-instances/:id/activate`, `POST …/messages` (`{text}` ≤ 4 000, 202 `{queued}`, vuoto → 400
   «messaggio vuoto», squadra non attiva → 409 «la squadra non è attiva», 10/min per utente), `GET|PUT …/plan`, `POST
   …/plan/manual-actions/:actionId/done`, `GET …/tasks` (ultimi 200), `GET …/tasks/:taskId` (con i passi; 404 «compito non
@@ -1261,7 +1271,10 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   non si usa: «Il modello "<nome>" non ha un prezzo e c'è un tetto di spesa attivo: la sua spesa non si potrebbe contare. Inserisci il prezzo in Account → Modelli o scegli un altro modello.» (stessi punti e stessi stati dei tetti raggiunti, detto dopo di loro).
   Non vale per i provider che riferiscono il costo della chiamata (`openrouter`, `claude_code_node`) né senza alcun tetto. **Costo parziale = minimo noto**: una run, un compito o un turno con una chiamata senza prezzo o interrotta in volo salva il costo
   delle chiamate note invece di null (`usageCost` in `loop-wiring.ts`, `totalCost` in `run-executor.ts`: una run annullata non esce dalla spesa del mese); nelle conversazioni un turno senza prezzo non cancella il costo già noto e i turni con prezzo si
-  sommano sempre (`turnTotals`). Il costo resta null solo se di nessuna chiamata si conosce il prezzo («senza prezzo»). Manca ancora un indicatore `cost_partial` per dire in console che l'importo è un minimo.
+  sommano sempre (`turnTotals`). Il costo resta null solo se di nessuna chiamata si conosce il prezzo («senza prezzo»). **Indicatore** `cost_partial` (`runs`, `team_tasks`, `team_turns`; migrazione `docs/migrations/2026-12-22-costo-parziale.sql`): vero solo quando il costo salvato
+  è un numero ed è un minimo (`usageCostPartial` in `loop-wiring.ts`, `totalCostPartial` in `run-executor.ts`, anche per una run ripresa con un segmento già parziale; i compiti del nodo mai). API `costPartial` su `Run`, `TeamTask`, `TeamTurn` e `UserBudget.partialCount`
+  (esecuzioni del mese con costo parziale sui modelli dell'utente); console «0,0123 $ (minimo)» con il tooltip (`src/lib/partial-cost.ts`) nella pagina della run e nell'attività della squadra, nota nel riepilogo dei tetti; un costo null con token si legge «senza prezzo» (`formatCost`).
+  Fuori: analisi, conversazioni, collaudi, consultazioni, sintesi dell'architettura, best practice.
 - Raggiunto un tetto (spesa ≥ tetto) le nuove run, analisi cloud e messaggi della chat rispondono 409 con il motivo;
   le analisi locali e le riprese delle run in pausa no. `GET|PUT /api/budget`: riepilogo e tetto dell'utente; la
   console avvisa dall'80% e propone di annullare le run ancora attive su un tetto raggiunto (mai da sola).
@@ -2403,6 +2416,9 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
 - Migrazione: `docs/migrations/2026-11-inneschi.sql` (additiva e idempotente, niente `-post`): enum `trigger_kind` e `trigger_status`, tabelle `agent_triggers` e `trigger_seen_items`,
   `runs.trigger_id` con indice, `character_proposals_kind_check` ricreato con `agent_trigger_create`. Da applicare su Neon PRIMA del merge (SQL completo in chat) e da segnalare nella
   PR; riportata in `docs/schema-casello.sql`. Nessuna variabile nuova.
+- **Tetto e pause lunghe** (voce I20 della revisione): al più 300 run per innesco nelle ultime 24 ore (`MAX_TRIGGER_RUNS_PER_DAY`, controllato in `queueTriggerRun` con la riga dell'innesco bloccata, dopo la chiave nuova): raggiunto, l'innesco passa
+  a `error` «tetto giornaliero di 300 run raggiunto: controlla l'innesco e riprendilo» (sorveglianza ferma il giro, webhook 409, run programmate senza run). La pulizia per età delle chiavi viste tocca solo gli inneschi `active`;
+  una sorveglianza ripresa (`resume`) o con l'ultimo giro di oltre 30 giorni fa (`pollStale`, `SEEN_RETENTION_DAYS`) rifà la linea di partenza: gli elementi arrivati nel frattempo non diventano run.
 - **Run programmate** (issue #107, `lib/triggers/cron.ts`, `schedule.ts`): terzo tipo di innesco `schedule` con `cron` (5 campi: minuto, ora, giorno, mese, giorno della settimana; `*`, numeri,
   intervalli, elenchi e passi; giorno del mese e della settimana entrambi ristretti = basta uno dei due) valutato nell'ora italiana (`Europe/Rome`; un orario nel salto di primavera scatta all'ora spostata, uno ripetuto
   d'autunno una volta); `next_poll_at` è la prossima run. Validazione (`validateTriggerConfig`): istruzioni obbligatorie (sono tutto l'input), nessun campo di `poll`/`webhook` («campi non ammessi…»), `cron` solo per
@@ -2738,6 +2754,12 @@ modello del centralino: `GET|PUT /api/account/centralino-model`, solo login).
   (l'IP reale arriva da `trust proxy` = 2: Traefik di Coolify + nginx di `casello-web`). Le righe più vecchie di un giorno si cancellano al più ogni 10 minuti.
   Gli altri limiti di `rate-limit.ts` restano in memoria. Migrazione `docs/migrations/2026-11-24-rate-limit-persistente.sql` (additiva, la applica il deploy).
   Nei test (Postgres condiviso tra i file) `test/reset-rate-limits.ts` svuota la tabella all'inizio di ogni file.
+- **Lavoro interrotto e deploy** (punto 1 di B1 della revisione; `lib/interrupted-work.ts`, `lib/live-work.ts`): durante un deploy il container nuovo e il vecchio sono accesi insieme. Le pulizie `failInterrupted*` chiudono solo il lavoro più vecchio
+  di una soglia, oltre il tempo massimo reale, e mai ciò che gira nel processo (registri in memoria: `liveRunIds`, `liveWorkIds` per turni del capo, compiti cloud e voci in esecuzione, `liveAnalysisIds`, `liveBootstrapIds`): run `running`/`awaiting_client`
+  40 min da `runs.started_at` (colonna nuova, migrazione `docs/migrations/2026-12-22-inizio-run.sql`; senza, `created_at`), run `pending` con token utente 10 min, turni del capo 40 min, compiti cloud 30 min, analisi cloud 45 min, voci `executing` 15 min,
+  nuove app da zero 30 min. All'avvio con il filtro (anche i turni di chat, oltre `STALE_TURN_MS`), poi il giro `startInterruptedWorkSweeper` ogni 60 s (primo dopo 2 minuti). Lo scheduler avvia una run con token utente solo nel processo che ha il token
+  in memoria (`heldUserTokenRunIds`). Effetti delle chiusure come prima, una volta sola. Dopo un crash con un solo container le righe restano `running` fino alla soglia. Esclusi i giri dell'evoluzione (seguono l'analisi) e i turni del nodo (hanno il loro giro).
+  Restano da fare: gestore `SIGTERM`, controllo di stato prima di ogni chiamata al modello, token e costo scritti dopo ogni chiamata.
 - Schema DB (spec `docs/superpowers/specs/2026-11-16-botcave-migrazioni-automatiche-design.md`): le migrazioni **additive** le applica `casello-api` da sola all'avvio, prima di `listen` (`lib/migrations/`, `docker/api.Dockerfile` copia
   `docs/migrations` in `/app/migrations`): registro `schema_migrations`, lock advisory (due container non migrano insieme; `lock_timeout` 10 s impostato solo dopo averlo preso, connessione distrutta alla fine), file in ordine di nome, `-post` esclusi,
   ogni istruzione in autocommit con il protocollo esteso (così `ALTER TYPE … ADD VALUE` funziona e un pezzo letto male da `splitSql` non esegue altre istruzioni), righe registrate solo a riuscita. Un errore (`MigrationError` con file, numero dell'istruzione, 0 = rifiutata prima di eseguire, e codice SQLSTATE, mai il testo SQL)

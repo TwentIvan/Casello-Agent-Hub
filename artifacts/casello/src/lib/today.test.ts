@@ -82,6 +82,23 @@ describe("stoppedCounters", () => {
     ]);
     expect(stoppedCounters({ ...base, modelDeprecations: 1 })[0].text).toBe("1 uso di un modello ritirato o in dismissione");
   });
+
+  it("azioni scartate per coda piena: avviso con il link a Da confermare", () => {
+    const base = { fleetPaused: false, triggersInError: 0, evolutionCyclesPaused: 0 };
+    expect(stoppedCounters({ ...base, queueFullDrops: 0 })).toEqual([]);
+    expect(stoppedCounters({ ...base, queueFullDrops: 3 })).toEqual([
+      {
+        key: "queue",
+        led: "ko",
+        text: "3 azioni non messe in coda: «Da confermare» è piena (50 voci). Decidi le voci in attesa.",
+        href: "/pending-actions",
+        action: "Apri Da confermare",
+      },
+    ]);
+    expect(stoppedCounters({ ...base, queueFullDrops: 1 })[0].text).toBe(
+      "1 azione non messa in coda: «Da confermare» è piena (50 voci). Decidi le voci in attesa.",
+    );
+  });
 });
 
 describe("firstSteps", () => {

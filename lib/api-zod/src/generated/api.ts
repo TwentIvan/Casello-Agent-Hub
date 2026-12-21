@@ -3390,7 +3390,8 @@ export const ListRunsResponseItem = zod.object({
   "promptTokens": zod.number().nullish(),
   "completionTokens": zod.number().nullish(),
   "cachedTokens": zod.number().describe('Quanti dei token di prompt il provider ha letto dalla cache (0 se non lo riporta)'),
-  "costUsd": zod.number().nullish().describe('Costo in USD; null se un prezzo manca o la run usa il vecchio gateway (costo parziale)'),
+  "costUsd": zod.number().nullish().describe('Costo in USD; null se di nessuna chiamata si conosce il prezzo («senza prezzo»). Con `costPartial` è un minimo.'),
+  "costPartial": zod.boolean().describe('Il costo è un minimo: una chiamata non aveva prezzo o è stata interrotta in volo (sempre falso con il costo null)'),
   "parentRunId": zod.number().nullish().describe('Run che ha segnalato al Responsabile di prodotto e da cui è nata questa run'),
   "childRunIds": zod.array(zod.number()).optional().describe('Run del Responsabile di prodotto nate da una segnalazione di questa run, in ordine di id (solo nel dettaglio, GET \/runs\/{id})'),
   "triggerId": zod.number().nullish().describe('Innesco che ha avviato la run (null se avviata a mano o innesco eliminato)'),
@@ -3445,7 +3446,8 @@ export const TriggerRunResponse = zod.object({
   "promptTokens": zod.number().nullish(),
   "completionTokens": zod.number().nullish(),
   "cachedTokens": zod.number().describe('Quanti dei token di prompt il provider ha letto dalla cache (0 se non lo riporta)'),
-  "costUsd": zod.number().nullish().describe('Costo in USD; null se un prezzo manca o la run usa il vecchio gateway (costo parziale)'),
+  "costUsd": zod.number().nullish().describe('Costo in USD; null se di nessuna chiamata si conosce il prezzo («senza prezzo»). Con `costPartial` è un minimo.'),
+  "costPartial": zod.boolean().describe('Il costo è un minimo: una chiamata non aveva prezzo o è stata interrotta in volo (sempre falso con il costo null)'),
   "parentRunId": zod.number().nullish().describe('Run che ha segnalato al Responsabile di prodotto e da cui è nata questa run'),
   "childRunIds": zod.array(zod.number()).optional().describe('Run del Responsabile di prodotto nate da una segnalazione di questa run, in ordine di id (solo nel dettaglio, GET \/runs\/{id})'),
   "triggerId": zod.number().nullish().describe('Innesco che ha avviato la run (null se avviata a mano o innesco eliminato)'),
@@ -3489,7 +3491,8 @@ export const GetRunResponse = zod.object({
   "promptTokens": zod.number().nullish(),
   "completionTokens": zod.number().nullish(),
   "cachedTokens": zod.number().describe('Quanti dei token di prompt il provider ha letto dalla cache (0 se non lo riporta)'),
-  "costUsd": zod.number().nullish().describe('Costo in USD; null se un prezzo manca o la run usa il vecchio gateway (costo parziale)'),
+  "costUsd": zod.number().nullish().describe('Costo in USD; null se di nessuna chiamata si conosce il prezzo («senza prezzo»). Con `costPartial` è un minimo.'),
+  "costPartial": zod.boolean().describe('Il costo è un minimo: una chiamata non aveva prezzo o è stata interrotta in volo (sempre falso con il costo null)'),
   "parentRunId": zod.number().nullish().describe('Run che ha segnalato al Responsabile di prodotto e da cui è nata questa run'),
   "childRunIds": zod.array(zod.number()).optional().describe('Run del Responsabile di prodotto nate da una segnalazione di questa run, in ordine di id (solo nel dettaglio, GET \/runs\/{id})'),
   "triggerId": zod.number().nullish().describe('Innesco che ha avviato la run (null se avviata a mano o innesco eliminato)'),
@@ -4176,7 +4179,8 @@ export const CancelRunResponse = zod.object({
   "promptTokens": zod.number().nullish(),
   "completionTokens": zod.number().nullish(),
   "cachedTokens": zod.number().describe('Quanti dei token di prompt il provider ha letto dalla cache (0 se non lo riporta)'),
-  "costUsd": zod.number().nullish().describe('Costo in USD; null se un prezzo manca o la run usa il vecchio gateway (costo parziale)'),
+  "costUsd": zod.number().nullish().describe('Costo in USD; null se di nessuna chiamata si conosce il prezzo («senza prezzo»). Con `costPartial` è un minimo.'),
+  "costPartial": zod.boolean().describe('Il costo è un minimo: una chiamata non aveva prezzo o è stata interrotta in volo (sempre falso con il costo null)'),
   "parentRunId": zod.number().nullish().describe('Run che ha segnalato al Responsabile di prodotto e da cui è nata questa run'),
   "childRunIds": zod.array(zod.number()).optional().describe('Run del Responsabile di prodotto nate da una segnalazione di questa run, in ordine di id (solo nel dettaglio, GET \/runs\/{id})'),
   "triggerId": zod.number().nullish().describe('Innesco che ha avviato la run (null se avviata a mano o innesco eliminato)'),
@@ -4714,7 +4718,8 @@ export const ListTriggerRunsResponseItem = zod.object({
   "promptTokens": zod.number().nullish(),
   "completionTokens": zod.number().nullish(),
   "cachedTokens": zod.number().describe('Quanti dei token di prompt il provider ha letto dalla cache (0 se non lo riporta)'),
-  "costUsd": zod.number().nullish().describe('Costo in USD; null se un prezzo manca o la run usa il vecchio gateway (costo parziale)'),
+  "costUsd": zod.number().nullish().describe('Costo in USD; null se di nessuna chiamata si conosce il prezzo («senza prezzo»). Con `costPartial` è un minimo.'),
+  "costPartial": zod.boolean().describe('Il costo è un minimo: una chiamata non aveva prezzo o è stata interrotta in volo (sempre falso con il costo null)'),
   "parentRunId": zod.number().nullish().describe('Run che ha segnalato al Responsabile di prodotto e da cui è nata questa run'),
   "childRunIds": zod.array(zod.number()).optional().describe('Run del Responsabile di prodotto nate da una segnalazione di questa run, in ordine di id (solo nel dettaglio, GET \/runs\/{id})'),
   "triggerId": zod.number().nullish().describe('Innesco che ha avviato la run (null se avviata a mano o innesco eliminato)'),
@@ -5178,6 +5183,8 @@ export const GetDashboardStatsResponse = zod.object({
   "nodeName": zod.string(),
   "reason": zod.enum(['not_installed', 'not_logged_in', 'login_expiring'])
 })).describe('Nodi con un account «Claude Code (nodo)» dell\'utente il cui Claude non è pronto'),
+  "queueFullDrops": zod.number().describe('Azioni dell\'utente corrente non messe in «Da confermare» perché la coda era piena (azioni delle run e delle squadre, proposte, piani, merge). Conta gli scarti dell\'episodio in corso: cresce finché arrivano a meno di 7 giorni l\'uno dall\'altro e torna a 0 sette giorni dopo l\'ultimo'),
+  "queueFullLastAt": zod.coerce.date().nullable().describe('Ultimo scarto per coda piena negli ultimi 7 giorni; null se non ce ne sono'),
   "avgDurationMs": zod.number().nullish()
 })
 
@@ -5191,7 +5198,8 @@ export const GetBudgetResponse = zod.object({
   "user": zod.object({
   "capUsd": zod.number().nullable().describe('Tetto mensile in USD; null = nessun limite'),
   "spentUsd": zod.number().describe('Spesa nota del mese sugli account AI dell\'utente (run, analisi cloud, chat del piano)'),
-  "unpricedCount": zod.number().describe('Esecuzioni del mese con token consumati ma senza prezzo (la spesa reale è più alta)')
+  "unpricedCount": zod.number().describe('Esecuzioni del mese con token consumati ma senza prezzo (la spesa reale è più alta)'),
+  "partialCount": zod.number().describe('Run, compiti e turni del capo del mese con costo parziale: l\'importo contato è un minimo (la spesa reale è più alta)')
 }),
   "agents": zod.array(zod.object({
   "agentId": zod.number(),
@@ -5243,7 +5251,8 @@ export const UpdateBudgetResponse = zod.object({
   "user": zod.object({
   "capUsd": zod.number().nullable().describe('Tetto mensile in USD; null = nessun limite'),
   "spentUsd": zod.number().describe('Spesa nota del mese sugli account AI dell\'utente (run, analisi cloud, chat del piano)'),
-  "unpricedCount": zod.number().describe('Esecuzioni del mese con token consumati ma senza prezzo (la spesa reale è più alta)')
+  "unpricedCount": zod.number().describe('Esecuzioni del mese con token consumati ma senza prezzo (la spesa reale è più alta)'),
+  "partialCount": zod.number().describe('Run, compiti e turni del capo del mese con costo parziale: l\'importo contato è un minimo (la spesa reale è più alta)')
 }),
   "agents": zod.array(zod.object({
   "agentId": zod.number(),
@@ -7163,6 +7172,7 @@ export const ListTeamTasksResponseItem = zod.object({
   "completionTokens": zod.number().nullable(),
   "cachedTokens": zod.number(),
   "costUsd": zod.number().nullable(),
+  "costPartial": zod.boolean().describe('Il costo è un minimo (una chiamata senza prezzo o interrotta in volo); falso con il costo null'),
   "createdAt": zod.coerce.date(),
   "startedAt": zod.coerce.date().nullable(),
   "finishedAt": zod.coerce.date().nullable(),
@@ -7210,6 +7220,7 @@ export const GetTeamTaskResponse = zod.object({
   "completionTokens": zod.number().nullable(),
   "cachedTokens": zod.number(),
   "costUsd": zod.number().nullable(),
+  "costPartial": zod.boolean().describe('Il costo è un minimo (una chiamata senza prezzo o interrotta in volo); falso con il costo null'),
   "createdAt": zod.coerce.date(),
   "startedAt": zod.coerce.date().nullable(),
   "finishedAt": zod.coerce.date().nullable(),
@@ -7264,6 +7275,7 @@ export const ListTeamTurnsResponseItem = zod.object({
   "completionTokens": zod.number().nullable(),
   "cachedTokens": zod.number(),
   "costUsd": zod.number().nullable(),
+  "costPartial": zod.boolean().describe('Il costo è un minimo (una chiamata senza prezzo o interrotta in volo); falso con il costo null'),
   "createdAt": zod.coerce.date(),
   "startedAt": zod.coerce.date().nullable(),
   "finishedAt": zod.coerce.date().nullable(),

@@ -25,6 +25,8 @@ export interface TeamTurn {
   cachedTokens: number;
   /** @nullable */
   costUsd: number | null;
+  /** Il costo è un minimo (una chiamata senza prezzo o interrotta in volo); falso con il costo null */
+  costPartial: boolean;
   createdAt: Date;
   /** @nullable */
   startedAt: Date | null;

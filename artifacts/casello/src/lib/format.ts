@@ -30,10 +30,10 @@ export function formatModelPrice(priceInput: number | null, priceOutput: number 
 }
 
 /**
- * Costo di un'analisi o di una run: l'importo se noto; "costo parziale" se manca ma qualche token è stato
+ * Costo di un'analisi o di una run: l'importo se noto; "senza prezzo" se manca ma qualche token è stato
  * consumato (prezzo mancante o vecchio gateway); null se non c'è nulla da mostrare.
  */
 export function formatCost(costUsd: number | null | undefined, tokens: number): string | null {
   if (costUsd != null) return formatUsd(costUsd);
-  return tokens > 0 ? "costo parziale" : null;
+  return tokens > 0 ? "senza prezzo" : null;
 }

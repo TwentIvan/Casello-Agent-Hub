@@ -3,7 +3,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { logger } from "./logger";
 import type { DbTransaction } from "./tools/types";
 import { USER_TOKEN_LOST, startRun } from "./run-executor";
-import { setUserToken } from "./user-tokens";
+import { heldUserTokenRunIds, setUserToken } from "./user-tokens";
 import { publishRunChange } from "./live/events";
 import { FLEET_DEFAULTS, readSchedulerPolicy } from "./fleet/policy";
 
@@ -127,6 +127,11 @@ async function schedulePass(): Promise<void> {
   const perAgent = new Map<number, number>();
   for (const agentId of busy.values()) perAgent.set(agentId, (perAgent.get(agentId) ?? 0) + 1);
 
+  // Run con un token utente: le avvia solo il processo che ha il token in memoria (durante un deploy può essere
+  // l'altro container); senza nessuno che lo abbia le chiude la pulizia del lavoro interrotto (USER_TOKEN_LOST).
+  const held = heldUserTokenRunIds();
+  const startable =
+    held.length > 0 ? sql`(not has_user_token or id in (${sql.join(held.map((id) => sql`${id}`), sql`, `)}))` : sql`not has_user_token`;
   // Per ogni agente bastano le prime maxPerAgent in attesa: quelle già avviate da qui ma ancora
   // `pending` nel DB occupano un posto dell'agente. L'elenco resta piccolo anche con molte run in coda.
   const candidates = await db.execute<{ id: number; agent_id: number }>(sql`
@@ -134,7 +139,7 @@ async function schedulePass(): Promise<void> {
       select id, agent_id, created_at,
              row_number() over (partition by agent_id order by created_at, id) as position
         from runs
-       where status = 'pending'
+       where status = 'pending' and ${startable}
     ) queued
      where position <= ${maxPerAgent}
      order by created_at, id`);

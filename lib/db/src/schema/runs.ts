@@ -47,6 +47,8 @@ export const runsTable = pgTable(
     cachedTokens: integer("cached_tokens").notNull().default(0),
     // Costo in USD, null se un prezzo del modello manca
     costUsd: numeric("cost_usd", { precision: 12, scale: 6 }),
+    // Il costo salvato è un minimo: una chiamata senza prezzo o interrotta in volo (falso con il costo null)
+    costPartial: boolean("cost_partial").notNull().default(false),
     // Run madre (segnalazione al Responsabile di prodotto): null se la run non nasce da un'altra
     parentRunId: integer("parent_run_id").references((): AnyPgColumn => runsTable.id, { onDelete: "set null" }),
     // La run è partita con un token utente tenuto solo in memoria (si perde al riavvio)
@@ -58,6 +60,8 @@ export const runsTable = pgTable(
     // Azione `ui` in attesa del client, con l'esito quando arriva; null fuori dall'attesa
     clientAction: jsonb("client_action").$type<ClientActionRow>(),
     createdAt: timestamp("created_at").notNull().defaultNow(),
+    // Inizio dell'esecuzione (`pending` → `running`): da qui conta l'età della pulizia del lavoro interrotto; null prima del 2026-12-22
+    startedAt: timestamp("started_at"),
     finishedAt: timestamp("finished_at"),
   },
   (table) => [

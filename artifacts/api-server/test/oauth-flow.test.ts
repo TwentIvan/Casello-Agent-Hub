@@ -11,6 +11,7 @@ import {
   appToolsTable,
   appsTable,
   oauthGrantsTable,
+  organizationMembersTable,
   pendingActionsTable,
   usersTable,
   type InsertAppTool,
@@ -221,10 +222,13 @@ describe("connettore OAuth: flusso completo", () => {
     expect((await rawMcp(second.access)).status).not.toBe(401);
   });
 
-  it("utente tolto da ALLOWED_EMAILS → 401", async () => {
+  it("utente che non può più entrare (fuori da ogni organizzazione e da ALLOWED_EMAILS) → 401", async () => {
     const { access } = await connectFlow();
     expect((await rawMcp(access)).status).not.toBe(401);
+    // Ingresso per appartenenza (organizzazioni): l'utente di sviluppo è admin dell'organizzazione iniziale; si toglie anche quella
     process.env["ALLOWED_EMAILS"] = "altro@example.com";
+    const [dev] = await db.select({ id: usersTable.id }).from(usersTable).where(eq(usersTable.email, "dev@localhost"));
+    await db.delete(organizationMembersTable).where(eq(organizationMembersTable.userId, dev!.id));
     expect((await rawMcp(access)).status).toBe(401);
   });
 });

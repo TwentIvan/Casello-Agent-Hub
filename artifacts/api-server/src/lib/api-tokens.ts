@@ -6,7 +6,7 @@ import type { Request } from "express";
 import { createHash, randomBytes } from "node:crypto";
 import { and, desc, eq, isNull, lt, or } from "drizzle-orm";
 import { db, apiTokensTable, usersTable, type ApiToken } from "@workspace/db";
-import { isAllowed } from "./users";
+import { canEnter } from "./org/membership";
 
 const TOKEN_PREFIX = "cas_";
 /**
@@ -139,8 +139,8 @@ export async function revokeApiToken(userId: number, id: number): Promise<boolea
 }
 
 /**
- * Utente di un token, o null se è sconosciuto, revocato, scaduto o se l'email dell'utente non è più
- * ammessa (ALLOWED_EMAILS). Aggiorna lastUsedAt al massimo una volta al minuto.
+ * Utente di un token, o null se è sconosciuto, revocato, scaduto o se l'utente non può più entrare (`canEnter`: non è più
+ * membro di nessuna organizzazione né amministratore della piattaforma). Aggiorna lastUsedAt al massimo una volta al minuto.
  */
 export async function authenticateApiToken(
   raw: string,
@@ -148,14 +148,14 @@ export async function authenticateApiToken(
 ): Promise<{ userId: number; tokenId: number; scopes: TokenScope[]; nodeId: number | null } | null> {
   if (!raw.startsWith(TOKEN_PREFIX)) return null;
   const [found] = await db
-    .select({ token: apiTokensTable, email: usersTable.email })
+    .select({ token: apiTokensTable })
     .from(apiTokensTable)
     .innerJoin(usersTable, eq(usersTable.id, apiTokensTable.userId))
     .where(eq(apiTokensTable.tokenHash, hashToken(raw)));
   if (!found) return null;
-  const { token, email } = found;
+  const { token } = found;
   if (token.revokedAt || token.expiresAt.getTime() <= now.getTime()) return null;
-  if (!isAllowed([email])) return null;
+  if (!(await canEnter(token.userId))) return null;
 
   // UPDATE condizionale: due richieste vicine non scrivono entrambe
   const threshold = new Date(now.getTime() - LAST_USED_GRANULARITY_MS);

@@ -38,6 +38,7 @@ import { startCatalogScheduler } from "./lib/catalog/scheduler";
 import { ensureProviderRegistry } from "./lib/catalog/provider-registry";
 import { assertSecretKey } from "./lib/secrets";
 import { pool } from "@workspace/db";
+import { allowedEmailsFromEnv, seedPlatformAdmins } from "./lib/org/platform";
 import { runMigrations, MigrationError, errorCode } from "./lib/migrations/runner";
 import { migrationsDir, migrationsDisabled } from "./lib/migrations/config";
 import { installShutdownHandlers, stopOnShutdown } from "./lib/shutdown";
@@ -78,6 +79,14 @@ if (!migrationsDisabled()) {
     );
     process.exit(1);
   }
+}
+
+// Amministratori della piattaforma da ALLOWED_EMAILS (spec organizzazioni §5): promossi se esistono, altrimenti invitati senza
+// scadenza; non toglie mai nessuno. Un errore non ferma l'avvio (la chiave d'emergenza vale comunque al login).
+try {
+  await seedPlatformAdmins(allowedEmailsFromEnv());
+} catch (err) {
+  logger.error({ errName: err instanceof Error ? err.name : "unknown" }, "Semina degli amministratori della piattaforma non riuscita");
 }
 
 // Lavoro interrotto (lib/interrupted-work.ts): all'avvio si chiude solo quello oltre le soglie, perché durante un deploy il

@@ -269,6 +269,123 @@ export interface HealthStatus {
   status: string;
 }
 
+export type OrganizationRole = typeof OrganizationRole[keyof typeof OrganizationRole];
+
+
+export const OrganizationRole = {
+  admin: 'admin',
+  member: 'member',
+} as const;
+
+export interface AccountOrganization {
+  id: number;
+  name: string;
+  slug: string;
+  role: OrganizationRole;
+  /** È l'organizzazione attiva della sessione */
+  current: boolean;
+}
+
+export interface OrganizationMember {
+  userId: number;
+  email: string;
+  /** @nullable */
+  name: string | null;
+  /** @nullable */
+  picture: string | null;
+  role: OrganizationRole;
+  createdAt: string;
+}
+
+export interface OrganizationMemberAdd {
+  /**
+     * @minLength 3
+     * @maxLength 254
+     */
+  email: string;
+  role: OrganizationRole;
+}
+
+export interface OrganizationMemberUpdate {
+  role: OrganizationRole;
+}
+
+export interface OrganizationInvite {
+  id: number;
+  email: string;
+  role: OrganizationRole;
+  expiresAt: string;
+  expired: boolean;
+  createdAt: string;
+}
+
+/**
+ * Esattamente uno dei due campi è valorizzato
+ */
+export interface OrganizationMemberAdded {
+  member: OrganizationMember | null;
+  invite: OrganizationInvite | null;
+}
+
+export interface PlatformOrganization {
+  id: number;
+  name: string;
+  slug: string;
+  memberCount: number;
+  createdAt: string;
+}
+
+export interface PlatformOrganizationCreate {
+  /**
+     * @minLength 1
+     * @maxLength 80
+     */
+  name: string;
+  /** @pattern ^[a-z0-9][a-z0-9-]{1,39}$ */
+  slug: string;
+  /**
+     * @minLength 3
+     * @maxLength 254
+     */
+  adminEmail: string;
+}
+
+export interface PlatformOrganizationCreated {
+  organization: PlatformOrganization;
+  /** Vero se il primo admin non aveva un account e ha ricevuto un invito */
+  adminInvited: boolean;
+}
+
+export interface PlatformAdmin {
+  userId: number;
+  email: string;
+  /** @nullable */
+  name: string | null;
+}
+
+export interface PlatformAdminInvite {
+  id: number;
+  email: string;
+  /**
+     * Null per gli inviti senza scadenza (semina da ALLOWED_EMAILS)
+     * @nullable
+     */
+  expiresAt: string | null;
+}
+
+export interface PlatformAdmins {
+  admins: PlatformAdmin[];
+  invites: PlatformAdminInvite[];
+}
+
+export interface PlatformAdminAdd {
+  /**
+     * @minLength 3
+     * @maxLength 254
+     */
+  email: string;
+}
+
 export interface ErrorResponse {
   error: string;
 }

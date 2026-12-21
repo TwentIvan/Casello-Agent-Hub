@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { and, eq, gt, isNull, lt, or, sql } from "drizzle-orm";
 import { db, oauthClientsTable, oauthCodesTable, oauthGrantsTable, oauthTokensTable, usersTable } from "@workspace/db";
 import type { TokenScope } from "../api-tokens";
-import { isAllowed } from "../users";
+import { canEnter } from "../org/membership";
 import { originOfEmbedClient, embedAllowedOrigins } from "../embed/origins";
 import { sha256Hex } from "./authorize";
 import { sameResource } from "./config";
@@ -168,7 +168,7 @@ export async function refreshTokens(form: Record<string, unknown>): Promise<Toke
       usedAt: oauthTokensTable.usedAt,
       grantClientRowId: oauthGrantsTable.clientRowId,
       revokedAt: oauthGrantsTable.revokedAt,
-      email: usersTable.email,
+      userId: oauthGrantsTable.userId,
       clientKind: oauthClientsTable.kind,
       clientId: oauthClientsTable.clientId,
     })
@@ -180,7 +180,7 @@ export async function refreshTokens(form: Record<string, unknown>): Promise<Toke
   if (!row || row.kind !== "refresh" || row.grantClientRowId !== clientRowId || row.revokedAt !== null) throw invalidGrant();
 
   if (row.usedAt !== null) return handleReuse(row.grantId, row.usedAt); // riuso: tolleranza o probabile furto
-  if (row.expiresAt.getTime() <= Date.now() || !isAllowed([row.email])) throw invalidGrant();
+  if (row.expiresAt.getTime() <= Date.now() || !(await canEnter(row.userId))) throw invalidGrant();
 
   const out = await db.transaction(async (tx) => {
     const won = await tx
@@ -207,7 +207,6 @@ export async function verifyAccessToken(
       userId: oauthGrantsTable.userId,
       scopes: oauthGrantsTable.scopes,
       lastUsedAt: oauthGrantsTable.lastUsedAt,
-      email: usersTable.email,
       clientKind: oauthClientsTable.kind,
       clientId: oauthClientsTable.clientId,
     })
@@ -223,7 +222,7 @@ export async function verifyAccessToken(
         isNull(oauthGrantsTable.revokedAt),
       ),
     );
-  if (!row || !isAllowed([row.email])) return null;
+  if (!row || !(await canEnter(row.userId))) return null;
 
   // Un collegamento embed vale solo finché l'origine del suo client è ammessa: poi si revoca alla prima richiesta
   if (row.clientKind === "embed") {

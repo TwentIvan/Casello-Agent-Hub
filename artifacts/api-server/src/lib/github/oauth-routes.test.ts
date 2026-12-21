@@ -3,7 +3,16 @@ import type { AddressInfo } from "node:net";
 import express, { type ErrorRequestHandler } from "express";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { db, githubInstallationsTable, pool, userIdentitiesTable, usersTable } from "@workspace/db";
+import {
+  db,
+  githubInstallationsTable,
+  organizationInvitesTable,
+  organizationMembersTable,
+  organizationsTable,
+  pool,
+  userIdentitiesTable,
+  usersTable,
+} from "@workspace/db";
 import { startFakeGithub, type FakeGithub } from "../../../test/fake-github";
 import type { GithubConfig } from "./config";
 
@@ -117,6 +126,9 @@ beforeAll(async () => {
   app.post("/test/login-as/:id", (req, res) => {
     req.session.userId = Number(req.params.id);
     req.session.save(() => res.status(204).end());
+  });
+  app.get("/test/org", (req, res) => {
+    res.json({ currentOrganizationId: req.session.currentOrganizationId ?? null });
   });
   app.get("/test/me", (req, res) => {
     res.json({ userId: req.session.userId ?? null, user: req.session.user ?? null, github: req.session.github ?? null });
@@ -270,6 +282,35 @@ describe("login con GitHub", () => {
     expect(await db.select().from(usersTable)).toHaveLength(0);
     expect(await db.select().from(githubInstallationsTable)).toHaveLength(0);
     expect(((await (await client.me()).json()) as { userId: unknown }).userId).toBeNull();
+  });
+
+  it("email non in ALLOWED_EMAILS con un invito aperto: entra come membro, invito accettato, organizzazione attiva", async () => {
+    const [org] = await db.insert(organizationsTable).values({ name: "Invitante", slug: "invitante-gh" }).returning();
+    const [inv] = await db
+      .insert(organizationInvitesTable)
+      .values({ kind: "member", organizationId: org!.id, email: "estraneo@example.com", role: "member", expiresAt: new Date(Date.now() + 60_000) })
+      .returning();
+    gh.authorizeAs = TOKEN_ESTRANEO;
+    const client = new Client();
+    const { location } = await client.flow("/api/auth/github/login?returnTo=/teams");
+    expect(location).toBe("/teams");
+    const [user] = await db.select().from(usersTable);
+    expect(user!.email).toBe("estraneo@example.com");
+    const members = await db.select().from(organizationMembersTable).where(eq(organizationMembersTable.userId, user!.id));
+    expect(members).toEqual([expect.objectContaining({ organizationId: org!.id, role: "member" })]);
+    const [after] = await db.select().from(organizationInvitesTable).where(eq(organizationInvitesTable.id, inv!.id));
+    expect(after!.acceptedAt).not.toBeNull();
+    expect(await (await client.request("/test/org")).json()).toEqual({ currentOrganizationId: org!.id });
+  });
+
+  it("utente già membro di un'organizzazione (email non in ALLOWED_EMAILS): entra di nuovo senza invito", async () => {
+    const [org] = await db.insert(organizationsTable).values({ name: "Casa", slug: "casa-gh" }).returning();
+    const [u] = await db.insert(usersTable).values({ email: "estraneo@example.com" }).returning();
+    await db.insert(organizationMembersTable).values({ organizationId: org!.id, userId: u!.id, role: "admin" });
+    gh.authorizeAs = TOKEN_ESTRANEO;
+    const { location } = await new Client().flow("/api/auth/github/login");
+    expect(location).toBe("/");
+    expect(await db.select().from(usersTable)).toHaveLength(1);
   });
 
   it("email ammessa ma non verificata: /?auth=denied, nessun utente creato", async () => {

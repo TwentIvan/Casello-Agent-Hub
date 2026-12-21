@@ -1,13 +1,13 @@
 // Autenticazione: login Google (OIDC, authorization code + PKCE), sessione su Postgres con cookie
-// httpOnly e middleware che protegge /api. Chi entra lo decide isAllowed (users.ts); la sessione porta
-// l'id dell'utente (userId) più i dati da mostrare.
+// httpOnly e middleware che protegge /api. Chi entra lo decide l'appartenenza a un'organizzazione (`admitLogin` e
+// `canEnter` in org/membership.ts); la sessione porta l'id dell'utente (userId), l'organizzazione attiva e i dati da mostrare.
 
 import { Router, type IRouter, type Request, type RequestHandler, type Response } from "express";
 import session, { type SessionData } from "express-session";
 import connectPgSimple from "connect-pg-simple";
 import * as oidc from "openid-client";
 import { eq } from "drizzle-orm";
-import { db, pool, userIdentitiesTable, usersTable } from "@workspace/db";
+import { db, pool, usersTable } from "@workspace/db";
 import { GetAuthProvidersResponse, GetCurrentUserResponse } from "@workspace/api-zod";
 import { githubConfig } from "./github/config";
 import { githubAuthRouter } from "./github/oauth-routes";
@@ -18,7 +18,8 @@ import { verifyAccessToken } from "./oauth/tokens";
 import { tokenRateLimit } from "../middlewares/rate-limit";
 import { FOREIGN_ORIGIN_MESSAGE, isForeignWrite } from "./request-origin";
 import { TOKEN_MESSAGES, authenticateApiToken, bearerToken, type TokenScope } from "./api-tokens";
-import { IdentityConflictError, ensureUserByEmail, isAllowed, listIdentities, resolveLogin } from "./users";
+import { IdentityConflictError, ensureUserByEmail, listIdentities } from "./users";
+import { LoginDeniedError, admitLogin, canEnter, chooseCurrentOrganization, ensureDevMembership } from "./org/membership";
 
 export interface SessionUser {
   email: string;
@@ -37,6 +38,8 @@ declare module "express-session" {
     loginAt?: number;
     /** Dati da mostrare (email, nome, foto). */
     user?: SessionUser;
+    /** Organizzazione attiva (spec organizzazioni §5): al login l'ultima usata o la prima; la cambia «activate». */
+    currentOrganizationId?: number;
     oidc?: { state: string; nonce: string; codeVerifier: string; returnTo: string };
     /** Login o collegamento GitHub in corso (state e PKCE). */
     github?: { state: string; codeVerifier: string; mode: "login" | "link"; returnTo: string };
@@ -84,7 +87,7 @@ const isProduction = process.env.NODE_ENV === "production";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** Durata assoluta di una sessione dal login: oltre serve un nuovo login, anche se il cookie si rinnova a ogni richiesta. */
 export const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
-/** Per quanto si tiene in memoria l'esito di `isAllowed` per un utente con la sessione. */
+/** Per quanto si tiene in memoria l'esito di `canEnter` per un utente con la sessione. */
 export const SESSION_ALLOWED_CACHE_MS = 60_000;
 
 /** Messaggi fissi delle sessioni rifiutate (401). */
@@ -94,7 +97,7 @@ export const SESSION_MESSAGES = {
   notAllowed: "account non più abilitato: chiedi l'accesso all'amministratore",
 } as const;
 
-// Esito di isAllowed per utente: l'email si rilegge dal DB al più una volta ogni SESSION_ALLOWED_CACHE_MS
+// Esito di canEnter per utente: si rilegge dal DB al più una volta ogni SESSION_ALLOWED_CACHE_MS
 const sessionAllowedCache = new Map<number, { allowed: boolean; checkedAt: number }>();
 const SESSION_ALLOWED_CACHE_MAX = 1_000;
 
@@ -104,19 +107,14 @@ export function resetSessionAllowedCache(): void {
 }
 
 /**
- * L'utente della sessione è ancora in ALLOWED_EMAILS: la sua email o quella di un'identità collegata (Google, GitHub), così
- * chi è entrato con GitHub non resta fuori; un utente eliminato non lo è.
+ * L'utente della sessione può ancora entrare (`canEnter`: membro di un'organizzazione, amministratore della piattaforma o
+ * chiave d'emergenza ALLOWED_EMAILS su una sua email, anche di un'identità collegata); un utente eliminato no.
  */
 async function sessionUserAllowed(userId: number): Promise<boolean> {
   const now = Date.now();
   const cached = sessionAllowedCache.get(userId);
   if (cached && now - cached.checkedAt < SESSION_ALLOWED_CACHE_MS) return cached.allowed;
-  const [user] = await db.select({ email: usersTable.email }).from(usersTable).where(eq(usersTable.id, userId)).limit(1);
-  const identities = user
-    ? await db.select({ email: userIdentitiesTable.email }).from(userIdentitiesTable).where(eq(userIdentitiesTable.userId, userId))
-    : [];
-  const emails = [user?.email, ...identities.map((i) => i.email)].filter((e): e is string => typeof e === "string" && e !== "");
-  const allowed = user !== undefined && isAllowed(emails);
+  const allowed = await canEnter(userId);
   if (sessionAllowedCache.size >= SESSION_ALLOWED_CACHE_MAX) sessionAllowedCache.clear();
   sessionAllowedCache.set(userId, { allowed, checkedAt: now });
   return allowed;
@@ -152,10 +150,6 @@ function loadConfig(): AuthConfig | null {
     return null;
   }
   const publicAppUrl = requireEnv("PUBLIC_APP_URL").replace(/\/$/, "");
-  // isAllowed rilegge ALLOWED_EMAILS a ogni login: qui solo l'avviso all'avvio
-  if (!(process.env.ALLOWED_EMAILS ?? "").split(",").some((email) => email.trim())) {
-    logger.warn("ALLOWED_EMAILS è vuota: nessuno potrà accedere.");
-  }
   return {
     issuer: new URL(process.env.OIDC_ISSUER ?? "https://accounts.google.com"),
     clientId: requireEnv("GOOGLE_CLIENT_ID"),
@@ -236,11 +230,13 @@ export async function resolveSessionUserId(session: Partial<Pick<SessionData, "u
 }
 
 /**
- * Utente di sviluppo (AUTH_DISABLED), creato al bisogno. Nessuna cache: i test svuotano le tabelle e
- * un id in memoria potrebbe puntare a una riga sparita; in sviluppo una query in più non pesa.
+ * Utente di sviluppo (AUTH_DISABLED), creato al bisogno, admin dell'organizzazione iniziale (creata se manca). Nessuna cache:
+ * i test svuotano le tabelle e un id in memoria potrebbe puntare a una riga sparita; in sviluppo qualche query in più non pesa.
  */
 async function devUserId(): Promise<number> {
-  return (await ensureUserByEmail(DEV_USER.email, DEV_USER.name, DEV_USER.picture)).id;
+  const id = (await ensureUserByEmail(DEV_USER.email, DEV_USER.name, DEV_USER.picture)).id;
+  await ensureDevMembership(id);
+  return id;
 }
 
 /**
@@ -601,24 +597,21 @@ export function authRouter(): IRouter {
       const claims = tokens.claims();
       const email = typeof claims?.email === "string" ? claims.email.toLowerCase() : null;
 
-      if (!email || claims?.email_verified !== true || !isAllowed([email])) {
-        logger.warn({ email }, "Login rifiutato: account non autorizzato");
+      if (!email || claims?.email_verified !== true) {
+        logger.warn("Login Google rifiutato: email mancante o non verificata");
         res.redirect("/?auth=denied");
         return;
       }
 
       const name = typeof claims?.name === "string" ? claims.name : null;
       const picture = typeof claims?.picture === "string" ? claims.picture : null;
-      // Identità Google → utente (esistente, trovato per email o nuovo)
-      const dbUser = await resolveLogin({
-        provider: "google",
-        providerUserId: claims!.sub,
-        emails: [email],
-        primaryEmail: email,
-        username: null,
-        name,
-        picture,
-      });
+      // Identità Google → utente (esistente, trovato per email o nuovo), inviti accettati; senza appartenenza né invito
+      // LoginDeniedError e nessun utente creato
+      const dbUser = await admitLogin(
+        { provider: "google", providerUserId: claims!.sub, emails: [email], primaryEmail: email, username: null, name, picture },
+        req.ip ?? null,
+      );
+      const currentOrganizationId = await chooseCurrentOrganization(dbUser.id);
       const user: SessionUser = { email: dbUser.email, name: dbUser.name, picture: dbUser.picture };
       // Nuovo id di sessione al login (contro la session fixation).
       req.session.regenerate((err) => {
@@ -630,10 +623,16 @@ export function authRouter(): IRouter {
         req.session.userId = dbUser.id;
         req.session.user = user;
         req.session.loginAt = Date.now();
+        if (currentOrganizationId !== null) req.session.currentOrganizationId = currentOrganizationId;
         void recordAudit({ userId: dbUser.id, action: "auth.login", objectType: null, detail: { provider: "google" }, via: "session", ip: req.ip ?? null });
         req.session.save(() => res.redirect(pending.returnTo));
       });
     } catch (err) {
+      if (err instanceof LoginDeniedError) {
+        logger.warn("Login Google rifiutato: account non abilitato (nessuna organizzazione né invito)");
+        res.redirect("/?auth=denied");
+        return;
+      }
       if (err instanceof IdentityConflictError) {
         logger.warn({ reason: err.message }, "Login Google rifiutato: conflitto di identità");
       } else {

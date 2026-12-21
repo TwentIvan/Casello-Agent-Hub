@@ -462,6 +462,269 @@ export const RevokeOAuthGrantResponse = zod.void()
 
 
 /**
+ * Organizzazioni di cui l'utente è membro, con il ruolo e quella attiva nella sessione. Prima accetta gli inviti aperti per le email verificate dell'utente. Solo con il login.
+ * @summary Elenca le organizzazioni dell'utente
+ */
+export const ListAccountOrganizationsResponseItem = zod.object({
+  "id": zod.number(),
+  "name": zod.string(),
+  "slug": zod.string(),
+  "role": zod.enum(['admin', 'member']),
+  "current": zod.boolean().describe('È l\'organizzazione attiva della sessione')
+})
+export const ListAccountOrganizationsResponse = zod.array(ListAccountOrganizationsResponseItem)
+
+
+/**
+ * L'organizzazione diventa quella attiva della sessione e l'ultima usata dall'utente. 404 «non fai parte di questa organizzazione» se l'utente non ne è membro. Solo con il login.
+ * @summary Rende attiva un'organizzazione nella sessione
+ */
+export const ActivateAccountOrganizationParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const ActivateAccountOrganizationResponse = zod.object({
+  "id": zod.number(),
+  "name": zod.string(),
+  "slug": zod.string(),
+  "role": zod.enum(['admin', 'member']),
+  "current": zod.boolean().describe('È l\'organizzazione attiva della sessione')
+})
+
+
+/**
+ * Tutti i membri la leggono. Solo con il login.
+ * @summary Elenca i membri dell'organizzazione attiva
+ */
+export const ListOrganizationMembersResponseItem = zod.object({
+  "userId": zod.number(),
+  "email": zod.string(),
+  "name": zod.string().nullable(),
+  "picture": zod.string().nullable(),
+  "role": zod.enum(['admin', 'member']),
+  "createdAt": zod.coerce.date()
+})
+export const ListOrganizationMembersResponse = zod.array(ListOrganizationMembersResponseItem)
+
+
+/**
+ * Solo l'admin. Se esiste un utente di Botcave con quell'email entra subito; altrimenti si crea (o rinnova) un invito di 7 giorni, accettato al suo primo accesso. Solo con il login.
+ * @summary Aggiunge un membro all'organizzazione attiva
+ */
+export const addOrganizationMemberBodyEmailMin = 3;
+export const addOrganizationMemberBodyEmailMax = 254;
+
+
+
+export const AddOrganizationMemberBody = zod.object({
+  "email": zod.string().min(addOrganizationMemberBodyEmailMin).max(addOrganizationMemberBodyEmailMax),
+  "role": zod.enum(['admin', 'member'])
+})
+
+export const AddOrganizationMemberResponse = zod.object({
+  "member": zod.union([zod.object({
+  "userId": zod.number(),
+  "email": zod.string(),
+  "name": zod.string().nullable(),
+  "picture": zod.string().nullable(),
+  "role": zod.enum(['admin', 'member']),
+  "createdAt": zod.coerce.date()
+}),zod.null()]),
+  "invite": zod.union([zod.object({
+  "id": zod.number(),
+  "email": zod.string(),
+  "role": zod.enum(['admin', 'member']),
+  "expiresAt": zod.coerce.date(),
+  "expired": zod.boolean(),
+  "createdAt": zod.coerce.date()
+}),zod.null()])
+}).describe('Esattamente uno dei due campi è valorizzato')
+
+
+/**
+ * Solo l'admin. 409 «l'organizzazione deve avere almeno un admin» se si toglie il ruolo all'ultimo admin. Solo con il login.
+ * @summary Cambia il ruolo di un membro
+ */
+export const UpdateOrganizationMemberParams = zod.object({
+  "userId": zod.coerce.number()
+})
+
+export const UpdateOrganizationMemberBody = zod.object({
+  "role": zod.enum(['admin', 'member'])
+})
+
+export const UpdateOrganizationMemberResponse = zod.object({
+  "userId": zod.number(),
+  "email": zod.string(),
+  "name": zod.string().nullable(),
+  "picture": zod.string().nullable(),
+  "role": zod.enum(['admin', 'member']),
+  "createdAt": zod.coerce.date()
+})
+
+
+/**
+ * Solo l'admin. 409 «l'organizzazione deve avere almeno un admin» per l'ultimo admin. Solo con il login.
+ * @summary Toglie un membro dall'organizzazione attiva
+ */
+export const RemoveOrganizationMemberParams = zod.object({
+  "userId": zod.coerce.number()
+})
+
+export const RemoveOrganizationMemberResponse = zod.void()
+
+
+/**
+ * Inviti non accettati né revocati, scaduti compresi. Solo l'admin, solo con il login.
+ * @summary Elenca gli inviti aperti dell'organizzazione attiva
+ */
+export const ListOrganizationInvitesResponseItem = zod.object({
+  "id": zod.number(),
+  "email": zod.string(),
+  "role": zod.enum(['admin', 'member']),
+  "expiresAt": zod.coerce.date(),
+  "expired": zod.boolean(),
+  "createdAt": zod.coerce.date()
+})
+export const ListOrganizationInvitesResponse = zod.array(ListOrganizationInvitesResponseItem)
+
+
+/**
+ * Solo l'admin. Email in minuscolo, scadenza 7 giorni; un invito aperto per la stessa email si rinnova (ruolo e scadenza nuovi). Solo con il login.
+ * @summary Invita un'email nell'organizzazione attiva
+ */
+export const createOrganizationInviteBodyEmailMin = 3;
+export const createOrganizationInviteBodyEmailMax = 254;
+
+
+
+export const CreateOrganizationInviteBody = zod.object({
+  "email": zod.string().min(createOrganizationInviteBodyEmailMin).max(createOrganizationInviteBodyEmailMax),
+  "role": zod.enum(['admin', 'member'])
+})
+
+export const CreateOrganizationInviteResponse = zod.object({
+  "id": zod.number(),
+  "email": zod.string(),
+  "role": zod.enum(['admin', 'member']),
+  "expiresAt": zod.coerce.date(),
+  "expired": zod.boolean(),
+  "createdAt": zod.coerce.date()
+})
+
+
+/**
+ * Solo l'admin. 404 se l'invito non è aperto o non è dell'organizzazione attiva. Solo con il login.
+ * @summary Revoca un invito aperto
+ */
+export const RevokeOrganizationInviteParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const RevokeOrganizationInviteResponse = zod.void()
+
+
+/**
+ * Solo gli amministratori della piattaforma, solo con il login; per tutti gli altri 404. Nome, slug e numero di membri, nessun dato delle organizzazioni.
+ * @summary Elenca le organizzazioni di Botcave
+ */
+export const ListPlatformOrganizationsResponseItem = zod.object({
+  "id": zod.number(),
+  "name": zod.string(),
+  "slug": zod.string(),
+  "memberCount": zod.number(),
+  "createdAt": zod.coerce.date()
+})
+export const ListPlatformOrganizationsResponse = zod.array(ListPlatformOrganizationsResponseItem)
+
+
+/**
+ * Solo gli amministratori della piattaforma (per gli altri 404). L'admin entra subito se ha già un account Botcave, altrimenti riceve un invito di 7 giorni. 409 se lo slug è già usato.
+ * @summary Crea un'organizzazione con il suo primo admin
+ */
+export const createPlatformOrganizationBodyNameMax = 80;
+
+export const createPlatformOrganizationBodySlugRegExp = new RegExp('^[a-z0-9][a-z0-9-]{1,39}$');
+export const createPlatformOrganizationBodyAdminEmailMin = 3;
+export const createPlatformOrganizationBodyAdminEmailMax = 254;
+
+
+
+export const CreatePlatformOrganizationBody = zod.object({
+  "name": zod.string().min(1).max(createPlatformOrganizationBodyNameMax),
+  "slug": zod.string().regex(createPlatformOrganizationBodySlugRegExp),
+  "adminEmail": zod.string().min(createPlatformOrganizationBodyAdminEmailMin).max(createPlatformOrganizationBodyAdminEmailMax)
+})
+
+export const CreatePlatformOrganizationResponse = zod.object({
+  "organization": zod.object({
+  "id": zod.number(),
+  "name": zod.string(),
+  "slug": zod.string(),
+  "memberCount": zod.number(),
+  "createdAt": zod.coerce.date()
+}),
+  "adminInvited": zod.boolean().describe('Vero se il primo admin non aveva un account e ha ricevuto un invito')
+})
+
+
+/**
+ * Solo gli amministratori della piattaforma (per gli altri 404), solo con il login.
+ * @summary Elenca gli amministratori della piattaforma e gli inviti aperti
+ */
+export const ListPlatformAdminsResponse = zod.object({
+  "admins": zod.array(zod.object({
+  "userId": zod.number(),
+  "email": zod.string(),
+  "name": zod.string().nullable()
+})),
+  "invites": zod.array(zod.object({
+  "id": zod.number(),
+  "email": zod.string(),
+  "expiresAt": zod.coerce.date().nullable().describe('Null per gli inviti senza scadenza (semina da ALLOWED_EMAILS)')
+}))
+})
+
+
+/**
+ * Solo gli amministratori della piattaforma (per gli altri 404). Un utente esistente lo diventa subito, altrimenti riceve un invito di 7 giorni.
+ * @summary Aggiunge un amministratore della piattaforma
+ */
+export const addPlatformAdminBodyEmailMin = 3;
+export const addPlatformAdminBodyEmailMax = 254;
+
+
+
+export const AddPlatformAdminBody = zod.object({
+  "email": zod.string().min(addPlatformAdminBodyEmailMin).max(addPlatformAdminBodyEmailMax)
+})
+
+export const AddPlatformAdminResponse = zod.object({
+  "admins": zod.array(zod.object({
+  "userId": zod.number(),
+  "email": zod.string(),
+  "name": zod.string().nullable()
+})),
+  "invites": zod.array(zod.object({
+  "id": zod.number(),
+  "email": zod.string(),
+  "expiresAt": zod.coerce.date().nullable().describe('Null per gli inviti senza scadenza (semina da ALLOWED_EMAILS)')
+}))
+})
+
+
+/**
+ * Solo gli amministratori della piattaforma (per gli altri 404). 409 «la piattaforma deve avere almeno un amministratore» per l'ultimo.
+ * @summary Toglie un amministratore della piattaforma
+ */
+export const RemovePlatformAdminParams = zod.object({
+  "userId": zod.coerce.number()
+})
+
+export const RemovePlatformAdminResponse = zod.void()
+
+
+/**
  * Nodi locali registrati, per nome, con le capacità dichiarate e se sono vivi (comunicato negli ultimi 2 minuti). Solo con il login: con un token risponde 403.
  * @summary Elenca i nodi locali dell'utente
  */

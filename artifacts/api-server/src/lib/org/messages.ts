@@ -8,4 +8,11 @@ export const ORG_MESSAGES = {
   lastAdmin: "l'organizzazione deve avere almeno un admin",
   lastPlatformAdmin: "la piattaforma deve avere almeno un amministratore",
   decideOwnOnly: "ogni voce la decide solo il suo destinatario",
+  notEnabled: "account non abilitato: chiedi un invito",
+  membersAdminOnly: "solo l'admin gestisce membri e inviti",
+  invalidEmail: "email non valida",
+  slugTaken: "slug già usato",
+  memberNotFound: "membro non trovato",
+  inviteNotFound: "invito non trovato",
+  platformAdminNotFound: "amministratore non trovato",
 } as const;

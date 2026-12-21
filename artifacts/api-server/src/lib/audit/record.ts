@@ -19,6 +19,8 @@ export interface AuditInput {
   via: AuditVia;
   tokenId?: number | null;
   ip?: string | null;
+  /** Organizzazione dell'azione; null per le azioni fuori da un'organizzazione (accesso, piattaforma) */
+  organizationId?: number | null;
 }
 
 /** Giorni di conservazione degli eventi */
@@ -63,6 +65,7 @@ export async function recordAudit(input: AuditInput): Promise<void> {
       via: input.via,
       tokenId: input.tokenId ?? null,
       ip: input.ip ? input.ip.slice(0, 64) : null,
+      organizationId: input.organizationId ?? null,
     });
   } catch (err) {
     logger.error(

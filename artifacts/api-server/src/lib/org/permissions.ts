@@ -3,8 +3,6 @@ import type { OrgAction, OrgActor, OrgDecision, OrgObject } from "./types";
 // Funzione pura: nessun DB, nessuna rete. Tabella esplicita (spec §6.2):
 // un'azione non elencata per un tipo, su un oggetto visibile, vale "forbidden".
 
-const CATALOG_TYPES = new Set(["app", "agent", "tool", "skill", "team_template"]);
-
 type Allowed = readonly OrgAction[];
 
 const allow = (list: Allowed, action: OrgAction): OrgDecision =>
@@ -24,10 +22,17 @@ export function can(actor: OrgActor, action: OrgAction, object: OrgObject): OrgD
     case "tool":
     case "skill":
     case "team_template": {
-      if (!CATALOG_TYPES.has(object.type)) return "forbidden";
       if (action === "edit_secrets") return admin && secretsOk ? "allow" : "forbidden";
+      // Avviare una run è uso del catalogo: solo sugli agenti.
+      if (action === "run" && object.type === "agent") return "allow";
       if (admin) return allow(["view", "use", "edit"], action);
       return allow(["view", "use"], action);
+    }
+
+    case "organization": {
+      // Membri, inviti e tetto dell'organizzazione: solo admin.
+      if (action === "manage_members") return admin ? "allow" : "forbidden";
+      return allow(["view"], action);
     }
 
     case "trigger": {
@@ -45,8 +50,8 @@ export function can(actor: OrgActor, action: OrgAction, object: OrgObject): OrgD
         return allow(["view", "edit"], action);
       }
       const guide = object.activatedBy != null && object.activatedBy === me;
-      if (guide) return allow(["view", "edit", "guide", "close"], action);
-      if (admin) return allow(["view", "close"], action);
+      if (guide) return allow(["view", "edit", "guide", "close", "transfer"], action);
+      if (admin) return allow(["view", "close", "transfer"], action);
       return "hidden";
     }
 
@@ -57,6 +62,7 @@ export function can(actor: OrgActor, action: OrgAction, object: OrgObject): OrgD
           object.triggerCreatedBy != null &&
           object.triggerCreatedBy === me);
       if (own) return allow(["view", "guide", "close"], action);
+      // L'admin annulla (close) qualunque run dell'organizzazione, di innesco comprese.
       if (admin) return allow(["view", "close"], action);
       return "hidden";
     }

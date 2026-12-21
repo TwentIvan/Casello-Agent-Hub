@@ -17,7 +17,8 @@ export type OrgAction =
   | "guide"
   | "close"
   | "decide"
-  | "manage_members";
+  | "manage_members"
+  | "transfer";
 
 export type OrgObject =
   | {
@@ -38,6 +39,7 @@ export type OrgObject =
       startedByUserId: number | null;
       triggerCreatedBy: number | null;
     }
+  | { type: "organization"; organizationId: number }
   | { type: "pending_action"; organizationId: number; userId: number }
   | { type: "bug_report"; organizationId: number; teamGuideId: number | null };
 

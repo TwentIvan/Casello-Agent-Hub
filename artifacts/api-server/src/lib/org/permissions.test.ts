@@ -194,9 +194,33 @@ describe("can: segnalazioni dei bug", () => {
 describe("ORG_MESSAGES", () => {
   it("ha i messaggi fissi attesi, senza punti esclamativi", () => {
     expect(ORG_MESSAGES.teamGuide("Anna")).toContain("Anna");
-    for (const k of ["catalogAdminOnly", "secretsConsoleOnly", "notMember", "invited", "lastAdmin", "lastPlatformAdmin"] as const) {
+    for (const k of ["catalogAdminOnly", "secretsConsoleOnly", "notMember", "invited", "lastAdmin", "lastPlatformAdmin", "decideOwnOnly"] as const) {
       expect(ORG_MESSAGES[k]).toBeTruthy();
       expect(ORG_MESSAGES[k]).not.toContain("!");
     }
+  });
+});
+
+describe("can: organizzazione, cessione, run su agente", () => {
+  const org: OrgObject = { type: "organization", organizationId: ORG };
+  it("organizzazione: tutti vedono, solo l'admin gestisce i membri", () => {
+    expect(can(admin, "view", org)).toBe("allow");
+    expect(can(member, "view", org)).toBe("allow");
+    expect(can(admin, "manage_members", org)).toBe("allow");
+    expect(can(member, "manage_members", org)).toBe("forbidden");
+    expect(can(admin, "view", { type: "organization", organizationId: 2 })).toBe("hidden");
+  });
+  it("cessione di squadra attiva: chi guida e admin; altri hidden", () => {
+    const t = (activatedBy: number): OrgObject => ({ type: "team", organizationId: ORG, createdBy: null, activatedBy, status: "active" });
+    expect(can(member, "transfer", t(20))).toBe("allow");
+    expect(can(admin, "transfer", t(other))).toBe("allow");
+    expect(can(member, "transfer", t(other))).toBe("hidden");
+  });
+  it("run: admin e membri avviano un agente; non altri tipi", () => {
+    const agent: OrgObject = { type: "agent", organizationId: ORG };
+    expect(can(admin, "run", agent)).toBe("allow");
+    expect(can(member, "run", agent)).toBe("allow");
+    expect(can(member, "run", { type: "app", organizationId: ORG })).toBe("forbidden");
+    expect(can(member, "run", { type: "agent", organizationId: 2 })).toBe("hidden");
   });
 });

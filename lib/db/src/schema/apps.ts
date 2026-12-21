@@ -2,6 +2,7 @@ import { pgTable, serial, bigint, text, varchar, timestamp, pgEnum, jsonb, integ
 import { createInsertSchema } from "drizzle-zod";
 import { sql } from "drizzle-orm";
 import { z } from "zod/v4";
+import { organizationsTable } from "./organizations";
 
 export const appStatusEnum = pgEnum("app_status", ["active", "inactive"]);
 
@@ -71,6 +72,8 @@ export const appsTable = pgTable(
     // Pagine dell'app ospite viste dal plugin (setContext)
     embedPagesSeen: jsonb("embed_pages_seen").$type<string[]>().notNull().default([]),
     status: appStatusEnum("status").notNull().default("active"),
+    // Organizzazione proprietaria (null solo prima dello script -post della migrazione)
+    organizationId: integer("organization_id").references(() => organizationsTable.id, { onDelete: "restrict" }),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },

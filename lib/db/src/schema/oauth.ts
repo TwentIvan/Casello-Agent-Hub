@@ -1,6 +1,7 @@
 import { pgTable, serial, integer, text, timestamp, jsonb, pgEnum, uniqueIndex, index } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { usersTable } from "./users";
+import { organizationsTable } from "./organizations";
 
 export const oauthClientKindEnum = pgEnum("oauth_client_kind", ["dcr", "metadata", "embed"]);
 export const oauthTokenKindEnum = pgEnum("oauth_token_kind", ["access", "refresh"]);
@@ -28,6 +29,8 @@ export const oauthGrantsTable = pgTable(
     clientRowId: integer("client_id")
       .notNull()
       .references(() => oauthClientsTable.id, { onDelete: "cascade" }),
+    // Organizzazione a cui il collegamento è legato
+    organizationId: integer("organization_id").references(() => organizationsTable.id, { onDelete: "restrict" }),
     scopes: jsonb("scopes").$type<string[]>().notNull(),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     lastUsedAt: timestamp("last_used_at"),

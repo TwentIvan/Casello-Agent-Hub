@@ -2,6 +2,7 @@ import { pgTable, serial, integer, text, timestamp, pgEnum, jsonb, uniqueIndex, 
 import { sql } from "drizzle-orm";
 import { appsTable } from "./apps";
 import { aiModelsTable } from "./ai-models";
+import { organizationsTable } from "./organizations";
 
 export const analysisStatusEnum = pgEnum("analysis_status", [
   "queued",
@@ -62,6 +63,8 @@ export const analysesTable = pgTable(
     mode: analysisModeEnum("mode").notNull().default("full"),
     // Giro del ciclo di evoluzione che l'ha avviata (collegamento senza FK nello schema per evitare l'import circolare: la FK sta nel DB)
     evolutionRoundId: integer("evolution_round_id"),
+    // Copia dell'organizzazione dell'App, scritta alla creazione
+    organizationId: integer("organization_id").references(() => organizationsTable.id, { onDelete: "restrict" }),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     finishedAt: timestamp("finished_at"),
   },

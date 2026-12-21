@@ -153,7 +153,7 @@ export async function createSkill(
       await tx.insert(skillVersionsTable).values({ skillId: skill!.id, version: 1, content: input.content, toolHints });
     });
   } catch (err) {
-    if (isUniqueViolation(err, "skills_code_unique")) {
+    if (isUniqueViolation(err, ["skills_code_unique", "skills_org_code_unique"])) {
       throw new SkillError(409, SKILL_MESSAGES.duplicateCode);
     }
     throw err;

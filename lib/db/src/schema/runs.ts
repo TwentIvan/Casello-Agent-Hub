@@ -4,6 +4,9 @@ import { z } from "zod/v4";
 import { agentsTable } from "./agents";
 import { aiModelsTable } from "./ai-models";
 import { agentTriggersTable } from "./agent-triggers";
+import { apiTokensTable } from "./api-tokens";
+import { usersTable } from "./users";
+import { organizationsTable } from "./organizations";
 
 /** Azione `ui` di una run in attesa del client (`runs.client_action`). */
 export interface ClientActionRow {
@@ -59,6 +62,11 @@ export const runsTable = pgTable(
     clientTools: boolean("client_tools").notNull().default(false),
     // Azione `ui` in attesa del client, con l'esito quando arriva; null fuori dall'attesa
     clientAction: jsonb("client_action").$type<ClientActionRow>(),
+    // Copia dell'organizzazione dell'App dell'agente, scritta alla creazione
+    organizationId: integer("organization_id").references(() => organizationsTable.id, { onDelete: "restrict" }),
+    // Chi ha avviato la run: utente (sessione o innesco) e token personale
+    startedByUserId: integer("started_by_user_id").references(() => usersTable.id, { onDelete: "set null" }),
+    startedByTokenId: integer("started_by_token_id").references(() => apiTokensTable.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     // Inizio dell'esecuzione (`pending` → `running`): da qui conta l'età della pulizia del lavoro interrotto; null prima del 2026-12-22
     startedAt: timestamp("started_at"),

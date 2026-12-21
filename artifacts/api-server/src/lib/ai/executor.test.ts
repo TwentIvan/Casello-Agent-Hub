@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { APIConnectionError, APIConnectionTimeoutError, APIError, APIUserAbortError } from "openai";
 import type { ChatCompletionTool } from "openai/resources/chat/completions";
 import { eq, inArray } from "drizzle-orm";
-import { db, pool, aiAccountsTable, aiModelsTable, nodesTable, providersTable, usersTable } from "@workspace/db";
+import { db, pool, aiAccountsTable, aiModelsTable, nodesTable, organizationsTable, providersTable, usersTable } from "@workspace/db";
 import { ensureProviderRegistry } from "../catalog/provider-registry";
 import { allowTestLoopback, FAKE_PROVIDER_ERROR_TEXT, startFakeProvider, type FakeProvider } from "../../../test/fake-provider";
 import { encryptSecret } from "../secrets";
@@ -74,10 +74,18 @@ interface AccountOpts {
 async function seed(o: AccountOpts = {}): Promise<{ accountId: number; aiModelId: number }> {
   const provider = o.provider ?? "custom";
   if (provider === LEGACY_GATEWAY_PROVIDER) await ensureLegacyGatewayProvider();
+  const userId = o.userId === undefined ? alice : o.userId;
+  // Senza utente l'account è dell'organizzazione (vincolo ai_accounts_owner_check), salvo il vecchio gateway
+  let organizationId: number | undefined;
+  if (userId === null && provider !== LEGACY_GATEWAY_PROVIDER) {
+    const [org] = await db.insert(organizationsTable).values({ name: "Org", slug: `org-${Math.random().toString(36).slice(2, 8)}` }).returning();
+    organizationId = org!.id;
+  }
   const [acc] = await db
     .insert(aiAccountsTable)
     .values({
-      userId: o.userId === undefined ? alice : o.userId,
+      userId,
+      organizationId,
       name: "acc",
       provider,
       baseUrl: o.baseUrl ?? fake.baseUrl,

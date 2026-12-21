@@ -7,6 +7,7 @@ import {
   pool,
   agentsTable,
   aiAccountsTable,
+  organizationsTable,
   aiModelsTable,
   analysesTable,
   planConversationsTable,
@@ -52,12 +53,20 @@ async function devUserId(): Promise<number> {
   return u!.id;
 }
 
+async function newOrganization(name: string): Promise<number> {
+  const [org] = await db.insert(organizationsTable).values({ name, slug: `org-${name}-${Math.random().toString(36).slice(2, 8)}` }).returning();
+  return org!.id;
+}
+
 /** Account verso il finto provider (null = account di sistema), con un modello prezzato. */
 async function modelOf(userId: number | null, name: string) {
+  // Un account senza utente è dell'organizzazione (vincolo ai_accounts_owner_check)
+  const organizationId = userId === null ? await newOrganization(name) : undefined;
   const [account] = await db
     .insert(aiAccountsTable)
     .values({
       userId,
+      organizationId,
       name,
       provider: "custom",
       baseUrl: fake.baseUrl,

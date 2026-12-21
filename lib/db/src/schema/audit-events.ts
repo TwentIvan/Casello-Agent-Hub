@@ -1,5 +1,6 @@
 import { pgTable, serial, integer, varchar, jsonb, timestamp, index } from "drizzle-orm/pg-core";
 import { usersTable } from "./users";
+import { organizationsTable } from "./organizations";
 
 // Registro delle azioni (issue #115): chi ha fatto cosa e quando sulle operazioni sensibili (approvazioni, conferme,
 // token, segreti, account AI, nodi, accessi). Una riga per evento riuscito; mai segreti, token, argomenti o testi
@@ -22,6 +23,8 @@ export const auditEventsTable = pgTable(
     via: varchar("via", { length: 20 }).notNull(),
     tokenId: integer("token_id"),
     ip: varchar("ip", { length: 64 }),
+    // Organizzazione in cui è avvenuta l'azione (null per le azioni fuori da un'organizzazione)
+    organizationId: integer("organization_id").references(() => organizationsTable.id, { onDelete: "restrict" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

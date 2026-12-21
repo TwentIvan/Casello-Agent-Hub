@@ -1,5 +1,6 @@
 import { pgTable, serial, integer, text, timestamp, boolean, jsonb, unique, uniqueIndex } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
+import { organizationsTable } from "./organizations";
 
 /** Relazione tra due ruoli: `from` può contattare `to` (`full` consultazioni e messaggi, `notes` solo messaggi). */
 export type RoleLinkData = { from: string; to: string; mode: "full" | "notes" };
@@ -13,12 +14,14 @@ export const teamTemplatesTable = pgTable(
     description: text("description").notNull().default(""),
     version: integer("version").notNull().default(1),
     archived: boolean("archived").notNull().default(false),
+    // Organizzazione proprietaria (null solo prima dello script -post della migrazione)
+    organizationId: integer("organization_id").references(() => organizationsTable.id, { onDelete: "restrict" }),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (table) => [
-    uniqueIndex("team_templates_name_active_unique")
-      .on(table.name)
+    uniqueIndex("team_templates_org_name_active_unique")
+      .on(sql`coalesce(${table.organizationId}, 0)`, table.name)
       .where(sql`${table.archived} = false`),
   ],
 );

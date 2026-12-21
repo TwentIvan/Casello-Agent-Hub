@@ -21,6 +21,9 @@ import type { Executor, SkillKind } from "./skills";
 // crea la versione successiva (le precedenti restano leggibili). Le letture arricchiscono i ruoli con i
 // nomi di strumenti, skill e modelli (`describeRoles`, usata anche dalle istanze).
 
+// Indice del nome unico tra i non archiviati: il vecchio (solo nome, tolto dallo script -post delle organizzazioni) e quello per organizzazione
+const TEMPLATE_NAME_INDEXES = ["team_templates_name_active_unique", "team_templates_org_name_active_unique"];
+
 export const TEMPLATE_MESSAGES = {
   notFound: "modello non trovato",
   versionNotFound: "versione non trovata",
@@ -203,7 +206,7 @@ export async function insertTemplateUnchecked(input: TemplateInput, executor: Ex
       return row!.id;
     });
   } catch (err) {
-    if (isUniqueViolation(err, "team_templates_name_active_unique")) {
+    if (isUniqueViolation(err, TEMPLATE_NAME_INDEXES)) {
       throw new TemplateError(409, TEMPLATE_MESSAGES.duplicateName);
     }
     throw err;
@@ -235,7 +238,7 @@ export async function appendTemplateVersionUnchecked(id: number, input: Template
       return version;
     });
   } catch (err) {
-    if (isUniqueViolation(err, "team_templates_name_active_unique")) {
+    if (isUniqueViolation(err, TEMPLATE_NAME_INDEXES)) {
       throw new TemplateError(409, TEMPLATE_MESSAGES.duplicateName);
     }
     throw err;

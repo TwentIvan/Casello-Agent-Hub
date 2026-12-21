@@ -3,6 +3,7 @@ import { appsTable } from "./apps";
 import { runsTable } from "./runs";
 import { pendingActionsTable } from "./pending-actions";
 import { teamInstancesTable } from "./team-instances";
+import { organizationsTable } from "./organizations";
 
 export const bugReportStatusEnum = pgEnum("bug_report_status", [
   "received",
@@ -64,6 +65,8 @@ export const bugReportsTable = pgTable(
     prUrl: text("pr_url"),
     reporterSeenAt: timestamp("reporter_seen_at"),
     statusChangedAt: timestamp("status_changed_at").notNull().defaultNow(),
+    // Copia dell'organizzazione dell'App, scritta alla creazione
+    organizationId: integer("organization_id").references(() => organizationsTable.id, { onDelete: "restrict" }),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },

@@ -10,7 +10,7 @@ import type { HttpDefinition } from "../src/lib/tools/types";
 
 // lib/auth legge la configurazione del login all'import: senza variabili si importa con AUTH_DISABLED, come gli altri test
 process.env.AUTH_DISABLED ??= "true";
-const { AGENT_DENIED_ROUTES } = await import("../src/lib/auth");
+const { AGENT_ALLOWED_WRITES, AGENT_DENIED_ROUTES, hasScopeFor } = await import("../src/lib/auth");
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 
@@ -145,6 +145,37 @@ describe("catalogo dei tool di Botcave come App di sé stesso", () => {
       expect(AGENT_DENIED_ROUTES.some((r) => r.method === method && r.path.test(probe)), `${method} ${probe}`).toBe(false);
     }
     expect(excludedReason(method, path)).toBeNull();
+  });
+
+  // Ambito `agent` come elenco di permessi (revisione I1): ogni tool attivo del catalogo è coperto, i disattivati no, e
+  // nessun permesso resta senza un tool. Un tool nuovo nel catalogo senza permesso fa fallire questo test.
+  describe("permessi dell'ambito agent", () => {
+    const probe = (t: CatalogTool) => apiPath(t).replace(/\{[^{}]+\}/g, "1");
+
+    it.each(catalog.filter((t) => t.status === "active").map((t) => [t.name, t] as const))("%s è ammesso", (_name, t) => {
+      expect(hasScopeFor(t.definition.method, probe(t), ["agent"]), `${t.definition.method} ${probe(t)}`).toBe(true);
+    });
+
+    it.each(catalog.filter((t) => t.status !== "active").map((t) => [t.name, t] as const))("%s (disattivato) non è ammesso", (_name, t) => {
+      expect(hasScopeFor(t.definition.method, probe(t), ["agent"])).toBe(false);
+    });
+
+    it("ogni permesso nomina tool attivi del catalogo con il suo metodo e un percorso che li riconosce", () => {
+      const byName = new Map(catalog.map((t) => [t.name, t]));
+      for (const rule of AGENT_ALLOWED_WRITES) {
+        for (const name of rule.tools) {
+          const tool = byName.get(name);
+          expect(tool, name).toBeDefined();
+          expect(tool!.status, name).toBe("active");
+          expect(tool!.definition.method, name).toBe(rule.method);
+          expect(rule.path.test(probe(tool!)), name).toBe(true);
+        }
+      }
+      // Ogni scrittura attiva del catalogo ha il suo permesso, con il nome
+      const named = new Set(AGENT_ALLOWED_WRITES.flatMap((r) => [...r.tools]));
+      const writes = catalog.filter((t) => t.status === "active" && t.definition.method !== "GET").map((t) => t.name);
+      expect(writes.filter((n) => !named.has(n))).toEqual([]);
+    });
   });
 
   it("trigger_run non passa il token dell'utente", () => {

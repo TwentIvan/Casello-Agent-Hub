@@ -2842,7 +2842,7 @@ export const getGetNodePairingUrl = (code: string,) => {
 }
 
 /**
- * Il codice si accetta con o senza trattino e in minuscolo. Sconosciuta, scaduta o già decisa: 404. Solo con il login.
+ * Il codice si accetta con o senza trattino e in minuscolo. Sconosciuta, scaduta o già decisa: 404. Solo con il login. Restituisce anche l'IP abbreviato e l'ora della richiesta, da confrontare con il Mac che si sta collegando: il nome del dispositivo lo sceglie chi avvia l'abbinamento.
  * @summary Dati di una richiesta di collegamento
  */
 export const getNodePairing = async (code: string, options?: RequestInit): Promise<NodePairingInfo> => {

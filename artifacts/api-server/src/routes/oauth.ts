@@ -145,6 +145,8 @@ export function oauthRouter(): IRouter {
       try {
         res.redirect(await approve(userId, params));
       } catch (err) {
+        // Client documento non più valido al consenso (si salva solo ora): pagina d'errore, mai un redirect
+        if (handleAuthorizeError(err, res)) return;
         // Due consensi insieme per lo stesso client e utente: l'indice unico lascia passare solo il primo
         if (!isUniqueViolation(err)) throw err;
         sendPage(res, 400, errorPage(EXPIRED_MESSAGE));

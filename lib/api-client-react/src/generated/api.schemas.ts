@@ -4300,8 +4300,12 @@ export interface NodePairingResult {
 }
 
 export interface NodePairingInfo {
+  /** Nome dichiarato dal Mac che ha chiesto il collegamento (non verificato) */
   deviceName: string;
   version: string;
+  /** Indirizzo da cui è partita la richiesta, abbreviato (IPv4 all'/24, IPv6 all'/48); null se non noto */
+  requestIp: string | null;
+  /** Ora della richiesta */
   createdAt: string;
   expiresAt: string;
 }

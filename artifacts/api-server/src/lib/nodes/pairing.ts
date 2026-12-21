@@ -165,14 +165,19 @@ async function findOpen(userCode: string, now: Date): Promise<NodePairing> {
 export interface PairingInfo {
   deviceName: string;
   version: string;
+  /** IP abbreviato da cui è partita la richiesta: il nome del dispositivo lo sceglie chi avvia, l'indirizzo no. */
+  requestIp: string | null;
   createdAt: Date;
   expiresAt: Date;
 }
 
-/** Dati della richiesta per la pagina di conferma (a qualunque utente con il login: il codice è il segreto). */
+/**
+ * Dati della richiesta per la pagina di conferma (a qualunque utente con il login: il codice è il segreto). Con nome,
+ * IP abbreviato e ora l'utente riconosce una richiesta avviata da un estraneo con il nome di un suo Mac.
+ */
 export async function getPairing(_userId: number, userCode: string, now: Date = new Date()): Promise<PairingInfo> {
   const row = await findOpen(userCode, now);
-  return { deviceName: row.deviceName, version: row.version, createdAt: row.createdAt, expiresAt: row.expiresAt };
+  return { deviceName: row.deviceName, version: row.version, requestIp: row.requestIp, createdAt: row.createdAt, expiresAt: row.expiresAt };
 }
 
 /** Conta un approvazione fallita: alla quinta la richiesta scade. */

@@ -214,8 +214,19 @@ async function fetchClientDocument(
   return { name, redirectUris: kept };
 }
 
-/** Trova il client: riga `dcr`, oppure documento del client per un `client_id` https (salvato e riscaricato dopo 24 ore). */
-export async function resolveClient(clientId: string, download: DocumentDownloader = downloadClientDocument): Promise<OAuthClient | null> {
+/**
+ * Client risolto. `id` null: documento del client scaricato e valido ma non ancora salvato (si salva solo al consenso,
+ * con `saveDocumentClient`).
+ */
+export type ResolvedClient = Pick<OAuthClient, "clientId" | "kind" | "name" | "redirectUris" | "metadataFetchedAt"> & { id: number | null };
+
+/**
+ * Trova il client senza scrivere nulla: riga `dcr` o `embed`, oppure documento del client per un `client_id` https
+ * (riga salvata da meno di 24 ore, altrimenti riscaricato). Un documento riscaricato torna con i dati freschi e l'id della
+ * riga se c'è (null se non c'è): si salva solo al consenso, così aprire la pagina di consenso non riempie il tetto dei
+ * 1 000 client.
+ */
+export async function resolveClient(clientId: string, download: DocumentDownloader = downloadClientDocument): Promise<ResolvedClient | null> {
   try {
     // Client del plugin incorporabile: mai un documento da scaricare, vale solo se l'origine è ancora in elenco.
     if (clientId.startsWith("embed:")) {
@@ -227,23 +238,34 @@ export async function resolveClient(clientId: string, download: DocumentDownload
     const [row] = await db.select().from(oauthClientsTable).where(eq(oauthClientsTable.clientId, clientId));
     if (row?.kind === "dcr") return row;
     if (!clientId.startsWith("https://")) return null;
-    if (row?.metadataFetchedAt && Date.now() - row.metadataFetchedAt.getTime() < DOC_TTL_MS) return row;
+    if (row?.kind === "metadata" && row.metadataFetchedAt && Date.now() - row.metadataFetchedAt.getTime() < DOC_TTL_MS) return row;
 
+    // Tetto controllato anche senza salvare: un documento nuovo che non si potrebbe salvare non arriva al consenso.
     if (!row && !isClaudeDocumentId(clientId) && (await countClients()) >= MAX_CLIENTS) return null;
     const doc = await fetchClientDocument(clientId, download);
     if (!doc) return null;
-    const now = new Date();
-    const [saved] = await db
-      .insert(oauthClientsTable)
-      .values({ clientId, kind: "metadata", name: doc.name, redirectUris: doc.redirectUris, metadataFetchedAt: now })
-      .onConflictDoUpdate({
-        target: oauthClientsTable.clientId,
-        set: { name: doc.name, redirectUris: doc.redirectUris, metadataFetchedAt: now },
-      })
-      .returning();
-    return saved ?? null;
+    return { id: row?.id ?? null, clientId, kind: "metadata", name: doc.name, redirectUris: doc.redirectUris, metadataFetchedAt: new Date() };
   } catch (err) {
     logger.warn({ errName: err instanceof Error ? err.name : "unknown" }, "Client OAuth non risolto");
     return null;
   }
+}
+
+/**
+ * Salva (o aggiorna) la riga di un client documento già risolto e validato: si chiama solo al consenso dell'utente.
+ * Tetto dei 1 000 client ricontrollato per una riga nuova (esclusi i documenti di claude.ai / claude.com): pieno → null.
+ */
+export async function saveDocumentClient(client: ResolvedClient): Promise<OAuthClient | null> {
+  if (client.kind !== "metadata") return null;
+  const fetchedAt = client.metadataFetchedAt ?? new Date();
+  if (client.id === null && !isClaudeDocumentId(client.clientId) && (await countClients()) >= MAX_CLIENTS) return null;
+  const [saved] = await db
+    .insert(oauthClientsTable)
+    .values({ clientId: client.clientId, kind: "metadata", name: client.name, redirectUris: client.redirectUris, metadataFetchedAt: fetchedAt })
+    .onConflictDoUpdate({
+      target: oauthClientsTable.clientId,
+      set: { name: client.name, redirectUris: client.redirectUris, metadataFetchedAt: fetchedAt },
+    })
+    .returning();
+  return saved?.kind === "metadata" ? saved : null;
 }

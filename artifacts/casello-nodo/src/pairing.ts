@@ -44,7 +44,7 @@ export async function runPairing(d: PairingDeps): Promise<{ token: string; nodeI
   const deadline = now().getTime() + ttl + PAIRING_GRACE_MS;
   await d.openUrl(`${d.caselloUrl}/nodes/pair?code=${encodeURIComponent(started.userCode)}`);
   await d.dialogs
-    .notify("Botcave Nodo", `Codice di collegamento ${started.userCode}: conferma nel browser che si è appena aperto.`)
+    .notify("Botcave Nodo", `Codice di collegamento ${started.userCode}: scrivilo nella pagina di Botcave che si è appena aperta.`)
     .catch(() => {});
   const fail = async (): Promise<never> => {
     await d.dialogs.alert(PAIRING_FAILED_TEXT).catch(() => {});

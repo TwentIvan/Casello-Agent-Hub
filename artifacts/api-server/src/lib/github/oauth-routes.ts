@@ -135,6 +135,7 @@ export function githubAuthRouter(cfg: GithubConfig, opts: { publicAppUrl: string
           }
           req.session.userId = dbUser.id;
           req.session.user = user;
+          req.session.loginAt = Date.now();
           void recordAudit({ userId: dbUser.id, action: "auth.login", objectType: null, detail: { provider: "github" }, via: "session", ip: req.ip ?? null });
           req.session.save(() => res.redirect(pending.returnTo));
         });

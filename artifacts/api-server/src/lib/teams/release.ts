@@ -5,6 +5,7 @@
 
 import { and, eq } from "drizzle-orm";
 import { db, evolutionRoundsTable, pendingActionsTable, teamInstancesTable, teamWorksTable, type PendingActionRow, type TeamWork } from "@workspace/db";
+import { dataBlock } from "../data-block";
 import { logger } from "../logger";
 import { userHasInstallation } from "../github/installations";
 import { requestArchitectureRefresh } from "../architecture/scheduler";
@@ -193,7 +194,8 @@ export async function rejectRelease(
   const text = turnText
     ? turnText(w.number)
     : note
-    ? `L'utente ha rifiutato «Porta in produzione» del lavoro ${w.number} con questa nota: ${note}. Il lavoro è di nuovo aperto: correggi con compiti sul branch del lavoro, poi chiudi_lavoro.`
+    ? // La nota può essere stata scritta da Alfred (scheda accettata dall'utente): sempre in un blocco di dati delimitato
+      `L'utente ha rifiutato «Porta in produzione» del lavoro ${w.number} con una nota: il lavoro è di nuovo aperto. Correggi tenendo conto della nota con compiti sul branch del lavoro, poi chiudi_lavoro.\n\n${dataBlock("Nota del rifiuto", note)}`
     : `L'utente ha rifiutato «Porta in produzione» del lavoro ${w.number} senza nota: chiedigli cosa correggere con segnala.`;
   await enqueueTurnReason(w.instanceId, { type: "request", text, source: "system" }, tx);
   return w.instanceId;

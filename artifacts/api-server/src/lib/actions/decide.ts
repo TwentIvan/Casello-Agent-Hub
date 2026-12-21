@@ -6,6 +6,7 @@ import { decryptSecret } from "../secrets";
 import { loadAppConnection, resolveCompositeTools, toCatalogTool } from "../tools/catalog";
 import { executeTool, redact } from "../tools/executor";
 import { effectiveLevel } from "../tools/levels";
+import { sensitiveArgValues } from "../tools/sensitive";
 import { approveMerge, notifyMergeRejected } from "../code-writer/merge";
 import { approveBug, lockBugReportFor, rejectBug } from "../bugs/approval";
 import { decidePlanItem } from "../teams/plan-decisions";
@@ -34,30 +35,12 @@ export const ACTION_MESSAGES = {
 
 const fail = (status: 400 | 404 | 409 | 500, message: string): DecideResult => ({ ok: false, status, message });
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** Tutti i valori scalari contenuti in `value`, come testo. */
-function collectScalars(value: unknown, out: string[]): void {
-  if (Array.isArray(value)) for (const v of value) collectScalars(v, out);
-  else if (isPlainObject(value)) for (const v of Object.values(value)) collectScalars(v, out);
-  else if (value !== null && value !== undefined) out.push(String(value));
-}
-
-/** Valori degli argomenti marcati `x-sensitive` nello schema (anche annidati), come testo. */
+/**
+ * Valori degli argomenti marcati `x-sensitive` nello schema (anche annidati, dentro array e schemi composti), come testo:
+ * stesse regole dell'oscuramento di `lib/tools/sensitive.ts`.
+ */
 export function sensitiveValues(schema: unknown, args: unknown, out: string[] = []): string[] {
-  if (!isPlainObject(schema)) return out;
-  if (schema["x-sensitive"] === true) {
-    collectScalars(args, out);
-    return out;
-  }
-  const props = schema["properties"];
-  if (!isPlainObject(props) || !isPlainObject(args)) return out;
-  for (const [key, sub] of Object.entries(props)) {
-    if (Object.hasOwn(args, key)) sensitiveValues(sub, args[key], out);
-  }
-  return out;
+  return sensitiveArgValues(schema, args, out);
 }
 
 async function finish(id: number, set: { status: "done" | "failed"; result?: string | null; errorMessage?: string | null }) {

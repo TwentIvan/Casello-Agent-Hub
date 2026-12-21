@@ -110,7 +110,8 @@ describe("abbinamento dei nodi", () => {
     for (const code of [p.userCode, p.userCode.replace("-", ""), p.userCode.toLowerCase()]) {
       const res = await api("GET", `/account/node-pairings/${code}`);
       expect(res.status, code).toBe(200);
-      expect(res.json).toMatchObject({ deviceName: "MacBook di Ivan", version: "0.3.0" });
+      // IP abbreviato e ora della richiesta: l'utente li confronta con il Mac che ha davanti
+      expect(res.json).toMatchObject({ deviceName: "MacBook di Ivan", version: "0.3.0", requestIp: "203.0.113.0/24" });
       expect(typeof res.json.createdAt).toBe("string");
     }
     const { token } = await createApiToken(await devUserId(), "Script", 30, ["api:write"]);
@@ -269,6 +270,22 @@ describe("abbinamento dei nodi", () => {
     expect(row!.status).toBe("expired");
     expect((await api("POST", `/account/node-pairings/${p.userCode}/approve`, { body: { name: "Mac" } })).status).toBe(404);
     expect((await poll(p)).status).toBe(410);
+  });
+
+  it("poll con un pairingId diverso a ogni richiesta: il limite per IP (60 al minuto) scatta comunque", async () => {
+    for (let i = 0; i < 60; i++) {
+      const res = await poll({ pairingId: crypto.randomUUID(), pollSecret: "x".repeat(43) });
+      expect(res.status, `poll ${i + 1}`).toBe(410);
+    }
+    const last = await poll({ pairingId: crypto.randomUUID(), pollSecret: "x".repeat(43) });
+    expect(last.status).toBe(429);
+  });
+
+  it("GET senza indirizzo noto: requestIp null", async () => {
+    const p = await pairing.startPairing({ deviceName: "Mac", version: "0.3.0" });
+    const res = await api("GET", `/account/node-pairings/${p.userCode}`);
+    expect(res.status).toBe(200);
+    expect(res.json.requestIp).toBeNull();
   });
 
   it("l'11ª start dallo stesso IP in un minuto → 429", async () => {

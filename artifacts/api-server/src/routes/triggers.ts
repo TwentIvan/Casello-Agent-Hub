@@ -30,7 +30,7 @@ import {
   ListTriggerRunsParams,
   ListTriggerRunsResponse,
 } from "@workspace/api-zod";
-import { currentUserId, sessionOnly } from "../lib/auth";
+import { TOKEN_MESSAGES, currentUserId, sessionOnly } from "../lib/auth";
 import { TRIGGER_MESSAGES } from "../lib/triggers/messages";
 import {
   createTrigger,
@@ -87,6 +87,12 @@ export function createTriggersRouter(): IRouter {
   router.post("/agents/:id/triggers", async (req, res) => {
     const { id } = parseRequest(CreateAgentTriggerParams, req.params);
     const body = parseRequest(CreateAgentTriggerBody, req.body);
+    // Ambito agent (Responsabile di Botcave): solo inneschi di sorveglianza, come lo strumento create_trigger del catalogo.
+    // Un webhook riporterebbe nella risposta l'indirizzo con il segreto, una run programmata avvierebbe run senza nessuno.
+    if (req.auth?.kind === "token" && req.auth.scopes.includes("agent") && body.kind !== "poll") {
+      res.status(403).json({ error: TOKEN_MESSAGES.scope });
+      return;
+    }
     const result = await createTrigger(id, currentUserId(req), body);
     if (sendFailure(res, result)) return;
     const { trigger, webhookUrl } = result.value;

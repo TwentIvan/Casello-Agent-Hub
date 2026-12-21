@@ -1,4 +1,5 @@
 import { and, desc, eq, gte, inArray, isNotNull, ne, or } from "drizzle-orm";
+import { dataBlock } from "../data-block";
 import { hasMissingPull } from "../code-writer/missing-pulls";
 import { WORK_MESSAGES, WorkError, closeWork as closeTeamWork, codeQueueBlock, ensureWorkForCodeTask, getOpenWork, isLegacyCodeTask, releaseBlockReason, roleWritesCode, workPullPending, workSummary, writerTaskActive, type WorkSummary } from "./works";
 import { codeErrorMessage } from "../code-writer/session";
@@ -804,16 +805,20 @@ async function readOutcome(ctx: LeadContext, args: Record<string, unknown>): Pro
     text: m.text.slice(0, 500),
     answer: m.answer === null ? null : m.answer.slice(0, 1_000),
   }));
+  // Esito, dettaglio e scambi li scrive un ruolo (o Claude Code sul Mac): sempre in un blocco di dati delimitato
   return done(
-    JSON.stringify({
-      taskId: row.planTaskId,
-      roleKey: row.roleKey,
-      status: row.status,
-      outcome: row.outcome,
-      detail: row.detail === null ? null : row.detail.slice(0, MAX_RESULT_DETAIL),
-      error: row.error,
-      ...(colleagues.length > 0 ? { colleagues } : {}),
-    }),
+    dataBlock(
+      `Esito dell'ultima esecuzione del compito ${row.planTaskId}`,
+      JSON.stringify({
+        taskId: row.planTaskId,
+        roleKey: row.roleKey,
+        status: row.status,
+        outcome: row.outcome,
+        detail: row.detail === null ? null : row.detail.slice(0, MAX_RESULT_DETAIL),
+        error: row.error,
+        ...(colleagues.length > 0 ? { colleagues } : {}),
+      }),
+    ),
   );
 }
 

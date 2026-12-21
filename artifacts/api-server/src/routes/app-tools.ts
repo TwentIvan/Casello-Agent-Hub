@@ -15,7 +15,7 @@ import {
   RefreshAppMcpToolsResponse,
 } from "@workspace/api-zod";
 import { TOOL_NAME, checkParamsSchema, checkPathPlaceholders, parseDefinition } from "../lib/tools/definition";
-import { isValidOverride, type ToolLevel } from "../lib/tools/levels";
+import { TOOL_LEVELS, effectiveLevel, isValidOverride, type ToolLevel } from "../lib/tools/levels";
 import type { HttpDefinition, ToolKind } from "../lib/tools/types";
 import { isForeignKeyViolation, isUniqueViolation } from "../lib/pg-errors";
 import { loadAppConnection } from "../lib/tools/catalog";
@@ -36,6 +36,7 @@ const router: IRouter = Router();
 const DEFAULT_PARAMS_SCHEMA = { type: "object", properties: {} };
 const OVERRIDE_ONLY_RAISES = "il livello può solo essere alzato";
 const MCP_LEVEL_READ_ONLY = "il livello dei tool MCP è dichiarato dal servizio";
+export const LEVEL_DOWN_ONLY_FROM_CONSOLE = "il livello di un tool si abbassa solo dalla console";
 const DUPLICATE_NAME = "Esiste già uno strumento con questo nome nell'app";
 
 /** Errore di validazione in italiano, o null se nome, definizione e schema sono coerenti. */
@@ -61,6 +62,18 @@ function validateLevels(
   const declared = body.level ?? current?.level ?? "L2";
   const override = body.levelOverride !== undefined ? body.levelOverride : (current?.levelOverride ?? null);
   return isValidOverride(declared, override) ? null : OVERRIDE_ONLY_RAISES;
+}
+
+/**
+ * Vero se la modifica abbassa il livello dichiarato o quello effettivo rispetto ai valori salvati: togliere o abbassare
+ * una deroga che alza il livello conta come abbassare.
+ */
+function isLowered(
+  current: { level: ToolLevel; levelOverride: ToolLevel | null },
+  next: { level: ToolLevel; levelOverride: ToolLevel | null },
+): boolean {
+  const rank = (level: ToolLevel) => TOOL_LEVELS.indexOf(level);
+  return rank(next.level) < rank(current.level) || rank(effectiveLevel(next)) < rank(effectiveLevel(current));
 }
 
 async function appExists(id: number): Promise<boolean> {
@@ -150,6 +163,17 @@ router.patch("/apps/:id/tools/:toolId", async (req, res) => {
   if (error) {
     res.status(400).json({ error });
     return;
+  }
+  // Con un token (agente di Botcave, script, pannello) il livello non scende: abbassarlo toglierebbe la conferma alle
+  // scritture del tool. Alzare è sempre ammesso; abbassare solo dalla console (sessione)
+  if (req.auth?.kind !== "session") {
+    const next = toMcp
+      ? { level: "L2" as const, levelOverride: body.levelOverride ?? null }
+      : { level: body.level ?? current.level, levelOverride: body.levelOverride !== undefined ? body.levelOverride : current.levelOverride };
+    if (isLowered(current, next)) {
+      res.status(403).json({ error: LEVEL_DOWN_ONLY_FROM_CONSOLE });
+      return;
+    }
   }
 
   try {

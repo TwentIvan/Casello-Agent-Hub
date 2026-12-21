@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
-import { agentsTable, aiAccountsTable, aiModelsTable, apiTokensTable, appsTable, db, pool, usersTable } from "@workspace/db";
+import { agentsTable, aiAccountsTable, aiModelsTable, apiTokensTable, appToolsTable, appsTable, db, pool, usersTable } from "@workspace/db";
 import { encryptSecret } from "../lib/secrets";
 import { startFakeGithub, type FakeGithub } from "../../test/fake-github";
 import type { TokenScope } from "../lib/api-tokens";
@@ -388,6 +388,108 @@ describe("token personali su /api", () => {
   });
 });
 
+describe("livello dei tool e freni degli agenti: si allentano solo dalla console", () => {
+  const LEVEL_DOWN = "il livello di un tool si abbassa solo dalla console";
+  const CONFIRM_OFF = "la conferma delle scritture di un agente si spegne solo dalla console";
+  const BUDGET_UP = "il tetto di spesa di un agente si alza o si toglie solo dalla console";
+
+  async function toolOf(level: "L0" | "L1" | "L2" | "L3", levelOverride: "L0" | "L1" | "L2" | "L3" | null = null) {
+    const [app] = await db.insert(appsTable).values({ name: "Hub", slug: `hub-${Math.random().toString(36).slice(2, 8)}`, baseUrl: "http://app.example.com" }).returning();
+    const [tool] = await db
+      .insert(appToolsTable)
+      .values({
+        appId: app!.id,
+        name: "scrivi",
+        description: "Scrive",
+        kind: "http",
+        identity: "service",
+        level,
+        levelOverride,
+        status: "active",
+        definition: { method: "POST", path: "/x", paramLocations: {} },
+        paramsSchema: { type: "object", properties: {} },
+      })
+      .returning();
+    return { path: `/apps/${app!.id}/tools/${tool!.id}`, id: tool!.id };
+  }
+
+  it.each([["agent"], ["api:write"]] as const)("token %s: il livello non scende, sale sì", async (scope) => {
+    const token = await tokenWith([scope]);
+    const { path } = await toolOf("L2");
+    for (const level of ["L0", "L1"]) {
+      const res = await api("PATCH", path, { token, body: { level } });
+      expect(res.status, level).toBe(403);
+      expect(res.json).toEqual({ error: LEVEL_DOWN });
+    }
+    // Stesso livello e altri campi: ammessi
+    expect((await api("PATCH", path, { token, body: { level: "L2", description: "Scrive ancora" } })).status).toBe(200);
+    const up = await api("PATCH", path, { token, body: { level: "L3" } });
+    expect(up.status, up.text).toBe(200);
+    expect(up.json.level).toBe("L3");
+  });
+
+  it("token: togliere o abbassare la deroga che alza il livello → 403; alzarla sì", async () => {
+    const token = await tokenWith(["agent"]);
+    const { path } = await toolOf("L0", "L2");
+    for (const levelOverride of [null, "L1"]) {
+      const res = await api("PATCH", path, { token, body: { levelOverride } });
+      expect(res.status, String(levelOverride)).toBe(403);
+      expect(res.json).toEqual({ error: LEVEL_DOWN });
+    }
+    // Il livello dichiarato può salire fino alla deroga senza cambiare il livello effettivo
+    expect((await api("PATCH", path, { token, body: { level: "L1" } })).status).toBe(200);
+    expect((await api("PATCH", path, { token, body: { levelOverride: "L3" } })).status).toBe(200);
+  });
+
+  it("token: diventare MCP non abbassa un tool L3", async () => {
+    const token = await tokenWith(["api:write"]);
+    const { path } = await toolOf("L3");
+    const res = await api("PATCH", path, { token, body: { kind: "mcp", definition: { mcpName: "scrivi" } } });
+    expect(res.status, res.text).toBe(403);
+    expect(res.json).toEqual({ error: LEVEL_DOWN });
+  });
+
+  it("sessione (console): il livello si abbassa", async () => {
+    const { path } = await toolOf("L2", "L3");
+    const res = await api("PATCH", path, { body: { level: "L0", levelOverride: null } });
+    expect(res.status, res.text).toBe(200);
+    expect(res.json).toMatchObject({ level: "L0", levelOverride: null });
+  });
+
+  it("token: la conferma delle scritture non si spegne e il tetto non sale né si toglie", async () => {
+    const token = await tokenWith(["agent"]);
+    const agentId = await runnableAgent();
+    await db.update(agentsTable).set({ confirmWrites: true, monthlyBudgetUsd: "10.00" }).where(eq(agentsTable.id, agentId));
+    const off = await api("PATCH", `/agents/${agentId}`, { token, body: { confirmWrites: false } });
+    expect(off.status).toBe(403);
+    expect(off.json).toEqual({ error: CONFIRM_OFF });
+    for (const monthlyBudgetUsd of [null, 20]) {
+      const res = await api("PATCH", `/agents/${agentId}`, { token, body: { monthlyBudgetUsd } });
+      expect(res.status, String(monthlyBudgetUsd)).toBe(403);
+      expect(res.json).toEqual({ error: BUDGET_UP });
+    }
+    const [unchanged] = await db.select().from(agentsTable).where(eq(agentsTable.id, agentId));
+    expect(unchanged).toMatchObject({ confirmWrites: true, monthlyBudgetUsd: "10.00" });
+    // Stringere resta ammesso
+    expect((await api("PATCH", `/agents/${agentId}`, { token, body: { confirmWrites: true, monthlyBudgetUsd: 10 } })).status).toBe(200);
+    expect((await api("PATCH", `/agents/${agentId}`, { token, body: { monthlyBudgetUsd: 5, name: "Area stretta" } })).status).toBe(200);
+    // Con la sessione si allenta
+    const session = await api("PATCH", `/agents/${agentId}`, { body: { confirmWrites: false, monthlyBudgetUsd: null } });
+    expect(session.status, session.text).toBe(200);
+    expect(session.json).toMatchObject({ confirmWrites: false, monthlyBudgetUsd: null });
+  });
+
+  it("token: senza tetto se ne può mettere uno; conferma già spenta resta spenta", async () => {
+    const token = await tokenWith(["api:write"]);
+    const agentId = await runnableAgent();
+    await db.update(agentsTable).set({ confirmWrites: false, monthlyBudgetUsd: null }).where(eq(agentsTable.id, agentId));
+    expect((await api("PATCH", `/agents/${agentId}`, { token, body: { confirmWrites: false, monthlyBudgetUsd: null } })).status).toBe(200);
+    const capped = await api("PATCH", `/agents/${agentId}`, { token, body: { monthlyBudgetUsd: 3 } });
+    expect(capped.status, capped.text).toBe(200);
+    expect(capped.json.monthlyBudgetUsd).toBe(3);
+  });
+});
+
 function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
@@ -484,9 +586,29 @@ describe("ambito agent", () => {
     for (const [method, path, body] of routes) {
       const res = await api(method, path, { token, body });
       expect(res.status, `${method} ${path}`).toBe(403);
-      // Le eliminazioni si fermano prima, sull'ambito
-      expect(res.json, `${method} ${path}`).toEqual({ error: method === "DELETE" ? MESSAGES.scope : MESSAGES.sessionOnly });
+      // Le scritture si fermano prima, sull'ambito (non sono tra i permessi dell'ambito agent); le letture su sessionOnly
+      expect(res.json, `${method} ${path}`).toEqual({ error: method === "GET" ? MESSAGES.sessionOnly : MESSAGES.scope });
     }
+  });
+
+  it("scritture fuori dal catalogo dell'App 4 → 403 scope (elenco di permessi)", async () => {
+    const token = await tokenWith(["agent"]);
+    const agentId = await runnableAgent();
+    for (const [method, path, body] of [
+      ["PUT", "/fleet/policy", { maxRunningRuns: 20, maxRunningPerAgent: 10 }],
+      ["POST", "/fleet/pause", {}],
+      ["PATCH", "/triggers/1", { name: "x" }],
+      ["POST", `/agents/${agentId}/triggers/test`, {}],
+      ["POST", "/Fleet/Pause/", {}],
+    ] as const) {
+      const res = await api(method, path, { token, body });
+      expect(res.status, `${method} ${path}`).toBe(403);
+      expect(res.json, `${method} ${path}`).toEqual({ error: MESSAGES.scope });
+    }
+    // Una scrittura del catalogo passa (create_area_agent)
+    const [agentRow] = await db.select().from(agentsTable).where(eq(agentsTable.id, agentId));
+    const created = await api("POST", "/agents", { token, body: { appId: agentRow!.appId, name: "Nuova area", systemPrompt: "x" } });
+    expect(created.status, created.text).toBe(201);
   });
 
   it("approva su /mcp → 401", async () => {

@@ -2,7 +2,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import express, { type RequestHandler } from "express";
 import type { Session, SessionData } from "express-session";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { db, pool, usersTable } from "@workspace/db";
 
 // Conversione delle sessioni della fase 1 (solo user.email) e requireAuth con login attivo.
@@ -116,6 +116,82 @@ describe("requireAuth", () => {
     const res = await fetch(`${base}/protetta`);
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ error: "Login richiesto" });
+  });
+
+  // Revisione I2: togliere un'email da ALLOWED_EMAILS chiude anche le sessioni aperte; durata assoluta dal login
+  describe("sessioni: utente ancora ammesso e durata assoluta", () => {
+    let destroyed: number;
+    /** Sessione finta con destroy, come quella di express-session. */
+    function sessionOf(data: Partial<SessionData>): Partial<SessionData> {
+      return Object.assign(data, {
+        destroy(cb: (err?: unknown) => void) {
+          destroyed++;
+          for (const k of Object.keys(data)) if (k !== "destroy") delete (data as Record<string, unknown>)[k];
+          cb();
+        },
+      });
+    }
+
+    beforeEach(() => {
+      destroyed = 0;
+      auth.resetSessionAllowedCache();
+    });
+
+    afterEach(() => {
+      process.env.ALLOWED_EMAILS = ENV.ALLOWED_EMAILS!;
+      vi.useRealTimers();
+    });
+
+    it("utente tolto da ALLOWED_EMAILS: 401 e sessione distrutta, dopo al più 60 s di cache", async () => {
+      const user = await users.ensureUserByEmail("ivan@example.com");
+      fakeSession = sessionOf({ userId: user.id, loginAt: Date.now() });
+      expect((await fetch(`${base}/protetta`)).status).toBe(200);
+      process.env.ALLOWED_EMAILS = "altro@example.com";
+      // Esito in cache per 60 s: la richiesta successiva passa ancora
+      expect((await fetch(`${base}/protetta`)).status).toBe(200);
+      vi.useFakeTimers({ now: Date.now() + auth.SESSION_ALLOWED_CACHE_MS + 1, toFake: ["Date"] });
+      const res = await fetch(`${base}/protetta`);
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ error: "account non più abilitato: chiedi l'accesso all'amministratore" });
+      expect(destroyed).toBe(1);
+    });
+
+    it("utente non ammesso senza cache: 401 subito", async () => {
+      const user = await users.ensureUserByEmail("ex@example.com");
+      fakeSession = sessionOf({ userId: user.id, loginAt: Date.now() });
+      expect((await fetch(`${base}/protetta`)).status).toBe(401);
+      expect(destroyed).toBe(1);
+    });
+
+    it("utente eliminato: 401", async () => {
+      fakeSession = sessionOf({ userId: 999_999, loginAt: Date.now() });
+      expect((await fetch(`${base}/protetta`)).status).toBe(401);
+    });
+
+    it("oltre la durata assoluta dal login: 401 e sessione distrutta, anche se usata ogni giorno", async () => {
+      const user = await users.ensureUserByEmail("ivan@example.com");
+      fakeSession = sessionOf({ userId: user.id, loginAt: Date.now() - auth.SESSION_MAX_AGE_MS + 60_000 });
+      expect((await fetch(`${base}/protetta`)).status).toBe(200);
+      fakeSession = sessionOf({ userId: user.id, loginAt: Date.now() - auth.SESSION_MAX_AGE_MS - 1 });
+      const res = await fetch(`${base}/protetta`);
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ error: "sessione scaduta: accedi di nuovo" });
+      expect(destroyed).toBe(1);
+    });
+
+    it("sessione senza ora del login (prima del deploy): vale come creata ora e la riceve", async () => {
+      const user = await users.ensureUserByEmail("ivan@example.com");
+      fakeSession = sessionOf({ userId: user.id });
+      const before = Date.now();
+      expect((await fetch(`${base}/protetta`)).status).toBe(200);
+      expect(fakeSession.loginAt).toBeGreaterThanOrEqual(before);
+      expect(fakeSession.loginAt).toBeLessThanOrEqual(Date.now());
+    });
+
+    it("la durata assoluta è di 30 giorni", () => {
+      expect(auth.SESSION_MAX_AGE_MS).toBe(30 * 24 * 60 * 60 * 1000);
+      expect(auth.SESSION_ALLOWED_CACHE_MS).toBe(60_000);
+    });
   });
 
   // Difesa CSRF: il cookie SameSite=Lax parte anche dagli altri sottodomini dello stesso sito (le app ospiti)

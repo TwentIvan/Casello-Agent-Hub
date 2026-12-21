@@ -123,17 +123,47 @@ async function modelUpdate(
   return chooseOwnModel(aiModelId, userId);
 }
 
+/** Messaggi fissi delle modifiche che con un token si rifiutano (revisione I1). */
+export const AGENT_GUARD_MESSAGES = {
+  confirmOff: "la conferma delle scritture di un agente si spegne solo dalla console",
+  budgetUp: "il tetto di spesa di un agente si alza o si toglie solo dalla console",
+} as const;
+
+/** Vero se il nuovo tetto allenta quello salvato: lo toglie (null) o lo alza. Senza tetto salvato ogni valore stringe. */
+function budgetRaised(saved: string | null, next: number | null): boolean {
+  if (saved === null) return false;
+  return next === null || Number(budgetColumn(next)) > Number(saved);
+}
+
 router.patch("/agents/:id", async (req, res) => {
   const { id } = parseRequest(UpdateAgentParams, req.params);
   const { aiModelId, monthlyBudgetUsd, confirmWrites, ...body } = parseRequest(UpdateAgentBody, req.body);
   const [current] = await db
-    .select({ aiModelId: agentsTable.aiModelId, role: agentsTable.role })
+    .select({
+      aiModelId: agentsTable.aiModelId,
+      role: agentsTable.role,
+      confirmWrites: agentsTable.confirmWrites,
+      monthlyBudgetUsd: agentsTable.monthlyBudgetUsd,
+    })
     .from(agentsTable)
     .where(eq(agentsTable.id, id))
     .limit(1);
   if (!current) {
     res.status(404).json({ error: "Agente non trovato" });
     return;
+  }
+  // Con un token (agente di Botcave, script, pannello) i freni dell'agente si stringono ma non si allentano: spegnere la
+  // conferma delle scritture, togliere o alzare il tetto si fa solo dalla console (sessione)
+  if (req.auth?.kind !== "session") {
+    // Il Responsabile (general) ha la conferma sempre: il valore si ignora, quindi non allenta nulla
+    if (confirmWrites === false && current.confirmWrites && current.role !== "general") {
+      res.status(403).json({ error: AGENT_GUARD_MESSAGES.confirmOff });
+      return;
+    }
+    if (monthlyBudgetUsd !== undefined && budgetRaised(current.monthlyBudgetUsd, monthlyBudgetUsd)) {
+      res.status(403).json({ error: AGENT_GUARD_MESSAGES.budgetUp });
+      return;
+    }
   }
   let modelFields: Partial<ModelChoice>;
   try {

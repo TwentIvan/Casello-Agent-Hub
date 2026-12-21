@@ -5,11 +5,18 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { and, eq, gt, inArray } from "drizzle-orm";
+import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { db, nodeTurnsTable, type NodeTurn } from "@workspace/db";
 import { normalizeErrorCode, type NodeTurnErrorCode } from "./messages";
 
 export type NodeTurnConsumer = NodeTurn["consumer"];
+
+/** Strumento offerto al turno, salvato nel pacchetto: nome, descrizione e schema JSON (mai il dispatcher). */
+export interface TurnToolDef {
+  name: string;
+  description?: string;
+  parameters?: Record<string, unknown>;
+}
 
 /** Pacchetto del turno senza i campi che aggiunge la presa (`id`, `leaseToken`, `turnToken`, `mcpUrl`). */
 export interface TurnPackageBody {
@@ -18,6 +25,11 @@ export interface TurnPackageBody {
   prompt: string;
   maxTurns: number;
   timeoutMs: number;
+  /**
+   * Strumenti del turno, solo nella riga (la presa non li consegna al nodo): con due processi dell'API accesi insieme
+   * (deploy) `/mcp/turn` può arrivare al processo che non ha il registro, che risponde comunque a `tools/list`.
+   */
+  tools?: TurnToolDef[];
 }
 
 export interface NodeTurnResult {
@@ -96,6 +108,19 @@ export function pendingToken(tokenHash: string): string | undefined {
   return pendingTokens.get(tokenHash);
 }
 
+/**
+ * Hash dei token dei turni accodati da questo processo e non ancora presi. Con due processi dell'API accesi insieme
+ * (deploy) la presa consegna solo questi: un turno dell'altro processo resta in coda per lui (vedi `claimTurn`).
+ */
+export function localPendingHashes(): string[] {
+  return [...pendingTokens.keys()];
+}
+
+/** Id dei turni accodati da questo processo e non ancora presi. */
+export function localQueuedTurnIds(): number[] {
+  return [...pendingHashes.keys()];
+}
+
 /** Dopo la presa (o la chiusura) il token in chiaro non serve più a questo processo. */
 export function forgetPendingToken(turnId: number, tokenHash?: string): void {
   const hash = tokenHash ?? pendingHashes.get(turnId);
@@ -104,7 +129,10 @@ export function forgetPendingToken(turnId: number, tokenHash?: string): void {
 }
 
 export interface NodeSignalSubscription {
-  /** Attende fino a `ms` un avviso (subito vero se è già arrivato dopo l'iscrizione); false se scaduto o annullato. */
+  /**
+   * Attende fino a `ms` un avviso (subito vero se ne è già arrivato uno dopo l'iscrizione o dopo l'ultima attesa
+   * risolta da un avviso); false se scaduto o annullato. Ogni vero consuma l'avviso: si può attendere più volte.
+   */
   wait(ms: number, signal?: AbortSignal): Promise<boolean>;
   /** Toglie l'iscrizione (da chiamare in ogni caso). */
   close(): void;
@@ -125,11 +153,15 @@ export function subscribeNodeSignal(nodeId: number): NodeSignalSubscription {
   return {
     wait(ms, signal) {
       return new Promise((resolve) => {
-        if (fired) return resolve(true);
+        if (fired) {
+          fired = false;
+          return resolve(true);
+        }
         if (signal?.aborted || ms <= 0) return resolve(false);
         const done = (woken: boolean) => {
           clearTimeout(timer);
           wake = null;
+          if (woken) fired = false;
           signal?.removeEventListener("abort", onAbort);
           resolve(woken);
         };
@@ -244,6 +276,22 @@ const missingResult = (): NodeTurnResult => ({
   cachedTokens: 0,
   costUsd: null,
 });
+
+/**
+ * Strumenti salvati nel pacchetto di un turno ancora `running`; null se il turno è chiuso o il pacchetto non li porta
+ * (turno accodato da una versione precedente). Per il processo che non ha il registro del turno (`/mcp/turn`).
+ */
+export async function savedTurnTools(turnId: number): Promise<TurnToolDef[] | null> {
+  const [row] = await db
+    .select({ tools: sql<unknown>`${nodeTurnsTable.package}->'tools'` })
+    .from(nodeTurnsTable)
+    .where(and(eq(nodeTurnsTable.id, turnId), eq(nodeTurnsTable.status, "running")))
+    .limit(1);
+  if (!row || !Array.isArray(row.tools)) return null;
+  return (row.tools as unknown[]).filter(
+    (t): t is TurnToolDef => typeof t === "object" && t !== null && typeof (t as { name?: unknown }).name === "string",
+  );
+}
 
 /** Turno di un token `cat_…` valido su `/mcp/turn`: solo `running` con lease non scaduta. */
 export async function turnByToken(token: string): Promise<{ id: number; userId: number } | null> {

@@ -1,4 +1,4 @@
-import { and, asc, count, eq, gt, inArray, isNull, lt, lte, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import { workBaseFor } from "./works";
 import { z } from "zod";
 import {
@@ -24,9 +24,10 @@ import { MERGE_TOOL, mergeTeamPull } from "../code-writer/merge";
 import { githubConfig } from "../github/config";
 import { userHasInstallation } from "../github/installations";
 import { logger } from "../logger";
-import { trackLiveWork, type StaleWorkFilter } from "../live-work";
+import { filterIdCondition, trackLiveWork, type StaleWorkFilter } from "../live-work";
+import { isShuttingDown } from "../shutdown-state";
 import { isNodeModel } from "../ai/node-account";
-import { modelChatDeps, newUsage, stepWriter, usageCost, usageCostPartial, type LoopUsage } from "../loop-wiring";
+import { modelChatDeps, newUsage, rowAliveCheck, stepWriter, usageCost, usageCostPartial, type LoopUsage } from "../loop-wiring";
 import type { CatalogTool, ToolResult } from "../tools/types";
 import { ATTACHMENT_MESSAGES } from "./attachments";
 import { emitEvent } from "./events";
@@ -469,6 +470,8 @@ async function claimNext(instanceId: number): Promise<TeamTaskRow | null> {
 /** Porta a `running` fino a MAX_RUNNING_TASKS compiti in coda e li esegue in background; restituisce quelli presi. */
 export async function pumpTasks(instanceId: number): Promise<TeamTaskRow[]> {
   const claimed: TeamTaskRow[] = [];
+  // Processo in spegnimento: i compiti restano in coda e li prende il container nuovo (`resumeQueuedTasks` del giro delle squadre)
+  if (isShuttingDown()) return claimed;
   // Squadra di un ciclo di evoluzione fermato: i compiti restano in coda fino a «Riprendi»
   if (await cyclePausedForTeam(instanceId)) return claimed;
   for (;;) {
@@ -476,7 +479,7 @@ export async function pumpTasks(instanceId: number): Promise<TeamTaskRow[]> {
     if (!row) return claimed;
     claimed.push(row);
     // Registrato in questo processo: la pulizia del lavoro interrotto non lo chiude mentre gira
-    track(trackLiveWork("teamTask", row.id, () => runTask(row.id)));
+    track(trackLiveWork("teamTask", row.id, (signal) => runTask(row.id, signal)));
   }
 }
 
@@ -500,7 +503,7 @@ function resultOf(outcome: LoopOutcome, report: Report | null): TaskResult {
 const failedWith = (message: string): TaskResult => ({ status: "failed", outcome: message, error: message });
 
 /** Esegue il ciclo dell'agente per un compito `running`; non scrive lo stato finale. */
-async function executeTask(task: TeamTaskRow, usage: LoopUsage): Promise<TaskResult> {
+async function executeTask(task: TeamTaskRow, usage: LoopUsage, abortSignal?: AbortSignal): Promise<TaskResult> {
   const instance = await instanceRow(task.instanceId);
   if (!instance) return failedWith(INSTANCE_MESSAGES.notFound);
   const role = roleOf(instance, task.roleKey);
@@ -524,7 +527,7 @@ async function executeTask(task: TeamTaskRow, usage: LoopUsage): Promise<TaskRes
   // Ruolo cloud con codice: sessione sul branch del compito, strumenti del codice e limiti propri
   const codeMode = role.runsOn === "cloud" && role.code !== "none" ? role.code : null;
   if (!codeMode) {
-    return runTaskLoop({ task, usage, instance, activatedBy, role, aiModelId, skills, plan, title, roleTools, notes, code: null });
+    return runTaskLoop({ task, usage, instance, activatedBy, role, aiModelId, skills, plan, title, roleTools, notes, code: null, abortSignal });
   }
   const issue = planEntry?.issue ?? null;
   const opened = await openCodeSession(instance, activatedBy, task, codeMode, issue);
@@ -532,7 +535,7 @@ async function executeTask(task: TeamTaskRow, usage: LoopUsage): Promise<TaskRes
   const { session } = opened;
   try {
     const message = await codeTaskMessage(instance.id, task.planTaskId, session, opened.repo, issue);
-    const result = await runTaskLoop({ task, usage, instance, activatedBy, role, aiModelId, skills, plan, title, roleTools, notes, code: { mode: codeMode, session, message } });
+    const result = await runTaskLoop({ task, usage, instance, activatedBy, role, aiModelId, skills, plan, title, roleTools, notes, code: { mode: codeMode, session, message }, abortSignal });
     // Compito `done` con commit sul branch ma senza PR (il ruolo ha dimenticato `apri_pr`): la apre Botcave in bozza, come per
     // i nodi, prima della chiusura del compito (la fila del lavoro non resta libera). Non solleva mai: se GitHub non risponde
     // la sorveglianza riprova (`pull-recovery.ts`). Con `blocked` o `failed` niente PR: il compito riassegnato riparte dal branch
@@ -560,11 +563,13 @@ interface TaskLoopInput {
   roleTools: Awaited<ReturnType<typeof loadRoleTools>>;
   notes: string | null;
   code: { mode: "read" | "write" | "merge"; session: CodeTaskSession; message: string } | null;
+  /** Spegnimento del processo (`abortLiveWork`): ferma il ciclo, la riga è già chiusa. */
+  abortSignal?: AbortSignal;
 }
 
 /** Ciclo dell'agente del compito: strumenti del ruolo, `riferisci` e, per i ruoli con codice, gli strumenti della sessione. */
 async function runTaskLoop(input: TaskLoopInput): Promise<TaskResult> {
-  const { task, usage, instance, role, aiModelId, skills, plan, title, roleTools, notes, code } = input;
+  const { task, usage, instance, role, aiModelId, skills, plan, title, roleTools, notes, code, abortSignal } = input;
   const roles = InstanceRoleSchema.array().parse(instance.roles);
   const links = readLinks(instance.links);
   const targets = role.runsOn === "cloud" ? linkTargets(roles, links, role.key) : [];
@@ -580,6 +585,9 @@ async function runTaskLoop(input: TaskLoopInput): Promise<TaskResult> {
 
   // `riferisci` chiude il compito: l'esito si registra e il ciclo si ferma senza altri giri
   const stop = new AbortController();
+  // Anche lo spegnimento del processo ferma il ciclo
+  if (abortSignal?.aborted) stop.abort();
+  else abortSignal?.addEventListener("abort", () => stop.abort(), { once: true });
   let report: Report | null = null;
   const internal: InternalHandler = async (tool, args): Promise<ToolResult> => {
     if (code?.session.handles(tool.name)) return code.session.run(tool.name, args);
@@ -621,6 +629,8 @@ async function runTaskLoop(input: TaskLoopInput): Promise<TaskResult> {
       signal: stop.signal,
       logContext: { teamTaskId: task.id },
       maxTokens: code ? CODE_TASK_COMPLETION_TOKENS : TASK_COMPLETION_TOKENS,
+      // Token e costo nella riga dopo ogni chiamata (B1, punto 4)
+      onUsage: (u) => writeTaskUsage(task.id, u),
     }),
     tools,
     executeTool: roleToolExecutor(roleTools, internal),
@@ -628,6 +638,12 @@ async function runTaskLoop(input: TaskLoopInput): Promise<TaskResult> {
     onStep: stepWriter((row) => db.insert(teamTaskStepsTable).values({ taskId: task.id, ...row }), toolSchemaLookup(tools.map(codeStepSchema))),
     limits: code ? CODE_TASK_LIMITS : TASK_LIMITS,
     signal: stop.signal,
+    // Compito chiuso da altri (pulizia di un altro processo, spegnimento): si ferma alla chiamata successiva (B1, punto 3)
+    isAlive: rowAliveCheck(
+      async () => (await db.select({ status: teamTasksTable.status }).from(teamTasksTable).where(eq(teamTasksTable.id, task.id)).limit(1))[0]?.status,
+      ["running"],
+      { teamTaskId: task.id },
+    ),
   };
   const outcome = await runAgentLoop(
     {
@@ -786,29 +802,52 @@ export async function finishTaskExecution(task: TeamTaskRow, result: TaskResult,
   return closed;
 }
 
-/** Chiusura di un compito cloud con l'uso del ciclo dell'agente. */
+/**
+ * Token e costo del compito cloud (totali dell'esecuzione, non incrementi), con un UPDATE NON condizionato allo stato:
+ * scritti dopo ogni chiamata al modello (B1, punto 4) e alla fine se il compito è stato chiuso da altri, così il costo
+ * resta e conta nei tetti anche quando la pulizia o lo spegnimento di un altro processo chiudono la riga.
+ */
+function writeTaskUsage(taskId: number, usage: LoopUsage): Promise<unknown> {
+  return db
+    .update(teamTasksTable)
+    .set({
+      promptTokens: usage.promptTokens,
+      completionTokens: usage.completionTokens,
+      cachedTokens: usage.cachedTokens,
+      costUsd: usageCost(usage),
+      costPartial: usageCostPartial(usage),
+    })
+    .where(eq(teamTasksTable.id, taskId));
+}
+
+/** Chiusura di un compito cloud con l'uso del ciclo dell'agente; chiuso da altri, l'esito resta il loro ma l'uso si scrive. */
 async function finishTask(task: TeamTaskRow, result: TaskResult, usage: LoopUsage): Promise<void> {
   const cost = usageCost(usage);
-  await finishTaskExecution(task, result, {
+  const closed = await finishTaskExecution(task, result, {
     promptTokens: usage.promptTokens,
     completionTokens: usage.completionTokens,
     cachedTokens: usage.cachedTokens,
     costUsd: cost === null ? null : Number(cost),
     costPartial: usageCostPartial(usage),
   });
+  if (!closed && usage.promptTokens + usage.completionTokens > 0) {
+    await writeTaskUsage(task.id, usage).catch((err: unknown) =>
+      logger.error({ teamTaskId: task.id, errName: errName(err) }, "Uso del compito chiuso da altri non registrato"),
+    );
+  }
 }
 
 /**
  * Esegue un compito già `running` (preso da pumpTasks) e lo chiude; poi fa partire i compiti in coda. Non lancia:
  * un errore inatteso chiude il compito come `failed` con un messaggio fisso (nel log solo il tipo dell'errore).
  */
-export async function runTask(taskId: number): Promise<void> {
+export async function runTask(taskId: number, signal?: AbortSignal): Promise<void> {
   const usage = newUsage();
   let task: TeamTaskRow | undefined;
   try {
     [task] = await db.select().from(teamTasksTable).where(eq(teamTasksTable.id, taskId)).limit(1);
     if (!task || task.status !== "running") return;
-    const result = await executeTask(task, usage);
+    const result = await executeTask(task, usage, signal);
     await finishTask(task, result, usage);
   } catch (err) {
     logger.error({ teamTaskId: taskId, errName: errName(err) }, "Compito della squadra fallito per un errore inatteso");
@@ -842,7 +881,7 @@ function staleCondition(
   if (!f) return undefined;
   return and(
     or(lt(cols.startedAt, f.olderThan), and(isNull(cols.startedAt), lt(cols.createdAt, f.olderThan))),
-    f.exclude.length > 0 ? notInArray(cols.id, f.exclude) : undefined,
+    filterIdCondition(cols.id, f),
   );
 }
 

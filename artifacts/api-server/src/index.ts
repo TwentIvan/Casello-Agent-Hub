@@ -40,6 +40,8 @@ import { assertSecretKey } from "./lib/secrets";
 import { pool } from "@workspace/db";
 import { runMigrations, MigrationError, errorCode } from "./lib/migrations/runner";
 import { migrationsDir, migrationsDisabled } from "./lib/migrations/config";
+import { installShutdownHandlers, stopOnShutdown } from "./lib/shutdown";
+import { isShuttingDown } from "./lib/shutdown-state";
 
 // In produzione la chiave dei segreti è obbligatoria: meglio fallire all'avvio che alla prima cifratura.
 if (process.env["NODE_ENV"] === "production") assertSecretKey();
@@ -95,23 +97,25 @@ failInterruptedRuns(startupFilters.runs)
   })
   .catch((err: unknown) => logger.error({ err }, "Chiusura delle run interrotte non riuscita"))
   .finally(() => {
-    startRunQueue();
+    // Segnale arrivato durante le pulizie dell'avvio: nessun giro parte (il lavoro lo prende l'altro container)
+    if (isShuttingDown()) return;
+    stopOnShutdown(startRunQueue());
     // Segnalazioni dei bug: vagli con la run chiusa altrove e voci di approvazione da riprovare, ogni 60 s.
-    startBugSweeper();
+    stopOnShutdown(startBugSweeper());
     // Sorveglianza degli inneschi: dopo la coda delle run, che riceve le run create dai giri.
-    startTriggerPoller();
+    stopOnShutdown(startTriggerPoller());
     // Sintesi dell'architettura delle App: controllo dello SHA e rigenerazione, primo giro poco dopo l'avvio.
-    startArchitectureScheduler();
+    stopOnShutdown(startArchitectureScheduler());
     // Rianalisi automatica: a ogni nuovo commit del branch base un'analisi in coda per l'agente locale.
-    startReanalysisScheduler();
+    stopOnShutdown(startReanalysisScheduler());
     // Ciclo di evoluzione automatica: giri rimasti senza analisi viva chiusi, poi un controllo ogni 5 minuti.
-    startEvolutionScheduler();
+    stopOnShutdown(startEvolutionScheduler());
     // Sorveglianza della CI delle PR dei compiti con codice.
-    startCodeWatcher();
+    stopOnShutdown(startCodeWatcher());
     // Squadre che non devono fermarsi in silenzio: ritento dei turni del capo falliti per un errore temporaneo e sollecito alle squadre ferme, ogni 60 s.
-    startTeamStallWatcher();
+    stopOnShutdown(startTeamStallWatcher());
     // Collaudo dei lavori: claim e report del runner, collaudi appesi chiusi e collaudi in coda lanciati ogni 60 s.
-    startCollaudoScheduler();
+    stopOnShutdown(startCollaudoScheduler());
     // App nate da zero: controllo di healthz sul loro dominio, primo giro dopo 60 s.
     startBootstrapHealthChecker();
   });
@@ -151,11 +155,11 @@ failInterruptedBootstraps(startupFilters.bootstraps)
   })
   .catch((err: unknown) => logger.error({ errName: err instanceof Error ? err.name : "unknown" }, "Chiusura delle azioni in coda interrotte non riuscita"));
 
-// Turni delegati al nodo rimasti aperti: registro e token in memoria sono persi, falliscono `restart` (i chiamanti
-// sono chiusi dalle loro pulizie); scadenze e pulizia oraria partono più sotto con `startNodeTurnSweeper`. Atteso
-// PRIMA delle pulizie delle tre chat: chiudendo i turni interrotti, quelle fanno partire i messaggi in coda, che
-// possono accodare un turno nuovo al nodo; se questa pulizia venisse dopo, chiuderebbe `restart` anche quel turno.
-// Atteso anche prima di `listen`: un nodo che prende un turno subito dopo l'avvio non deve trovare un turno della vita precedente.
+// Turni delegati al nodo rimasti aperti: falliscono `restart` solo quelli che nessun processo può più servire (lease
+// scaduta, oltre il tempo massimo, in coda oltre la scadenza della presa); gli altri possono essere del container
+// precedente, ancora acceso durante un deploy, e restano suoi (la presa consegna solo i turni accodati dal processo
+// che la riceve). Scadenze e pulizia oraria partono più sotto con `startNodeTurnSweeper`. Atteso prima delle pulizie
+// delle tre chat e di `listen`: i turni nuovi di questo processo sono recenti e la pulizia non li tocca comunque.
 try {
   const count = await failInterruptedNodeTurns();
   if (count > 0) logger.warn({ count }, "Turni del nodo interrotti dal riavvio chiusi come falliti");
@@ -196,15 +200,17 @@ failInterruptedCharacterTurns(startupChatFilter())
   .catch((err: unknown) => logger.error({ errName: err instanceof Error ? err.name : "unknown" }, "Chiusura dei turni delle conversazioni dei personaggi interrotti non riuscita"));
 
 // Turni di chat rimasti appesi dopo l'avvio (deploy con due container accesi insieme): controllo ogni minuto.
-startStaleTurnSweeper({
-  plan: failInterruptedPlanTurns,
-  character: failInterruptedCharacterTurns,
-  team: failInterruptedTeamChatTurns,
-});
+stopOnShutdown(
+  startStaleTurnSweeper({
+    plan: failInterruptedPlanTurns,
+    character: failInterruptedCharacterTurns,
+    team: failInterruptedTeamChatTurns,
+  }),
+);
 
 // Lavoro interrotto rimasto aperto dopo l'avvio (container vecchio spento durante un deploy, righe sotto la soglia all'avvio):
 // primo giro dopo 2 minuti, poi ogni minuto.
-startInterruptedWorkSweeper();
+stopOnShutdown(startInterruptedWorkSweeper());
 
 // Le voci prenotate per la creazione di un'issue (`creating` senza numero) quando l'API si è fermata.
 resetStaleIssueReservations()
@@ -241,12 +247,12 @@ startLocalLeaseJob();
 
 // Compiti presi dai nodi: lease scadute chiuse come fallite e avviso «nessun nodo adatto», all'avvio e ogni minuto.
 void sweepNodeTasks();
-startNodeSweeper();
+stopOnShutdown(startNodeSweeper());
 
-startNodeTurnSweeper();
+stopOnShutdown(startNodeTurnSweeper());
 
 // Connettore OAuth: pulizia di codici, token, collegamenti revocati e client inutilizzati, all'avvio e ogni ora.
-startOAuthSweeper();
+stopOnShutdown(startOAuthSweeper());
 
 // Plugin incorporabile: un client OAuth `embed` per ogni origine di EMBED_ALLOWED_ORIGINS. Un errore non blocca l'avvio.
 ensureEmbedClients().catch((err: unknown) =>
@@ -259,13 +265,13 @@ try {
 } catch (err) {
   logger.error({ errName: err instanceof Error ? err.name : "Error" }, "Chiusura delle sessioni di Alfred non riuscita");
 }
-startAlfredSweeper();
-startMemorySweeper();
-startCodeCacheSweeper();
+stopOnShutdown(startAlfredSweeper());
+stopOnShutdown(startMemorySweeper());
+stopOnShutdown(startCodeCacheSweeper());
 // Registro delle azioni: eventi più vecchi di un anno cancellati una volta al giorno.
 startAuditSweeper();
 
-app.listen(port, (err) => {
+const server = app.listen(port, (err) => {
   if (err) {
     logger.error({ err }, "Error listening on port");
     process.exit(1);
@@ -273,3 +279,7 @@ app.listen(port, (err) => {
 
   logger.info({ port }, "Server listening");
 });
+
+// Spegnimento ordinato (SIGTERM di Docker durante un deploy, SIGINT in sviluppo): non prende più lavoro, chiude con un esito
+// quello in corso qui (lib/shutdown.ts) ed esce entro SHUTDOWN_TIMEOUT_MS. I giri periodici registrati sopra si fermano.
+installShutdownHandlers(server);

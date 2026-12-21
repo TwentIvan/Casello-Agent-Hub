@@ -13,7 +13,7 @@ import {
 } from "@workspace/db";
 import { runAgentLoop, type LoopDeps, type LoopLimits } from "../agent-loop";
 import { logger } from "../logger";
-import { modelChatDeps, newUsage, stepWriter, usageCost, type LoopUsage } from "../loop-wiring";
+import { modelChatDeps, newUsage, rowAliveCheck, stepWriter, usageCost, type LoopUsage } from "../loop-wiring";
 import { redactCredentials } from "../memory/credentials";
 import { getPlan } from "../teams/plan";
 import { internalTool, roleFunctionTools, toolSchemaLookup } from "../teams/role-tools";
@@ -304,7 +304,7 @@ export async function runReleaseTest(testId: number, signal?: AbortSignal): Prom
     const [arch] = await db.select({ summary: appArchitectureTable.summary }).from(appArchitectureTable).where(eq(appArchitectureTable.appId, app.id)).limit(1);
     const tasks = await workTasks(instance.id, test.workId);
 
-    const delivery = await runCollaudoLoop({
+    const { delivery, closedByOthers } = await runCollaudoLoop({
       testId,
       appId: app.id,
       aiModelId,
@@ -341,8 +341,9 @@ export async function runReleaseTest(testId: number, signal?: AbortSignal): Prom
           ...usageColumns(usage),
         })
         .where(eq(releaseTestsTable.id, testId));
-    } else if (signal?.aborted) {
-      // Interrotto da fuori (tempo scaduto, collaudo chiuso): il motivo lo scrive chi ha annullato, qui solo l'uso
+    } else if (signal?.aborted || closedByOthers) {
+      // Interrotto da fuori (tempo scaduto, collaudo chiuso, anche da un altro processo): il motivo lo scrive chi ha
+      // annullato, qui solo l'uso
       await db.update(releaseTestsTable).set(usageColumns(usage)).where(eq(releaseTestsTable.id, testId));
     } else {
       await db.update(releaseTestsTable).set({ error: COLLAUDO_MESSAGES.notDelivered, ...usageColumns(usage) }).where(eq(releaseTestsTable.id, testId));
@@ -378,8 +379,11 @@ interface LoopInput {
   signal?: AbortSignal;
 }
 
-/** Ciclo del collaudatore: la consegna si registra e il ciclo si ferma senza altri giri. */
-async function runCollaudoLoop(input: LoopInput): Promise<Delivery | null> {
+/**
+ * Ciclo del collaudatore: la consegna si registra e il ciclo si ferma senza altri giri. `closedByOthers`: il collaudo è
+ * stato chiuso da altri (anche da un altro processo) e il ciclo si è fermato al controllo di stato, senza consegna.
+ */
+async function runCollaudoLoop(input: LoopInput): Promise<{ delivery: Delivery | null; closedByOthers: boolean }> {
   const stop = new AbortController();
   const loopSignal = input.signal ? AbortSignal.any([stop.signal, input.signal]) : stop.signal;
   let delivery: Delivery | null = null;
@@ -440,6 +444,8 @@ async function runCollaudoLoop(input: LoopInput): Promise<Delivery | null> {
     signal: loopSignal,
     logContext: { releaseTestId: input.testId },
     ...(input.resolved ? { resolved: input.resolved } : {}),
+    // Token e costo nel collaudo dopo ogni chiamata (B1, punto 4): restano anche se il collaudo viene chiuso da altri
+    onUsage: (u) => db.update(releaseTestsTable).set(usageColumns(u)).where(eq(releaseTestsTable.id, input.testId)),
   });
 
   const writeStep = stepWriter((row) => db.insert(releaseTestStepsTable).values({ testId: input.testId, ...row }), toolSchemaLookup(TOOLS));
@@ -457,7 +463,14 @@ async function runCollaudoLoop(input: LoopInput): Promise<Delivery | null> {
     onStep: (step) => writeStep(step.args === undefined ? step : { ...step, args: redactDeep(step.args) }),
     limits: COLLAUDO_LIMITS,
     signal: loopSignal,
+    // Collaudo chiuso da altri (annullato, scaduto, anche da un altro processo): si ferma alla chiamata successiva (B1, punto 3)
+    isAlive: rowAliveCheck(
+      async () =>
+        (await db.select({ status: releaseTestsTable.status }).from(releaseTestsTable).where(eq(releaseTestsTable.id, input.testId)).limit(1))[0]?.status,
+      ["running"],
+      { releaseTestId: input.testId },
+    ),
   };
-  await runAgentLoop({ messages: input.messages, queue: [], rounds: 0, tokens: 0, activeMs: 0 }, deps);
-  return delivery;
+  const outcome = await runAgentLoop({ messages: input.messages, queue: [], rounds: 0, tokens: 0, activeMs: 0 }, deps);
+  return { delivery, closedByOthers: outcome.type === "cancelled" && !loopSignal.aborted };
 }

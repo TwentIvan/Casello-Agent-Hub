@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { db, nodesTable, nodeTurnsTable, pool } from "@workspace/db";
 import { queueSample, seedNodeTurnSetup, type NodeTurnSetup } from "../../../test/node-turn-fixture";
 import { claimTurn, pingTurn, reportTurn, turnPollSettings } from "./protocol";
-import { cancelTurn, turnByToken, waitTurn } from "./queue";
+import { cancelTurn, forgetPendingToken, turnByToken, waitTurn } from "./queue";
 
 // Protocollo del nodo per i turni: presa con attesa, rinnovo della lease e report.
 
@@ -102,6 +102,76 @@ describe("claimTurn", () => {
     const other = await seedNodeTurnSetup("altro@example.com", "Altro Mac");
     await queueSample(other);
     expect(await claimTurn(setup.nodeId, 0)).toBeNull();
+  });
+
+  // Due processi dell'API accesi insieme (deploy): il token in chiaro di un turno vive solo nel processo che lo ha
+  // accodato. Qui l'«altro processo» si simula togliendo il token dalla memoria di questo.
+  it("un turno accodato da un altro processo non si prende né si chiude: resta queued; si prende il proprio più recente", async () => {
+    const foreign = await queueSample(setup, { prompt: "[utente]\nDell'altro" });
+    forgetPendingToken(foreign.turnId);
+    expect(await claimTurn(setup.nodeId, 0)).toBeNull();
+    expect(await turnRow(foreign.turnId)).toMatchObject({ status: "queued", errorCode: null });
+
+    const own = await queueSample(setup, { prompt: "[utente]\nMio" });
+    const pkg = await claimTurn(setup.nodeId, 0);
+    expect(pkg?.id).toBe(own.turnId);
+    expect(await turnRow(foreign.turnId)).toMatchObject({ status: "queued" });
+  });
+
+  it("in attesa, un turno di un altro processo fa rispondere null dopo il ricontrollo (il nodo ripete la presa)", async () => {
+    turnPollSettings.foreignRecheckMs = 100;
+    try {
+      // Turno dell'altro processo già in coda: la presa non lo consegna e non resta ferma per tutta l'attesa
+      const foreign = await queueSample(setup);
+      forgetPendingToken(foreign.turnId);
+      let start = Date.now();
+      expect(await claimTurn(setup.nodeId, 5_000)).toBeNull();
+      let elapsed = Date.now() - start;
+      expect(elapsed).toBeGreaterThanOrEqual(90);
+      expect(elapsed).toBeLessThan(2_000);
+      expect((await turnRow(foreign.turnId)).status).toBe("queued");
+      await cancelTurn(foreign.turnId);
+
+      // Turno dell'altro processo accodato durante l'attesa (nessun avviso in questo processo): lo scopre il ricontrollo
+      start = Date.now();
+      const claiming = claimTurn(setup.nodeId, 5_000);
+      await new Promise((r) => setTimeout(r, 30));
+      const later = await queueSample(setup);
+      forgetPendingToken(later.turnId);
+      expect(await claiming).toBeNull();
+      elapsed = Date.now() - start;
+      expect(elapsed).toBeLessThan(2_000);
+      expect((await turnRow(later.turnId)).status).toBe("queued");
+    } finally {
+      delete turnPollSettings.foreignRecheckMs;
+    }
+  });
+
+  it("con un turno di un altro processo in coda, un turno proprio accodato durante l'attesa si prende subito", async () => {
+    turnPollSettings.foreignRecheckMs = 1_000;
+    try {
+      const foreign = await queueSample(setup);
+      forgetPendingToken(foreign.turnId);
+      const start = Date.now();
+      const claiming = claimTurn(setup.nodeId, 5_000);
+      await new Promise((r) => setTimeout(r, 50));
+      const own = await queueSample(setup);
+      expect((await claiming)?.id).toBe(own.turnId);
+      expect(Date.now() - start).toBeLessThan(900);
+    } finally {
+      delete turnPollSettings.foreignRecheckMs;
+    }
+  });
+
+  it("senza turni di altri processi l'attesa dura fino in fondo anche con ricontrolli frequenti", async () => {
+    turnPollSettings.foreignRecheckMs = 50;
+    try {
+      const start = Date.now();
+      expect(await claimTurn(setup.nodeId, 400)).toBeNull();
+      expect(Date.now() - start).toBeGreaterThanOrEqual(390);
+    } finally {
+      delete turnPollSettings.foreignRecheckMs;
+    }
   });
 
   it("nodo disattivato → 403", async () => {

@@ -1,13 +1,19 @@
 // Scadenze e pulizie dei turni delegati al nodo (spec §2-§3): ogni 5 s i turni `queued` non presi entro 20 s diventano
 // `expired` (entro 10 minuti se il nodo è occupato con un turno `running`), quelli `running` con lease scaduta `failed`
 // `lease_lost` e quelli `running` oltre il tempo del pacchetto più 60 s `failed` `timeout`; ogni ora si cancellano le
-// righe chiuse da oltre 30 giorni. All'avvio i turni aperti falliscono `restart`; disattivare, eliminare o rigenerare il token del nodo li
-// chiude `failed` `node_disabled` nella transazione del nodo. Ogni chiusura risolve l'attesa di chi ha delegato.
+// righe chiuse da oltre 30 giorni. Disattivare, eliminare o rigenerare il token del nodo chiude i turni `failed`
+// `node_disabled` nella transazione del nodo. Ogni chiusura risolve l'attesa di chi ha delegato.
+//
+// Due processi dell'API accesi insieme (deploy): ogni regola qui guarda solo il DB (età, lease, tempo massimo), mai la
+// memoria del processo, quindi nessun processo chiude i turni che l'altro sta servendo. All'avvio (`failInterruptedNodeTurns`)
+// si applicano le stesse regole con il codice `restart`, non più «tutti i turni aperti»: un turno del container
+// precedente ancora acceso resta suo. Allo spegnimento ordinato un processo annulla i propri (`cancelOwnedNodeTurns`).
 
 import { and, eq, inArray, isNotNull, lte, notInArray, or, sql } from "drizzle-orm";
 import { db, nodeTurnsTable } from "@workspace/db";
 import { logger } from "../logger";
-import { notifyTurnsClosed, OPEN_TURN_STATUSES } from "./queue";
+import { localQueuedTurnIds, notifyTurnsClosed, OPEN_TURN_STATUSES } from "./queue";
+import { registeredTurnIds } from "./registry";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -30,21 +36,38 @@ const sqlTimestamp = (d: Date) => sql`${d.toISOString().replace("T", " ").replac
  * Turni in coda da oltre 20 s il cui nodo non ha turni `running` con lease viva, o in coda da oltre 10 minuti in ogni
  * caso → `expired`; restituisce gli id chiusi. Un nodo occupato non fa la presa finché non si libera un posto.
  */
-async function expireQueued(now: Date): Promise<number[]> {
+function queuedTooLong(now: Date) {
   // Nome della tabella esplicito: nella sottoquery una colonna senza tabella si legherebbe alla riga interna
   const nodeBusy = sql`EXISTS (SELECT 1 FROM node_turns busy WHERE busy.node_id = "node_turns"."node_id" AND busy.status = 'running' AND busy.lease_expires_at > ${sqlTimestamp(now)})`;
+  return and(
+    eq(nodeTurnsTable.status, "queued"),
+    or(
+      lte(nodeTurnsTable.createdAt, new Date(now.getTime() - TURN_BUSY_QUEUE_TIMEOUT_MS)),
+      and(lte(nodeTurnsTable.createdAt, new Date(now.getTime() - TURN_CLAIM_TIMEOUT_MS)), sql`NOT ${nodeBusy}`),
+    ),
+  );
+}
+
+/** Turni `running` oltre `claimed_at + timeoutMs + 60 s`. */
+function runningOverdue(now: Date) {
+  return and(
+    eq(nodeTurnsTable.status, "running"),
+    isNotNull(nodeTurnsTable.claimedAt),
+    isNotNull(nodeTurnsTable.package),
+    sql`${nodeTurnsTable.claimedAt} + (((${nodeTurnsTable.package}->>'timeoutMs')::bigint + ${TURN_RUNNING_GRACE_MS}) * interval '1 millisecond') <= ${sqlTimestamp(now)}`,
+  );
+}
+
+/** Turni `running` con lease scaduta. */
+function leaseExpired(now: Date) {
+  return and(eq(nodeTurnsTable.status, "running"), isNotNull(nodeTurnsTable.leaseExpiresAt), lte(nodeTurnsTable.leaseExpiresAt, now));
+}
+
+async function expireQueued(now: Date): Promise<number[]> {
   const rows = await db
     .update(nodeTurnsTable)
     .set({ status: "expired", package: null, finishedAt: now })
-    .where(
-      and(
-        eq(nodeTurnsTable.status, "queued"),
-        or(
-          lte(nodeTurnsTable.createdAt, new Date(now.getTime() - TURN_BUSY_QUEUE_TIMEOUT_MS)),
-          and(lte(nodeTurnsTable.createdAt, new Date(now.getTime() - TURN_CLAIM_TIMEOUT_MS)), sql`NOT ${nodeBusy}`),
-        ),
-      ),
-    )
+    .where(queuedTooLong(now))
     .returning({ id: nodeTurnsTable.id });
   return rows.map((r) => r.id);
 }
@@ -57,14 +80,7 @@ async function failOverdue(now: Date): Promise<number[]> {
   const rows = await db
     .update(nodeTurnsTable)
     .set({ status: "failed", errorCode: "timeout", package: null, finishedAt: now })
-    .where(
-      and(
-        eq(nodeTurnsTable.status, "running"),
-        isNotNull(nodeTurnsTable.claimedAt),
-        isNotNull(nodeTurnsTable.package),
-        sql`${nodeTurnsTable.claimedAt} + (((${nodeTurnsTable.package}->>'timeoutMs')::bigint + ${TURN_RUNNING_GRACE_MS}) * interval '1 millisecond') <= ${sqlTimestamp(now)}`,
-      ),
-    )
+    .where(runningOverdue(now))
     .returning({ id: nodeTurnsTable.id });
   return rows.map((r) => r.id);
 }
@@ -74,7 +90,7 @@ async function failLostLeases(now: Date): Promise<number[]> {
   const rows = await db
     .update(nodeTurnsTable)
     .set({ status: "failed", errorCode: "lease_lost", package: null, finishedAt: now })
-    .where(and(eq(nodeTurnsTable.status, "running"), isNotNull(nodeTurnsTable.leaseExpiresAt), lte(nodeTurnsTable.leaseExpiresAt, now)))
+    .where(leaseExpired(now))
     .returning({ id: nodeTurnsTable.id });
   return rows.map((r) => r.id);
 }
@@ -146,12 +162,36 @@ export function startNodeTurnSweeper(): () => void {
   return () => clearInterval(timer);
 }
 
-/** Avvio dell'API: i turni aperti falliscono `restart` (registro e token in memoria persi). Restituisce quanti. */
-export async function failInterruptedNodeTurns(): Promise<number> {
+/**
+ * Avvio dell'API: chiude `failed` `restart` solo i turni che nessun processo vivo può più servire, con le stesse regole
+ * del controllo ogni 5 s (lease scaduta, oltre il tempo massimo, in coda oltre la scadenza della presa). Gli altri
+ * turni aperti possono essere del container precedente, ancora acceso durante un deploy: li chiudono il report, il suo
+ * annullamento o, se quel processo non c'è più, la scadenza della lease, il tempo massimo e la scadenza della presa.
+ * Restituisce quanti.
+ */
+export async function failInterruptedNodeTurns(now: Date = new Date()): Promise<number> {
   const rows = await db
     .update(nodeTurnsTable)
-    .set({ status: "failed", errorCode: "restart", package: null, finishedAt: new Date() })
-    .where(inArray(nodeTurnsTable.status, [...OPEN_TURN_STATUSES]))
+    .set({ status: "failed", errorCode: "restart", package: null, finishedAt: now })
+    .where(or(queuedTooLong(now), leaseExpired(now), runningOverdue(now)))
+    .returning({ id: nodeTurnsTable.id });
+  notifyTurnsClosed(rows.map((r) => r.id));
+  return rows.length;
+}
+
+/**
+ * Spegnimento ordinato: chiude `cancelled` i turni aperti di questo processo (accodati qui e non ancora presi, o con
+ * qualcuno qui che ne attende l'esito). Nessun altro processo può finirli (token e registro sono in questa memoria): così il
+ * ping successivo del nodo riceve 409 e Claude Code si ferma subito, invece di lavorare fino al tempo massimo. I turni
+ * dell'altro processo non si toccano. Restituisce quanti.
+ */
+export async function cancelOwnedNodeTurns(): Promise<number> {
+  const ids = [...new Set([...localQueuedTurnIds(), ...registeredTurnIds()])];
+  if (ids.length === 0) return 0;
+  const rows = await db
+    .update(nodeTurnsTable)
+    .set({ status: "cancelled", package: null, finishedAt: new Date() })
+    .where(and(inArray(nodeTurnsTable.id, ids), inArray(nodeTurnsTable.status, [...OPEN_TURN_STATUSES])))
     .returning({ id: nodeTurnsTable.id });
   notifyTurnsClosed(rows.map((r) => r.id));
   return rows.length;

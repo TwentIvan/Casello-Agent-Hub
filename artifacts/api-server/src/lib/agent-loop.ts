@@ -116,12 +116,22 @@ export interface LoopDeps {
    * Un errore si ignora (si riprova al passo dopo).
    */
   takeInstructions?: () => Promise<UserInstruction[]>;
+  /**
+   * Controllo di stato della riga del lavoro (B1, punto 3 della revisione): false se la riga non è più in corso (chiusa
+   * dalla pulizia di un altro processo, annullata da una richiesta arrivata all'altro processo, eliminata). Si legge prima
+   * di ogni chiamata al modello e prima di eseguire le chiamate a strumenti di una risposta: con false il ciclo si chiude
+   * come `cancelled`, senza altre chiamate a modello o strumenti. Un errore conta come vivo (il ciclo prosegue).
+   */
+  isAlive?: () => Promise<boolean>;
 }
 
 export type LoopOutcome =
   | { type: "finished"; content: string; state: LoopState }
   | { type: "failed"; error: string; state: LoopState }
-  /** Annullato dall'esterno (`deps.signal`): niente altri passi, lo stato della run lo scrive chi ha annullato */
+  /**
+   * Annullato dall'esterno (`deps.signal`) o riga chiusa da altri (`deps.isAlive`): niente altri passi, lo stato del
+   * lavoro lo scrive chi ha annullato o chiuso la riga
+   */
   | { type: "cancelled"; state: LoopState };
 
 export { RECIPIENT_PARAM, SUMMARY_PARAM, MAX_SUMMARY_CHARS, QUEUE_FIELDS_MISSING, QUEUE_FAILED, queuedMessage };
@@ -230,7 +240,20 @@ export async function runAgentLoop(initial: LoopState, deps: LoopDeps): Promise<
   const cancelled = (): LoopOutcome | null =>
     deps.signal?.aborted ? finish({ type: "cancelled", state }) : null;
 
+  // Riga del lavoro chiusa da altri (vedi `LoopDeps.isAlive`); un errore nel controllo conta come vivo
+  const superseded = async (): Promise<boolean> => {
+    if (!deps.isAlive) return false;
+    try {
+      return !(await deps.isAlive());
+    } catch {
+      return false;
+    }
+  };
+
   for (;;) {
+    // 0. Prima di eseguire le chiamate di una risposta: la riga può essere stata chiusa durante la chiamata al modello
+    if (state.queue.length > 0 && (await superseded())) return finish({ type: "cancelled", state });
+
     // 1. Svuota la coda delle chiamate rimaste
     while (state.queue.length > 0) {
       if (deps.signal?.aborted) return finish({ type: "cancelled", state });
@@ -313,6 +336,8 @@ export async function runAgentLoop(initial: LoopState, deps: LoopDeps): Promise<
     // 2. Limiti, controllati prima di ogni chiamata al modello
     const stopped = cancelled();
     if (stopped) return stopped;
+    // Riga chiusa da altri durante i passi: nessuna chiamata al modello (e nessuna istruzione segnata come consegnata)
+    if (await superseded()) return finish({ type: "cancelled", state });
     // Istruzioni dell'utente arrivate durante i passi: entrano prima della prossima chiamata
     await deliverInstructions();
     syncActive();

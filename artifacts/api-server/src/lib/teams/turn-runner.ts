@@ -7,7 +7,18 @@ import { resolveModel, type ResolvedModel } from "../ai/executor";
 import { delegateTurn } from "../node-turns/delegate";
 import { logger } from "../logger";
 import { trackLiveWork } from "../live-work";
-import { modelChatDeps, newUsage, stepWriter, usageCost, usageCostPartial, type LoopUsage } from "../loop-wiring";
+import { isShuttingDown } from "../shutdown-state";
+import {
+  modelChatDeps,
+  newUsage,
+  nodeAliveGuard,
+  rowAliveCheck,
+  stepWriter,
+  usageCost,
+  usageCostPartial,
+  WORK_CLOSED_REPLY,
+  type LoopUsage,
+} from "../loop-wiring";
 import { isUniqueViolation } from "../pg-errors";
 import { listAttachments, type AttachmentView } from "./attachments";
 import { MAX_BULLETIN, emitEvent } from "./events";
@@ -149,6 +160,8 @@ export function pumpTurnInBackground(instanceId: number): void {
  * e lo esegue in background. Per una squadra chiusa i turni rimasti in coda diventano `failed`.
  */
 export async function pumpTurn(instanceId: number): Promise<TeamTurnRow | null> {
+  // Processo in spegnimento: il turno resta in coda e lo prende il container nuovo (`resumeDeferredTurns`, ogni minuto)
+  if (isShuttingDown()) return null;
   const [instance] = await db.select({ status: teamInstancesTable.status }).from(teamInstancesTable).where(eq(teamInstancesTable.id, instanceId)).limit(1);
   if (!instance) return null;
   // Squadra di un ciclo di evoluzione fermato: il turno resta in coda (i motivi si accumulano) e parte con «Riprendi»
@@ -185,7 +198,7 @@ export async function pumpTurn(instanceId: number): Promise<TeamTurnRow | null> 
   }
   if (!row) return null;
   // Registrato in questo processo: la pulizia del lavoro interrotto non lo chiude mentre gira
-  track(trackLiveWork("teamTurn", row.id, () => runTurn(row.id)));
+  track(trackLiveWork("teamTurn", row.id, (signal) => runTurn(row.id, signal)));
   return row;
 }
 
@@ -408,9 +421,12 @@ export function failedBeforeModel(turn: TurnOutcomeRow): boolean {
   return turn.status === "failed" && turn.promptTokens === 0 && turn.completionTokens === 0;
 }
 
-/** Turno chiuso all'avvio da `failInterruptedTeamWork`: `failed` «interrotto dal riavvio», token mai registrati. */
+/**
+ * Turno chiuso da `failInterruptedTeamWork`: `failed` «interrotto dal riavvio». Si riconosce dal solo messaggio fisso: da
+ * quando token e costo si scrivono dopo ogni chiamata al modello (B1, punto 4) un turno interrotto può averne.
+ */
 export function interruptedByRestart(turn: TurnOutcomeRow): boolean {
-  return turn.status === "failed" && turn.promptTokens === null && turn.completionTokens === null && turn.error === TASK_MESSAGES.interrupted;
+  return turn.status === "failed" && turn.error === TASK_MESSAGES.interrupted;
 }
 
 /**
@@ -454,8 +470,9 @@ export async function carriedTurnReasons(turn: Pick<TeamTurnRow, "id" | "instanc
     .limit(MAX_CARRIED_TURNS);
   const chain: { reason: TeamTurnReason; interrupted: boolean }[][] = [];
   for (const r of rows) {
-    if (failedBeforeModel(r)) chain.unshift(r.reasons.map((reason) => ({ reason, interrupted: false })));
-    else if (interruptedByRestart(r)) chain.unshift(r.reasons.filter(survivesRestart).map((reason) => ({ reason, interrupted: true })));
+    // Prima l'interruzione: un turno interrotto può avere 0 token come uno fallito prima del modello
+    if (interruptedByRestart(r)) chain.unshift(r.reasons.filter(survivesRestart).map((reason) => ({ reason, interrupted: true })));
+    else if (failedBeforeModel(r)) chain.unshift(r.reasons.map((reason) => ({ reason, interrupted: false })));
     else break;
   }
   const seen = new Set(turn.reasons.map((r) => JSON.stringify(r)));
@@ -477,7 +494,7 @@ export async function carriedReasons(turn: Pick<TeamTurnRow, "id" | "instanceId"
 }
 
 /** Esegue il ciclo dell'agente per un turno `running`; non scrive lo stato finale. */
-async function executeTurn(turn: TeamTurnRow, usage: LoopUsage): Promise<TurnResult> {
+async function executeTurn(turn: TeamTurnRow, usage: LoopUsage, abortSignal?: AbortSignal): Promise<TurnResult> {
   const [instance] = await db.select().from(teamInstancesTable).where(eq(teamInstancesTable.id, turn.instanceId)).limit(1);
   if (!instance) return { status: "failed", error: INSTANCE_MESSAGES.notFound, aiModelId: null };
   const roles = InstanceRoleSchema.array().parse(instance.roles);
@@ -512,7 +529,8 @@ async function executeTurn(turn: TeamTurnRow, usage: LoopUsage): Promise<TurnRes
     userRequested,
     decisionOnly: decisionOnlyTurn(allReasons),
   });
-  const signal = new AbortController().signal;
+  // Interrotto solo dallo spegnimento del processo (`abortLiveWork`), che ha già chiuso la riga
+  const signal = abortSignal ?? new AbortController().signal;
   const toolDeps = {
     tools,
     executeTool: roleToolExecutor(roleTools, internal),
@@ -539,10 +557,14 @@ async function executeTurn(turn: TeamTurnRow, usage: LoopUsage): Promise<TurnRes
         signal,
         logContext: { teamTurnId: turn.id },
         ...(resolved ? { resolved } : {}),
+        // Token e costo nella riga dopo ogni chiamata (B1, punto 4)
+        onUsage: (u) => writeTurnUsage(turn.id, modelId, u),
       }),
       ...toolDeps,
       limits: LEAD_LIMITS,
       signal,
+      // Turno chiuso da altri (pulizia di un altro processo): si ferma alla chiamata successiva (B1, punto 3)
+      isAlive: turnAliveCheck(turn.id),
     };
     const outcome = await runAgentLoop({ messages, queue: [], rounds: 0, tokens: 0, activeMs: 0 }, deps);
     switch (outcome.type) {
@@ -561,6 +583,9 @@ async function executeTurn(turn: TeamTurnRow, usage: LoopUsage): Promise<TurnRes
   if (resolved?.kind !== "node") return cloudTurn(aiModelId, resolved ?? undefined);
 
   const t0 = Date.now();
+  // Turno chiuso da altri mentre Claude Code lavora: la delega si interrompe (controllo a ogni chiamata e a intervalli)
+  const nodeStop = new AbortController();
+  const guard = nodeAliveGuard(turnAliveCheck(turn.id), () => nodeStop.abort());
   const outcome = await delegateTurn({
     resolved,
     userId: resolved.ownerUserId,
@@ -568,12 +593,12 @@ async function executeTurn(turn: TeamTurnRow, usage: LoopUsage): Promise<TurnRes
     refId: turn.id,
     messages,
     tools: functionTools.filter((t): t is ChatCompletionFunctionTool => t.type === "function"),
-    dispatch: (call) => dispatchAgentCall(call, toolDeps),
+    dispatch: (call) => guard.guardDispatch(() => dispatchAgentCall(call, toolDeps), WORK_CLOSED_REPLY),
     // Giri del ciclo cloud più la risposta finale
     maxTurns: LEAD_LIMITS.maxRounds + 1,
     timeoutMs: LEAD_NODE_TIMEOUT_MS,
-    signal,
-  });
+    signal: AbortSignal.any([signal, nodeStop.signal]),
+  }).finally(() => guard.dispose());
   const durationMs = Date.now() - t0;
   const note = await nodeNote(resolved.nodeId);
   switch (outcome.kind) {
@@ -674,7 +699,38 @@ function budgetBulletin(text: string): string {
   return `${head}.${suffix}`;
 }
 
-/** Chiude il turno (UPDATE condizionato a `running`), aggiorna `last_turn_at` e, se è fallito, segnala `bloccato`. */
+/** Controllo di stato del turno prima di ogni chiamata al modello (B1, punto 3): vivo se ancora `running`. */
+function turnAliveCheck(turnId: number): () => Promise<boolean> {
+  return rowAliveCheck(
+    async () => (await db.select({ status: teamTurnsTable.status }).from(teamTurnsTable).where(eq(teamTurnsTable.id, turnId)).limit(1))[0]?.status,
+    ["running"],
+    { teamTurnId: turnId },
+  );
+}
+
+/**
+ * Token, costo e modello del turno (totali del turno, non incrementi) con un UPDATE NON condizionato allo stato: scritti
+ * dopo ogni chiamata al modello (B1, punto 4) e alla fine se il turno è stato chiuso da altri, così il costo resta e conta
+ * nei tetti anche quando la pulizia o lo spegnimento di un altro processo chiudono la riga. Modello null = invariato.
+ */
+function writeTurnUsage(turnId: number, aiModelId: number | null, usage: LoopUsage): Promise<unknown> {
+  return db
+    .update(teamTurnsTable)
+    .set({
+      ...(aiModelId !== null ? { aiModelId } : {}),
+      promptTokens: usage.promptTokens,
+      completionTokens: usage.completionTokens,
+      cachedTokens: usage.cachedTokens,
+      costUsd: usageCost(usage),
+      costPartial: usageCostPartial(usage),
+    })
+    .where(eq(teamTurnsTable.id, turnId));
+}
+
+/**
+ * Chiude il turno (UPDATE condizionato a `running`), aggiorna `last_turn_at` e, se è fallito, segnala `bloccato`. Chiuso
+ * da altri nel frattempo: l'esito resta il loro, token e costo si scrivono comunque.
+ */
 async function finishTurn(turn: TeamTurnRow, result: TurnResult, usage: LoopUsage): Promise<void> {
   const now = new Date();
   const [closed] = await db
@@ -692,7 +748,14 @@ async function finishTurn(turn: TeamTurnRow, result: TurnResult, usage: LoopUsag
     })
     .where(and(eq(teamTurnsTable.id, turn.id), eq(teamTurnsTable.status, "running")))
     .returning({ id: teamTurnsTable.id });
-  if (!closed) return;
+  if (!closed) {
+    if (usage.promptTokens + usage.completionTokens > 0) {
+      await writeTurnUsage(turn.id, result.aiModelId, usage).catch((err: unknown) =>
+        logger.error({ teamTurnId: turn.id, errName: errName(err) }, "Uso del turno chiuso da altri non registrato"),
+      );
+    }
+    return;
+  }
   await db.update(teamInstancesTable).set({ lastTurnAt: now }).where(eq(teamInstancesTable.id, turn.instanceId));
   if (result.status === "failed") {
     const bulletin = `Turno del capo non riuscito: ${result.error ?? TURN_MESSAGES.internalError}`;
@@ -704,13 +767,13 @@ async function finishTurn(turn: TeamTurnRow, result: TurnResult, usage: LoopUsag
  * Esegue un turno già `running` (preso da pumpTurn) e lo chiude; poi fa partire il turno accumulato in coda. Non
  * lancia: un errore inatteso chiude il turno come `failed` con un messaggio fisso (nel log solo il tipo dell'errore).
  */
-export async function runTurn(turnId: number): Promise<void> {
+export async function runTurn(turnId: number, signal?: AbortSignal): Promise<void> {
   const usage = newUsage();
   let turn: TeamTurnRow | undefined;
   try {
     [turn] = await db.select().from(teamTurnsTable).where(eq(teamTurnsTable.id, turnId)).limit(1);
     if (!turn || turn.status !== "running") return;
-    const result = await executeTurn(turn, usage);
+    const result = await executeTurn(turn, usage, signal);
     await finishTurn(turn, result, usage);
   } catch (err) {
     logger.error({ teamTurnId: turnId, errName: errName(err) }, "Turno del capo fallito per un errore inatteso");

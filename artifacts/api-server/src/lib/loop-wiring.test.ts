@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { addUsage, newUsage, usageCost, usageCostPartial } from "./loop-wiring";
+import { describe, expect, it, vi } from "vitest";
+import { addUsage, newUsage, nodeAliveGuard, rowAliveCheck, usageCost, usageCostPartial } from "./loop-wiring";
 
 const reply = (promptTokens: number, completionTokens: number, costUsd: number | null) => ({
   content: null,
@@ -59,5 +59,36 @@ describe("usageCostPartial", () => {
     addUsage(unpriced, reply(1000, 500, null));
     expect(unpriced.costPartial).toBe(true);
     expect(usageCostPartial(unpriced)).toBe(false);
+  });
+});
+
+describe("rowAliveCheck (B1, punto 3)", () => {
+  it("viva solo con uno stato ammesso; riga sparita = non viva", async () => {
+    expect(await rowAliveCheck(async () => "running", ["running"], {})()).toBe(true);
+    expect(await rowAliveCheck(async () => "cancelled", ["running"], {})()).toBe(false);
+    expect(await rowAliveCheck(async () => undefined, ["running"], {})()).toBe(false);
+  });
+
+  it("un errore del DB nella lettura conta come viva", async () => {
+    const check = rowAliveCheck(async () => {
+      throw new Error("db giù");
+    }, ["running"], {});
+    expect(await check()).toBe(true);
+  });
+});
+
+describe("nodeAliveGuard", () => {
+  it("riga chiusa: la chiamata non si esegue, risponde `closed` e ferma la delega una volta sola", async () => {
+    let alive = true;
+    const stop = vi.fn();
+    const guard = nodeAliveGuard(async () => alive, stop);
+    const call = vi.fn(async () => "eseguita");
+    expect(await guard.guardDispatch(call, "chiusa")).toBe("eseguita");
+    alive = false;
+    expect(await guard.guardDispatch(call, "chiusa")).toBe("chiusa");
+    expect(await guard.guardDispatch(call, "chiusa")).toBe("chiusa");
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(stop).toHaveBeenCalledTimes(1);
+    guard.dispose();
   });
 });

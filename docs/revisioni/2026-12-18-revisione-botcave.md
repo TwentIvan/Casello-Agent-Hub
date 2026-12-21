@@ -44,6 +44,11 @@ Revisione dell'intero repository al commit `957d2887` (branch `main`). La revisi
 > - **I20**: al più 300 run per innesco in 24 ore, poi l'innesco va in errore; la pulizia delle chiavi viste tocca solo gli inneschi attivi e una sorveglianza ferma da oltre 30 giorni rifà la linea di partenza; avviso in «Oggi» per le azioni scartate a coda piena. Resta il legame run → chiave vista (un elemento la cui run cade al riavvio non si riprova).
 > - **B9**: indicatore `cost_partial` su run, compiti e turni, importo mostrato come minimo in console, conteggio nel riepilogo dei tetti. Restano le altre sedi di spesa e il tetto predefinito non nullo.
 > - **B1, punto 1**: pulizie del lavoro interrotto periodiche, con soglia d'età ed esclusione di ciò che gira nel processo, anche all'avvio; `runs.started_at`. Restano i punti 2–4 (`SIGTERM`, controllo di stato prima di ogni chiamata, costi scritti a ogni chiamata) e I21.
+>
+> **Aggiornamento del 22 dicembre 2026 (deploy ordinato).** Nel branch `feat/deploy-ordinato`:
+> - **B1, punti 2–4**: gestore `SIGTERM` (smette di prendere lavoro, chiude il lavoro vivo nel processo con gli effetti del riavvio, esce entro 8 s); controllo dello stato della riga prima di ogni chiamata al modello e prima degli strumenti; token e costo scritti dopo ogni chiamata, anche se la riga è chiusa da altri.
+> - **I21**: il claim dei turni del nodo prende solo i turni del processo che ne ha il token; all'avvio si chiudono solo i turni non più servibili; `/mcp/turn` su un processo senza registro invita a riprovare invece di dare 401; «Annulla» arrivato all'altro container ferma la run alla chiamata successiva. Il token utente era già coperto dal punto 1.
+> - **Restano**: dopo un arresto improvviso i turni del nodo del processo morto finiscono per lease o tempo massimo; un messaggio accodato di una chat interrotta allo spegnimento resta in coda finché l'utente non agisce; il tempo di grazia di Coolify va verificato (almeno 10 s).
 
 ## In breve
 

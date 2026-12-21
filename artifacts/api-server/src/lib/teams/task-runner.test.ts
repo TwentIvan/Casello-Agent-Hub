@@ -404,6 +404,27 @@ describe("compiti dei ruoli cloud", () => {
     expect((await getPlan(instanceId)).tasks[0]).toMatchObject({ status: "done", outcome: "x".repeat(300) });
   });
 
+  it("compito chiuso da un altro processo durante la chiamata al modello: le chiamate della risposta non si eseguono, esito intatto, costo registrato", async () => {
+    const tool = await insertTool(READ_WI(appAId));
+    const instanceId = await seedTeam([cloudRole([tool])]);
+    fake.delayMs = 300;
+    fake.chatReply = () => call("leggi_wi", { id: "1" });
+    const started = await startTask(instanceId, "t1");
+    await waitFor(async () => chatRequests().length === 1);
+    // Chiusura scritta da un altro processo (pulizia del lavoro interrotto): l'interruttore di questo processo non scatta
+    await db.update(teamTasksTable).set({ status: "failed", outcome: "interrotto dal riavvio", error: "interrotto dal riavvio", finishedAt: new Date() }).where(eq(teamTasksTable.id, started.id));
+    await settleTaskExecutions();
+
+    const [task] = await db.select().from(teamTasksTable).where(eq(teamTasksTable.id, started.id));
+    expect(appA.requests).toHaveLength(0);
+    expect(chatRequests()).toHaveLength(1);
+    expect(task).toMatchObject({ status: "failed", error: "interrotto dal riavvio", promptTokens: 10, completionTokens: 5 });
+    // 10 token × 1000 $/M + 5 × 2000 $/M
+    expect(Number(task!.costUsd)).toBeCloseTo(0.02, 8);
+    // Nessun evento né turno del capo dalla chiusura mancata: li produce chi ha chiuso la riga
+    expect(await listEvents(instanceId)).toHaveLength(0);
+  });
+
   it("limite di giri: failed con il motivo, evento bloccato", async () => {
     const tool = await insertTool(READ_WI(appAId));
     const instanceId = await seedTeam([cloudRole([tool])]);

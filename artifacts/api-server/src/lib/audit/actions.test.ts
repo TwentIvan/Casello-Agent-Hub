@@ -64,6 +64,50 @@ describe("route del registro delle azioni", () => {
     expect(deny.objectId).toBeNull();
   });
 
+  // Revisione I6: Express non distingue maiuscole né barra finale; il registro deve riconoscere le stesse richieste
+  describe("varianti del percorso che arrivano all'handler", () => {
+    /** Percorso d'esempio ricavato dal pattern: ogni gruppo `([^/]+)` diventa un id, le alternative la prima scelta. */
+    function sample(route: (typeof AUDIT_ROUTES)[number]): string {
+      const path = route.pattern.source
+        .replace(/^\^/, "")
+        .replace(/\\\/\?\$$|\/\?\$$/, "")
+        .replace(/\\\//g, "/")
+        .replace(/\(\[\^\/\]\+\)/g, "7")
+        .replace(/\[\^\/\]\+/g, "abcd-efgh")
+        .replace(/\(([a-z]+)\|[^)]*\)/g, "$1");
+      expect(path, route.action).toMatch(/^[/a-z0-9-]+$/);
+      return path;
+    }
+    const mixedCase = (path: string) =>
+      path
+        .split("/")
+        .map((s) => (s ? s[0]!.toUpperCase() + s.slice(1) : s))
+        .join("/");
+
+    it.each(AUDIT_ROUTES.map((r) => [`${r.method} ${r.action}`, r] as const))("%s", (_label, route) => {
+      const path = sample(route);
+      const exact = matchAuditRoute(route.method, path);
+      expect(exact?.route, path).toBe(route);
+      for (const variant of [mixedCase(path), path.toUpperCase(), `${path}/`, `${mixedCase(path)}/`]) {
+        const m = matchAuditRoute(route.method, variant);
+        expect(m?.route, variant).toBe(route);
+        // Gli id estratti sono gli stessi, a meno delle maiuscole
+        expect(m!.params.map((p) => p.toLowerCase()), variant).toEqual(exact!.params.map((p) => p.toLowerCase()));
+      }
+    });
+
+    it("l'esempio della revisione lascia l'evento con il numero della voce", () => {
+      const m = matchAuditRoute("POST", "/Pending-Actions/3/approve");
+      expect(m?.route.action).toBe("pending_action.approve");
+      expect(auditEventFor(m!, {}, { kind: "action", status: "done" }).objectId).toBe("3");
+    });
+
+    it("un id non numerico è comunque riconosciuto (l'handler decide se esiste)", () => {
+      expect(matchAuditRoute("DELETE", "/account/tokens/0x1")?.route.action).toBe("api_token.revoke");
+      expect(matchAuditRoute("DELETE", "/account/tokens/1/2")).toBeNull();
+    });
+  });
+
   it("ogni route ha un'azione e un metodo di scrittura", () => {
     for (const r of AUDIT_ROUTES) {
       expect(r.action).toMatch(/^[a-z_]+(\.[a-z_]+)+$/);

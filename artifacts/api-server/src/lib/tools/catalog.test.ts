@@ -215,7 +215,9 @@ describe("tool composti nel catalogo", () => {
     await pool.query("TRUNCATE apps RESTART IDENTITY CASCADE");
   });
 
-  async function seedComposite(steps: { name: string; level?: "L0" | "L1" | "L2" | "L3"; status?: "active" | "draft"; sensitive?: boolean }[]) {
+  async function seedComposite(
+    steps: { name: string; level?: "L0" | "L1" | "L2" | "L3"; status?: "active" | "draft"; sensitive?: boolean; nestedSensitive?: boolean }[],
+  ) {
     const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example" }).returning();
     const [general] = await db.insert(agentsTable).values({ appId: app!.id, name: "Generale", role: "general" }).returning();
     await db.insert(appToolsTable).values([
@@ -226,7 +228,14 @@ describe("tool composti nel catalogo", () => {
         status: s.status ?? ("active" as const),
         level: s.level ?? ("L0" as const),
         definition: { method: "POST", path: `/${s.name}`, paramLocations: {} },
-        paramsSchema: { type: "object", properties: { codice: { type: "string", ...(s.sensitive ? { "x-sensitive": true } : {}) } } },
+        paramsSchema: {
+          type: "object",
+          properties: {
+            codice: s.nestedSensitive
+              ? { type: "array", items: { type: "object", properties: { token: { type: "string", "x-sensitive": true } } } }
+              : { type: "string", ...(s.sensitive ? { "x-sensitive": true } : {}) },
+          },
+        },
       })),
       {
         appId: app!.id,
@@ -268,6 +277,12 @@ describe("tool composti nel catalogo", () => {
     const general = await seedComposite([{ name: "accedi", sensitive: true }]);
     const combo = (await loadAgentTools(general.id)).find((t) => t.name === "combo")!;
     expect(maskSensitiveArgs(combo, { codice: "segreto", altro: "x" })).toEqual({ codice: "***", altro: "x" });
+  });
+
+  it("I7: un argomento che finisce in un parametro con parti sensibili (array di oggetti) diventa sensibile nel composto", async () => {
+    const general = await seedComposite([{ name: "invia", nestedSensitive: true }]);
+    const combo = (await loadAgentTools(general.id)).find((t) => t.name === "combo")!;
+    expect(maskSensitiveArgs(combo, { codice: [{ token: "t" }], altro: "x" })).toEqual({ codice: "***", altro: "x" });
   });
 
   it("resolveCompositeTools lascia com'erano gli altri tool", async () => {

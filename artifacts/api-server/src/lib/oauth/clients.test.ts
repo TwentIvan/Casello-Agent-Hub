@@ -10,6 +10,7 @@ import {
   redirectMatches,
   registerClient,
   resolveClient,
+  saveDocumentClient,
   type DocumentDownloader,
 } from "./clients";
 import { OAuthError } from "./errors";
@@ -123,11 +124,15 @@ describe("resolveClient", () => {
     expect(await resolveClient("cac_inesistente", boom)).toBeNull();
   });
 
-  it("documento del client: scaricato, client_id coerente, redirect ammessi", async () => {
+  it("documento del client: scaricato, client_id coerente, redirect ammessi; si salva solo con saveDocumentClient", async () => {
     const doc = { client_id: DOC_URL, client_name: "App di prova", redirect_uris: [CLAUDE_CB] };
     const client = await resolveClient(DOC_URL, docFetch(doc));
-    expect(client).toMatchObject({ clientId: DOC_URL, kind: "metadata", name: "App di prova", redirectUris: [CLAUDE_CB] });
+    expect(client).toMatchObject({ id: null, clientId: DOC_URL, kind: "metadata", name: "App di prova", redirectUris: [CLAUDE_CB] });
     expect(client?.metadataFetchedAt).toBeInstanceOf(Date);
+    // risolvere non scrive nulla
+    expect(await db.select().from(oauthClientsTable)).toHaveLength(0);
+    const saved = await saveDocumentClient(client!);
+    expect(saved).toMatchObject({ clientId: DOC_URL, kind: "metadata", name: "App di prova" });
 
     // entro 24 h non si riscarica
     let calls = 0;
@@ -138,12 +143,15 @@ describe("resolveClient", () => {
     expect((await resolveClient(DOC_URL, counting))?.name).toBe("App di prova");
     expect(calls).toBe(0);
 
-    // dopo 24 h si riscarica e aggiorna
+    // dopo 24 h si riscarica (con l'id della riga) e si aggiorna solo salvando
     await pool.query("UPDATE oauth_clients SET metadata_fetched_at = now() - interval '25 hours'");
     const again = await resolveClient(DOC_URL, docFetch({ ...doc, client_name: "Nuovo nome" }));
-    expect(again?.name).toBe("Nuovo nome");
+    expect(again).toMatchObject({ id: saved!.id, name: "Nuovo nome" });
+    expect((await db.select().from(oauthClientsTable))[0]!.name).toBe("App di prova");
+    await saveDocumentClient(again!);
     const rows = await db.select().from(oauthClientsTable);
     expect(rows).toHaveLength(1);
+    expect(rows[0]!.name).toBe("Nuovo nome");
   });
 
   it("documento non valido → null (client_id diverso, redirect HTTP, non JSON, errore di scarico)", async () => {
@@ -197,6 +205,8 @@ describe("resolveClient", () => {
     );
     const doc = { client_id: DOC_URL, client_name: "x", redirect_uris: [CLAUDE_CB] };
     expect(await resolveClient(DOC_URL, docFetch(doc))).toBeNull();
+    // anche al salvataggio il tetto si ricontrolla (pieno tra la pagina e il consenso)
+    expect(await saveDocumentClient({ id: null, clientId: DOC_URL, kind: "metadata", name: "x", redirectUris: [CLAUDE_CB], metadataFetchedAt: new Date() })).toBeNull();
     await expect(registerClient({ redirect_uris: [CLAUDE_CB] })).rejects.toMatchObject({ status: 503 });
   });
 });

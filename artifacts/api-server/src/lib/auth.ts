@@ -2,12 +2,12 @@
 // httpOnly e middleware che protegge /api. Chi entra lo decide isAllowed (users.ts); la sessione porta
 // l'id dell'utente (userId) più i dati da mostrare.
 
-import { Router, type IRouter, type Request, type RequestHandler } from "express";
+import { Router, type IRouter, type Request, type RequestHandler, type Response } from "express";
 import session, { type SessionData } from "express-session";
 import connectPgSimple from "connect-pg-simple";
 import * as oidc from "openid-client";
 import { eq } from "drizzle-orm";
-import { db, pool, usersTable } from "@workspace/db";
+import { db, pool, userIdentitiesTable, usersTable } from "@workspace/db";
 import { GetAuthProvidersResponse, GetCurrentUserResponse } from "@workspace/api-zod";
 import { githubConfig } from "./github/config";
 import { githubAuthRouter } from "./github/oauth-routes";
@@ -30,6 +30,11 @@ declare module "express-session" {
   interface SessionData {
     /** Utente di Casello. Manca nelle sessioni della fase 1: si ricava da user.email alla prima richiesta. */
     userId?: number;
+    /**
+     * Ora del login (ms): la sessione vale al più SESSION_MAX_AGE_MS da qui, anche se usata ogni giorno. Manca nelle sessioni
+     * aperte prima della revisione I2: alla prima richiesta vale come login di adesso (nessuno viene sloggato al deploy).
+     */
+    loginAt?: number;
     /** Dati da mostrare (email, nome, foto). */
     user?: SessionUser;
     oidc?: { state: string; nonce: string; codeVerifier: string; returnTo: string };
@@ -77,6 +82,45 @@ declare global {
 
 const isProduction = process.env.NODE_ENV === "production";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** Durata assoluta di una sessione dal login: oltre serve un nuovo login, anche se il cookie si rinnova a ogni richiesta. */
+export const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+/** Per quanto si tiene in memoria l'esito di `isAllowed` per un utente con la sessione. */
+export const SESSION_ALLOWED_CACHE_MS = 60_000;
+
+/** Messaggi fissi delle sessioni rifiutate (401). */
+export const SESSION_MESSAGES = {
+  required: "Login richiesto",
+  expired: "sessione scaduta: accedi di nuovo",
+  notAllowed: "account non più abilitato: chiedi l'accesso all'amministratore",
+} as const;
+
+// Esito di isAllowed per utente: l'email si rilegge dal DB al più una volta ogni SESSION_ALLOWED_CACHE_MS
+const sessionAllowedCache = new Map<number, { allowed: boolean; checkedAt: number }>();
+const SESSION_ALLOWED_CACHE_MAX = 1_000;
+
+/** Solo per i test: svuota la cache degli utenti ammessi. */
+export function resetSessionAllowedCache(): void {
+  sessionAllowedCache.clear();
+}
+
+/**
+ * L'utente della sessione è ancora in ALLOWED_EMAILS: la sua email o quella di un'identità collegata (Google, GitHub), così
+ * chi è entrato con GitHub non resta fuori; un utente eliminato non lo è.
+ */
+async function sessionUserAllowed(userId: number): Promise<boolean> {
+  const now = Date.now();
+  const cached = sessionAllowedCache.get(userId);
+  if (cached && now - cached.checkedAt < SESSION_ALLOWED_CACHE_MS) return cached.allowed;
+  const [user] = await db.select({ email: usersTable.email }).from(usersTable).where(eq(usersTable.id, userId)).limit(1);
+  const identities = user
+    ? await db.select({ email: userIdentitiesTable.email }).from(userIdentitiesTable).where(eq(userIdentitiesTable.userId, userId))
+    : [];
+  const emails = [user?.email, ...identities.map((i) => i.email)].filter((e): e is string => typeof e === "string" && e !== "");
+  const allowed = user !== undefined && isAllowed(emails);
+  if (sessionAllowedCache.size >= SESSION_ALLOWED_CACHE_MAX) sessionAllowedCache.clear();
+  sessionAllowedCache.set(userId, { allowed, checkedAt: now });
+  return allowed;
+}
 const DEV_USER: SessionUser = { email: "dev@localhost", name: "Sviluppo locale", picture: null };
 
 // Solo per lo sviluppo locale senza credenziali Google: mai in produzione.
@@ -257,13 +301,65 @@ export const AGENT_DENIED_ROUTES: ReadonlyArray<{ method: "POST" | "PUT" | "PATC
   { method: "DELETE", path: /^\// },
 ];
 
+/** Percorso relativo a `requireAuth` con segmenti `[^/]+`, barra finale facoltativa, senza distinguere le maiuscole. */
+const agentRoute = (path: string) => new RegExp(`^${path.replace(/:[a-z]+/gi, "[^/]+")}/?$`, "i");
+
 /**
- * GET e HEAD leggono (api:read o api:write); gli altri metodi scrivono (solo api:write); `agent` legge e scrive tutto
- * tranne le route di AGENT_DENIED_ROUTES (nessun DELETE); `runs` solo sulle route di RUNS_SCOPE_ROUTES.
+ * Scritture ammesse all'ambito `agent` (elenco di permessi, revisione I1): una per ogni strumento HTTP attivo che non legge del
+ * catalogo dell'App 4 (`docs/botcave-self/catalogo-tool.json`, il Responsabile di Botcave), con il nome dei tool che la usano.
+ * L'elenco sta nel codice (il file non si legge a runtime); `test/botcave-self-catalog.test.ts` controlla che ogni tool attivo
+ * del catalogo sia coperto e che ogni permesso nomini un tool vero. Un tool aggiunto all'App 4 a mano o da un agente fuori dal
+ * catalogo non può quindi scrivere altrove. Regole ulteriori nelle route: livello dei tool (`app-tools.ts`), conferma delle
+ * scritture e tetto degli agenti (`agents.ts`), solo inneschi di sorveglianza (`triggers.ts`), merge dei ruoli (`merge-guard.ts`).
+ */
+export const AGENT_ALLOWED_WRITES: ReadonlyArray<{ method: "POST" | "PUT" | "PATCH"; path: RegExp; tools: readonly string[] }> = [
+  // Agenti e run
+  { method: "POST", path: agentRoute("/agents"), tools: ["create_area_agent"] },
+  { method: "PATCH", path: agentRoute("/agents/:id"), tools: ["update_agent"] },
+  { method: "PUT", path: agentRoute("/agents/:id/tools"), tools: ["set_agent_tools"] },
+  { method: "POST", path: agentRoute("/agents/:id/runs"), tools: ["trigger_run"] },
+  { method: "POST", path: agentRoute("/runs/:id/cancel"), tools: ["cancel_run"] },
+  // Catalogo dei tool delle app
+  { method: "POST", path: agentRoute("/apps/:id/tools"), tools: ["create_app_tool"] },
+  { method: "PATCH", path: agentRoute("/apps/:id/tools/:toolId"), tools: ["update_app_tool"] },
+  { method: "POST", path: agentRoute("/apps/:id/mcp-tools/refresh"), tools: ["refresh_mcp_tools"] },
+  // Inneschi (solo sorveglianza: la creazione di un webhook è negata nella route)
+  { method: "POST", path: agentRoute("/agents/:id/triggers"), tools: ["create_trigger"] },
+  { method: "POST", path: agentRoute("/triggers/:id/pause"), tools: ["pause_trigger"] },
+  { method: "POST", path: agentRoute("/triggers/:id/resume"), tools: ["resume_trigger"] },
+  { method: "POST", path: agentRoute("/triggers/:id/test"), tools: ["test_trigger"] },
+  // Architetto e piano
+  { method: "POST", path: agentRoute("/apps/:id/analyses"), tools: ["start_analysis"] },
+  { method: "POST", path: agentRoute("/analyses/:id/cancel"), tools: ["cancel_analysis"] },
+  { method: "POST", path: agentRoute("/apps/:id/plan/issues"), tools: ["create_plan_issues"] },
+  // Skill e modelli di squadra
+  { method: "POST", path: agentRoute("/skills"), tools: ["create_skill"] },
+  { method: "PATCH", path: agentRoute("/skills/:code"), tools: ["update_skill"] },
+  { method: "POST", path: agentRoute("/skills/:code/deprecate"), tools: ["deprecate_skill"] },
+  { method: "POST", path: agentRoute("/team-templates"), tools: ["create_team_template"] },
+  { method: "PUT", path: agentRoute("/team-templates/:id"), tools: ["update_team_template"] },
+  // Squadre
+  { method: "POST", path: agentRoute("/team-instances"), tools: ["create_team_instance"] },
+  { method: "PUT", path: agentRoute("/team-instances/:id"), tools: ["update_team_instance"] },
+  { method: "POST", path: agentRoute("/team-instances/:id/updates/apply"), tools: ["apply_team_updates"] },
+  { method: "POST", path: agentRoute("/team-instances/:id/activate"), tools: ["activate_team"] },
+  { method: "POST", path: agentRoute("/team-instances/:id/close"), tools: ["close_team"] },
+  { method: "POST", path: agentRoute("/team-instances/:id/messages"), tools: ["send_message_to_lead"] },
+  { method: "PUT", path: agentRoute("/team-instances/:id/budget"), tools: ["set_team_budget"] },
+  // Catalogo dei modelli
+  { method: "POST", path: agentRoute("/catalog/refresh"), tools: ["refresh_model_catalog"] },
+];
+
+/**
+ * GET e HEAD leggono (api:read o api:write); gli altri metodi scrivono (solo api:write); `agent` legge tutto (le route
+ * `sessionOnly` restano 403) e scrive solo sulle route di AGENT_ALLOWED_WRITES, mai su quelle di AGENT_DENIED_ROUTES, che
+ * prevalgono; `runs` solo sulle route di RUNS_SCOPE_ROUTES.
  */
 export function hasScopeFor(method: string, path: string, scopes: TokenScope[]): boolean {
   if (scopes.includes("agent")) {
-    return method === "GET" || method === "HEAD" || !AGENT_DENIED_ROUTES.some((r) => r.method === method && r.path.test(path));
+    if (method === "GET" || method === "HEAD") return true;
+    if (AGENT_DENIED_ROUTES.some((r) => r.method === method && r.path.test(path))) return false;
+    return AGENT_ALLOWED_WRITES.some((r) => r.method === method && r.path.test(path));
   }
   const base = method === "GET" || method === "HEAD" ? scopes.includes("api:read") || scopes.includes("api:write") : scopes.includes("api:write");
   if (base) return true;
@@ -348,8 +444,21 @@ export const requireAuth: RequestHandler = async (req, res, next) => {
     }
     const userId = await sessionUserId(req);
     if (userId === null) {
-      res.status(401).json({ error: "Login richiesto" });
+      res.status(401).json({ error: SESSION_MESSAGES.required });
       return;
+    }
+    // Sessione vera (non l'utente di sviluppo): durata assoluta dal login e utente ancora ammesso
+    if (!authDisabled) {
+      const now = Date.now();
+      if (typeof req.session.loginAt !== "number") req.session.loginAt = now;
+      if (now - req.session.loginAt > SESSION_MAX_AGE_MS) {
+        endSession(req, res, SESSION_MESSAGES.expired);
+        return;
+      }
+      if (!(await sessionUserAllowed(userId))) {
+        endSession(req, res, SESSION_MESSAGES.notAllowed);
+        return;
+      }
     }
     req.userId = userId;
     req.auth = { kind: "session" };
@@ -358,6 +467,19 @@ export const requireAuth: RequestHandler = async (req, res, next) => {
     next(err);
   }
 };
+
+/** Chiude la sessione (store e cookie) e risponde 401 con il messaggio fisso: la console torna alla pagina di login. */
+function endSession(req: Request, res: Response, message: string): void {
+  const reply = () => {
+    res.clearCookie("casello.sid");
+    res.status(401).json({ error: message });
+  };
+  req.session.destroy((err: unknown) => {
+    // La sessione resta comunque rifiutata a ogni richiesta: basta registrare il nome dell'errore
+    if (err) logger.error({ errName: err instanceof Error ? err.name : "unknown" }, "Chiusura della sessione non riuscita");
+    reply();
+  });
+}
 
 /** Operazioni solo con il login (chiavi, tetti, token, account collegati): con un token → 403. */
 export const sessionOnly: RequestHandler = (req, res, next) => {
@@ -507,6 +629,7 @@ export function authRouter(): IRouter {
         }
         req.session.userId = dbUser.id;
         req.session.user = user;
+        req.session.loginAt = Date.now();
         void recordAudit({ userId: dbUser.id, action: "auth.login", objectType: null, detail: { provider: "google" }, via: "session", ip: req.ip ?? null });
         req.session.save(() => res.redirect(pending.returnTo));
       });

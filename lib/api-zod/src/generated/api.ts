@@ -979,7 +979,7 @@ export const NodeUninstalledResponse = zod.void()
 
 
 /**
- * Il codice si accetta con o senza trattino e in minuscolo. Sconosciuta, scaduta o già decisa: 404. Solo con il login.
+ * Il codice si accetta con o senza trattino e in minuscolo. Sconosciuta, scaduta o già decisa: 404. Solo con il login. Restituisce anche l'IP abbreviato e l'ora della richiesta, da confrontare con il Mac che si sta collegando: il nome del dispositivo lo sceglie chi avvia l'abbinamento.
  * @summary Dati di una richiesta di collegamento
  */
 export const getNodePairingPathCodeMax = 20;
@@ -991,9 +991,10 @@ export const GetNodePairingParams = zod.object({
 })
 
 export const GetNodePairingResponse = zod.object({
-  "deviceName": zod.string(),
+  "deviceName": zod.string().describe('Nome dichiarato dal Mac che ha chiesto il collegamento (non verificato)'),
   "version": zod.string(),
-  "createdAt": zod.coerce.date(),
+  "requestIp": zod.string().nullable().describe('Indirizzo da cui è partita la richiesta, abbreviato (IPv4 all\'\/24, IPv6 all\'\/48); null se non noto'),
+  "createdAt": zod.coerce.date().describe('Ora della richiesta'),
   "expiresAt": zod.coerce.date()
 })
 

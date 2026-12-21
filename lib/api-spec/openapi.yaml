@@ -883,6 +883,8 @@ paths:
       summary: Dati di una richiesta di collegamento
       description: >-
         Il codice si accetta con o senza trattino e in minuscolo. Sconosciuta, scaduta o già decisa: 404. Solo con il login.
+        Restituisce anche l'IP abbreviato e l'ora della richiesta, da confrontare con il Mac che si sta collegando: il nome
+        del dispositivo lo sceglie chi avvia l'abbinamento.
       parameters:
         - $ref: "#/components/parameters/NodePairingCodeParam"
       responses:
@@ -12190,15 +12192,21 @@ components:
 
     NodePairingInfo:
       type: object
-      required: [deviceName, version, createdAt, expiresAt]
+      required: [deviceName, version, requestIp, createdAt, expiresAt]
       properties:
         deviceName:
           type: string
+          description: Nome dichiarato dal Mac che ha chiesto il collegamento (non verificato)
         version:
           type: string
+        requestIp:
+          type: string
+          nullable: true
+          description: Indirizzo da cui è partita la richiesta, abbreviato (IPv4 all'/24, IPv6 all'/48); null se non noto
         createdAt:
           type: string
           format: date-time
+          description: Ora della richiesta
         expiresAt:
           type: string
           format: date-time

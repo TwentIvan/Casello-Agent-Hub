@@ -534,6 +534,24 @@ describe("ambiti, tool, dashboard e run", () => {
     expect((await api("POST", `/agents/${agentId}/triggers`, { token, body: { kind: "webhook", name: "W" } })).status).toBe(403);
   });
 
+  it("token agent: solo inneschi di sorveglianza (niente indirizzo del webhook né run programmate), niente PATCH", async () => {
+    const { ownerId, agentId, toolId } = await seed();
+    const token = await tokenWith(ownerId, ["agent"]);
+    const poll = await api("POST", `/agents/${agentId}/triggers`, { token, body: pollInput(toolId) });
+    expect(poll.status).toBe(201);
+    for (const body of [{ kind: "webhook", name: "W" }, { kind: "schedule", name: "S", instructions: "x", cron: "0 8 * * 1" }]) {
+      const res = await api("POST", `/agents/${agentId}/triggers`, { token, body });
+      expect(res.status, body.kind).toBe(403);
+      expect(res.json).toEqual({ error: "il token non ha l'ambito per questa operazione" });
+    }
+    expect((await db.select().from(agentTriggersTable)).map((t) => t.kind)).toEqual(["poll"]);
+    // La modifica non è tra i permessi dell'ambito agent (cambierebbe tool, argomenti o filtro di un innesco attivo)
+    expect((await api("PATCH", `/triggers/${poll.json.id}`, { token, body: { name: "Altro" } })).status).toBe(403);
+    // Con api:write il webhook si crea come sempre
+    const writer = await tokenWith(ownerId, ["api:write"]);
+    expect((await api("POST", `/agents/${agentId}/triggers`, { token: writer, body: { kind: "webhook", name: "W" } })).status).toBe(201);
+  });
+
   it("eliminare un tool usato da un innesco → 409 toolInUse", async () => {
     const { appId, agentId, toolId } = await seed();
     expect((await api("POST", `/agents/${agentId}/triggers`, { body: pollInput(toolId) })).status).toBe(201);

@@ -3,7 +3,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { db, oauthCodesTable, oauthGrantsTable } from "@workspace/db";
 import { sameResource, scopeAllowed } from "./config";
 import { embedCallbackUri, originOfEmbedClient } from "../embed/origins";
-import { redirectMatches, resolveClient } from "./clients";
+import { downloadClientDocument, redirectMatches, resolveClient, saveDocumentClient, type DocumentDownloader } from "./clients";
 
 export const CODE_TTL_MS = 10 * 60 * 1000;
 export const CONNECTOR_SCOPES = ["mcp", "api:write"];
@@ -13,6 +13,10 @@ const CHALLENGE_RE = /^[A-Za-z0-9._~-]{43,128}$/;
 
 export type AuthorizeParams = {
   clientId: string;
+  /**
+   * Riga di `oauth_clients`. Per un client documento (`metadata`) non ancora salvato vale 0: la riga nasce al consenso
+   * (`approve`), che per i documenti la ricava sempre di nuovo e non si fida di questo valore.
+   */
   clientRowId: number;
   clientName: string;
   clientKind: "dcr" | "metadata" | "embed";
@@ -72,13 +76,21 @@ function displayHostOf(kind: string, clientId: string, redirectUri: string): str
   return new URL(redirectUri).host;
 }
 
-/** Valida la richiesta di autorizzazione (query): client e ritorno prima, poi gli altri parametri. */
-export async function validateAuthorizeRequest(query: Record<string, unknown>): Promise<AuthorizeParams> {
+/** Scaricatore del documento del client (iniettabile nei test). */
+export type AuthorizeDeps = { download?: DocumentDownloader };
+
+const UNKNOWN_CLIENT = "Applicazione non riconosciuta.";
+
+/**
+ * Valida la richiesta di autorizzazione (query): client e ritorno prima, poi gli altri parametri. Non scrive nulla: un
+ * client documento si scarica e si valida qui, ma si salva solo al consenso (`approve`).
+ */
+export async function validateAuthorizeRequest(query: Record<string, unknown>, deps: AuthorizeDeps = {}): Promise<AuthorizeParams> {
   const clientId = str(query["client_id"]);
   const redirectUri = str(query["redirect_uri"]);
-  if (!clientId) throw new AuthorizePageError("Applicazione non riconosciuta.");
-  const client = await resolveClient(clientId);
-  if (!client) throw new AuthorizePageError("Applicazione non riconosciuta.");
+  if (!clientId) throw new AuthorizePageError(UNKNOWN_CLIENT);
+  const client = await resolveClient(clientId, deps.download ?? downloadClientDocument);
+  if (!client) throw new AuthorizePageError(UNKNOWN_CLIENT);
   // Il ritorno dei client `embed` è uno solo, sul nostro dominio: confronto esatto (non è tra quelli ammessi ai connettori)
   const redirectOk =
     !!redirectUri &&
@@ -105,7 +117,7 @@ export async function validateAuthorizeRequest(query: Record<string, unknown>): 
 
   return {
     clientId: client.clientId,
-    clientRowId: client.id,
+    clientRowId: client.id ?? 0,
     clientName: client.name,
     clientKind: client.kind,
     displayHost: displayHostOf(client.kind, client.clientId, redirectUri),
@@ -116,19 +128,35 @@ export async function validateAuthorizeRequest(query: Record<string, unknown>): 
 }
 
 /**
- * Consenso: in una sola transazione revoca il collegamento attivo dello stesso utente e client, crea il nuovo
- * e il codice d'autorizzazione (solo l'hash nel DB). Restituisce l'URL di ritorno con `code` e `state`.
+ * Riga del client documento al consenso: lo si risolve di nuovo (riscaricato se la riga manca o ha più di 24 ore), il
+ * ritorno deve essere ancora tra quelli del documento e solo allora la riga si salva. Altrimenti `AuthorizePageError` e
+ * nulla di scritto.
  */
-export async function approve(userId: number, p: AuthorizeParams): Promise<string> {
+async function documentClientRowId(p: AuthorizeParams, deps: AuthorizeDeps): Promise<number> {
+  const client = await resolveClient(p.clientId, deps.download ?? downloadClientDocument);
+  if (!client || client.kind !== "metadata") throw new AuthorizePageError(UNKNOWN_CLIENT);
+  if (!redirectMatches(client.redirectUris, p.redirectUri)) throw new AuthorizePageError("Indirizzo di ritorno non valido.");
+  const saved = await saveDocumentClient(client);
+  if (!saved) throw new AuthorizePageError(UNKNOWN_CLIENT);
+  return saved.id;
+}
+
+/**
+ * Consenso: salva il client documento se serve (solo qui, mai all'apertura della pagina), poi in una sola transazione
+ * revoca il collegamento attivo dello stesso utente e client, crea il nuovo e il codice d'autorizzazione (solo l'hash
+ * nel DB). Restituisce l'URL di ritorno con `code` e `state`.
+ */
+export async function approve(userId: number, p: AuthorizeParams, deps: AuthorizeDeps = {}): Promise<string> {
+  const clientRowId = p.clientKind === "metadata" ? await documentClientRowId(p, deps) : p.clientRowId;
   const code = randomBytes(32).toString("base64url");
   await db.transaction(async (tx) => {
     await tx
       .update(oauthGrantsTable)
       .set({ revokedAt: new Date() })
-      .where(and(eq(oauthGrantsTable.userId, userId), eq(oauthGrantsTable.clientRowId, p.clientRowId), isNull(oauthGrantsTable.revokedAt)));
+      .where(and(eq(oauthGrantsTable.userId, userId), eq(oauthGrantsTable.clientRowId, clientRowId), isNull(oauthGrantsTable.revokedAt)));
     const [grant] = await tx
       .insert(oauthGrantsTable)
-      .values({ userId, clientRowId: p.clientRowId, scopes: p.clientKind === "embed" ? EMBED_SCOPES : CONNECTOR_SCOPES })
+      .values({ userId, clientRowId, scopes: p.clientKind === "embed" ? EMBED_SCOPES : CONNECTOR_SCOPES })
       .returning({ id: oauthGrantsTable.id });
     await tx.insert(oauthCodesTable).values({
       codeHash: sha256Hex(code),

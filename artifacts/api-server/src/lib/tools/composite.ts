@@ -12,6 +12,7 @@
 
 import { parseCompositeTemplate, parseDefinition, type CompositeTemplate } from "./definition";
 import { effectiveLevel, TOOL_LEVELS, type ToolLevel } from "./levels";
+import { schemaHasSensitive } from "./sensitive";
 import type { CatalogTool, CompositeDefinition, ToolResult } from "./types";
 
 /** Tempo massimo di tutti i passi di un tool composto (ogni passo ha anche il suo timeout). */
@@ -70,7 +71,8 @@ export function buildComposite(
       if (!declared.has(param)) return { ok: false, error: `passo ${i}: il parametro "${param}" non è di "${step.tool}"` };
       const t = parseCompositeTemplate(value);
       const schema = stepParamSchema(target, param);
-      if (t?.kind === "input" && isPlainObject(schema) && schema["x-sensitive"] === true) {
+      // Parametro sensibile o con parti sensibili (array, schemi composti: I7): l'argomento del composto diventa sensibile
+      if (t?.kind === "input" && schemaHasSensitive(schema)) {
         // Con `$input` intero si oscurano tutti gli argomenti: lo segnala la chiave vuota
         sensitiveInputs.add(t.path[0] ?? "");
       }

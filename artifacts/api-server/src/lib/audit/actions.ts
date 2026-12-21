@@ -69,8 +69,10 @@ function pendingActionOutcome({ params, body, payload }: AuditExtractInput): Aud
   };
 }
 
-const n = String.raw`(\d+)`;
-const re = (path: string) => new RegExp(`^${path}/?$`);
+// Come i router di Express (e AGENT_DENIED_ROUTES): segmenti `[^/]+`, barra finale facoltativa, senza distinguere le
+// maiuscole. Con `(\d+)` e senza `i` una richiesta come `POST /Pending-Actions/3/approve` arrivava all'handler senza evento.
+const n = String.raw`([^/]+)`;
+const re = (path: string) => new RegExp(`^${path}/?$`, "i");
 
 /** Route che lasciano un evento quando rispondono 2xx. Percorsi relativi a /api. */
 export const AUDIT_ROUTES: AuditRoute[] = [

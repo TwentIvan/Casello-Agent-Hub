@@ -3,20 +3,36 @@ import { pool } from "@workspace/db";
 import { logger } from "../lib/logger";
 import type { Character } from "../lib/memory/types";
 
-/** Contatore a finestra fissa per chiave, in memoria. */
-export function fixedWindowCounter({ limit, windowMs }: { limit: number; windowMs: number }) {
+/** Chiavi al massimo per contatore: oltre si toglie la più vecchia, così la memoria resta limitata anche sotto attacco. */
+const MAX_KEYS = 50_000;
+/** Intervallo massimo tra due pulizie delle finestre scadute. */
+const SWEEP_EVERY_MS = 60_000;
+
+/**
+ * Contatore a finestra fissa per chiave, in memoria. Le finestre scadute si tolgono con una pulizia periodica (al più una
+ * scansione ogni minuto, o ogni finestra se più corta), mai a ogni richiesta; oltre `maxKeys` chiavi si toglie quella con la
+ * finestra più vecchia (la mappa tiene l'ordine d'inserimento e una finestra rinnovata torna in fondo).
+ */
+export function fixedWindowCounter({ limit, windowMs, maxKeys = MAX_KEYS }: { limit: number; windowMs: number; maxKeys?: number }) {
   const hits = new Map<string, { count: number; resetAt: number }>();
+  const sweepEveryMs = Math.min(windowMs, SWEEP_EVERY_MS);
+  let nextSweepAt = 0;
   return {
     /** Azzera tutte le finestre (solo per i test). */
     reset(): void {
       hits.clear();
+      nextSweepAt = 0;
+    },
+    /** Chiavi tenute in memoria (solo per i test). */
+    size(): number {
+      return hits.size;
     },
     /** Conta una richiesta: `ok` false oltre il limite, con i secondi da attendere. */
     consume(k: string): { ok: boolean; retryAfterSec: number } {
       const now = Date.now();
 
-      // Pulizia delle finestre scadute, così la mappa non cresce senza limite.
-      if (hits.size > 1000) {
+      if (now >= nextSweepAt) {
+        nextSweepAt = now + sweepEveryMs;
         for (const [key, entry] of hits) {
           if (entry.resetAt <= now) hits.delete(key);
         }
@@ -24,6 +40,12 @@ export function fixedWindowCounter({ limit, windowMs }: { limit: number; windowM
 
       let entry = hits.get(k);
       if (!entry || entry.resetAt <= now) {
+        if (entry) hits.delete(k);
+        while (hits.size >= maxKeys) {
+          const oldest = hits.keys().next();
+          if (oldest.done) break;
+          hits.delete(oldest.value);
+        }
         entry = { count: 0, resetAt: now + windowMs };
         hits.set(k, entry);
       }
@@ -333,16 +355,43 @@ export const oauthAuthorizeRateLimit = rateLimit({
   key: (req) => (req.session?.userId !== undefined ? `user:${req.session.userId}` : (req.ip ?? "unknown")),
 });
 
-// Token endpoint OAuth: 30 al minuto per client_id del corpo e IP (per solo IP se il client_id manca).
-export const oauthTokenRateLimit: RequestHandler = middlewareFor(
-  fixedWindowCounter({ limit: 30, windowMs: 60_000 }),
-  (req) => {
-    const id = (req.body as { client_id?: unknown } | undefined)?.client_id;
-    const ip = req.ip ?? "unknown";
-    return typeof id === "string" && id.length > 0 && id.length <= 2000 ? `client:${id}:ip:${ip}` : `ip:${ip}`;
-  },
-  (res) => res.status(429).json({ error: "slow_down", error_description: "troppe richieste: riprova tra poco" }),
+/** Due limiti in fila: il primo che scatta risponde 429 e il secondo non conta la richiesta. */
+function chain(first: RequestHandler, second: RequestHandler): RequestHandler {
+  return (req, res, next) => {
+    first(req, res, (err?: unknown) => {
+      if (err !== undefined) {
+        next(err);
+        return;
+      }
+      second(req, res, next);
+    });
+  };
+}
+
+// Token endpoint OAuth: prima 60 al minuto per IP (la chiave non dipende da valori scelti dal client: cambiare client_id a
+// ogni richiesta non aggira il limite), poi 30 al minuto per client_id del corpo e IP. L'app Claude rinnova di rado
+// (un access token dura un'ora): 60 al minuto per IP lascia spazio anche a più utenti dietro lo stesso indirizzo.
+const oauthTokenIpCounter = fixedWindowCounter({ limit: 60, windowMs: 60_000 });
+const oauthTokenClientCounter = fixedWindowCounter({ limit: 30, windowMs: 60_000 });
+const slowDown = (res: Response) => res.status(429).json({ error: "slow_down", error_description: "troppe richieste: riprova tra poco" });
+export const oauthTokenRateLimit: RequestHandler = chain(
+  middlewareFor(oauthTokenIpCounter, (req) => `ip:${req.ip ?? "unknown"}`, slowDown),
+  middlewareFor(
+    oauthTokenClientCounter,
+    (req) => {
+      const id = (req.body as { client_id?: unknown } | undefined)?.client_id;
+      const ip = req.ip ?? "unknown";
+      return typeof id === "string" && id.length > 0 && id.length <= 2000 ? `client:${id}:ip:${ip}` : `ip:${ip}`;
+    },
+    slowDown,
+  ),
 );
+
+/** Azzera i contatori del token endpoint (solo per i test). */
+export function resetOAuthTokenLimits(): void {
+  oauthTokenIpCounter.reset();
+  oauthTokenClientCounter.reset();
+}
 
 // Avvio delle sessioni di Alfred (ognuna crea un token temporaneo di Gemini): 10 al minuto per utente.
 const alfredSessionCounter = fixedWindowCounter({ limit: 10, windowMs: 60_000 });
@@ -417,21 +466,28 @@ export function consumeWebhookTrigger(triggerId: number): boolean {
   return webhookTriggerCounter.consume(`hook:${triggerId}`).ok;
 }
 
-// Abbinamento dei nodi dal browser. `start` (pubblica): 10 al minuto per IP; `poll` (pubblica): 30 al minuto per
-// richiesta (`pairingId`, o IP se manca); route dell'account: 20 al minuto per utente, un solo contatore per le tre.
+// Abbinamento dei nodi dal browser. `start` (pubblica): 10 al minuto per IP; `poll` (pubblica): prima 60 al minuto per IP
+// (un `pairingId` diverso a ogni richiesta non aggira il limite; il nodo interroga ogni 3 s, cioè 20 al minuto, quindi
+// restano tre abbinamenti insieme dietro lo stesso indirizzo), poi 30 al minuto per richiesta (`pairingId`, o IP se manca);
+// route dell'account: 20 al minuto per utente, un solo contatore per le tre.
 const nodePairingStartCounter = fixedWindowCounter({ limit: 10, windowMs: 60_000 });
+const nodePairingPollIpCounter = fixedWindowCounter({ limit: 60, windowMs: 60_000 });
 const nodePairingPollCounter = fixedWindowCounter({ limit: 30, windowMs: 60_000 });
 const nodePairingAccountCounter = fixedWindowCounter({ limit: 20, windowMs: 60_000 });
 export const nodePairingStartLimit = middlewareFor(nodePairingStartCounter, (req) => `ip:${req.ip ?? "unknown"}`);
-export const nodePairingPollLimit = middlewareFor(nodePairingPollCounter, (req) => {
-  const id = (req.body as { pairingId?: unknown } | undefined)?.pairingId;
-  return typeof id === "string" && id.length > 0 && id.length <= 64 ? `pairing:${id}` : `ip:${req.ip ?? "unknown"}`;
-});
+export const nodePairingPollLimit = chain(
+  middlewareFor(nodePairingPollIpCounter, (req) => `ip:${req.ip ?? "unknown"}`),
+  middlewareFor(nodePairingPollCounter, (req) => {
+    const id = (req.body as { pairingId?: unknown } | undefined)?.pairingId;
+    return typeof id === "string" && id.length > 0 && id.length <= 64 ? `pairing:${id}` : `ip:${req.ip ?? "unknown"}`;
+  }),
+);
 export const nodePairingAccountLimit = middlewareFor(nodePairingAccountCounter, byUser);
 
 /** Azzera i contatori dell'abbinamento (solo per i test). */
 export function resetNodePairingLimits(): void {
   nodePairingStartCounter.reset();
+  nodePairingPollIpCounter.reset();
   nodePairingPollCounter.reset();
   nodePairingAccountCounter.reset();
 }

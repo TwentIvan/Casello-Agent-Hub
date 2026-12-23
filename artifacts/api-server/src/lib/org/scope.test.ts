@@ -17,7 +17,9 @@ import {
   teamTemplatesTable,
   usersTable,
 } from "@workspace/db";
-import { loadOrgObject, orgScope, requireOrgObject } from "./scope";
+import { loadOrgObject, orgScope, requireOrgObject, type OrgObjectType } from "./scope";
+import { can } from "./permissions";
+import { orgActor } from "../auth";
 import { ORG_MESSAGES } from "./messages";
 import type { OrgRole } from "./types";
 
@@ -48,6 +50,8 @@ const ids = {
   agentB: 0,
   toolA: 0,
   skillA: 0,
+  // skill il cui codice, fatto di sole cifre, è l'id di skillA
+  skillDigits: 0,
   templateA: 0,
   // squadre dell'organizzazione A
   draftMine: 0,
@@ -179,6 +183,8 @@ beforeAll(async () => {
   ids.toolA = tool!.id;
   const [skill] = await db.insert(skillsTable).values({ code: `sk-${tag}`, name: "S", kind: "casello", organizationId: ids.orgA }).returning();
   ids.skillA = skill!.id;
+  const [digits] = await db.insert(skillsTable).values({ code: String(ids.skillA), name: "D", kind: "casello", organizationId: ids.orgA }).returning();
+  ids.skillDigits = digits!.id;
   const [tpl] = await db.insert(teamTemplatesTable).values({ name: `M-${tag}`, organizationId: ids.orgA }).returning();
   ids.templateA = tpl!.id;
 
@@ -212,7 +218,7 @@ afterAll(async () => {
   const teams = [ids.draftMine, ids.draftOther, ids.activeMine, ids.activeOther, ids.closedMine, ids.teamB, ids.teamNull];
   await db.delete(teamInstancesTable).where(inArray(teamInstancesTable.id, teams));
   await db.delete(appsTable).where(inArray(appsTable.id, [ids.appA, ids.appB, ids.appNull]));
-  await db.delete(skillsTable).where(inArray(skillsTable.id, [ids.skillA]));
+  await db.delete(skillsTable).where(inArray(skillsTable.id, [ids.skillA, ids.skillDigits]));
   await db.delete(teamTemplatesTable).where(inArray(teamTemplatesTable.id, [ids.templateA]));
   await db.delete(organizationMembersTable).where(inArray(organizationMembersTable.organizationId, [ids.orgA, ids.orgB]));
   await db.delete(organizationsTable).where(inArray(organizationsTable.id, [ids.orgA, ids.orgB]));
@@ -310,6 +316,28 @@ describe("orgScope", () => {
     expect(await list(stranger())).toEqual([ids.bugB]);
   });
 
+  it("parità con can(): una riga è nell'elenco se e solo se l'attore la vede", async () => {
+    const tables = {
+      team: { table: teamInstancesTable, rows: [ids.draftMine, ids.draftOther, ids.activeMine, ids.activeOther, ids.closedMine, ids.teamB, ids.teamNull] },
+      run: { table: runsTable, rows: [ids.runMine, ids.runOther, ids.runMyTrigger, ids.runOtherTrigger, ids.runB, ids.runNull] },
+      pending_action: { table: pendingActionsTable, rows: [ids.actionMine, ids.actionOther, ids.actionB] },
+      trigger: { table: agentTriggersTable, rows: [ids.triggerMine, ids.triggerOther] },
+      bug_report: { table: bugReportsTable, rows: [ids.bugA, ids.bugB] },
+    } as const;
+    const actors = [admin(), member(), reqFor(ids.other, ids.orgA, "member"), stranger()];
+    for (const req of actors) {
+      for (const [type, { table, rows }] of Object.entries(tables)) {
+        const listed = (await db.select({ id: table.id }).from(table).where(and(orgScope(req, type as OrgObjectType), inArray(table.id, [...rows])))).map((r) => r.id);
+        const visible: number[] = [];
+        for (const id of rows) {
+          const obj = await loadOrgObject(type as OrgObjectType, id);
+          if (obj && can(orgActor(req), "view", obj) === "allow") visible.push(id);
+        }
+        expect(sorted(listed), `${type}, utente ${req.userId}`).toEqual(sorted(visible));
+      }
+    }
+  });
+
   it("una sessione senza organizzazione (amministratore della piattaforma) non ha filtri: 403", () => {
     const req = { userId: ids.admin, auth: { kind: "platform" } } as unknown as Request;
     expect(() => orgScope(req, "app")).toThrow(ORG_MESSAGES.noOrganization);
@@ -397,6 +425,16 @@ describe("requireOrgObject", () => {
     expect(r.statusCode).toBe(200);
     const { res: res2, r: r2 } = fakeRes();
     expect(await requireOrgObject(stranger(), res2, "skill", `sk-${tag}`, "view")).toBeNull();
+    expect(r2).toEqual({ statusCode: 404, body: { error: ORG_MESSAGES.notFound.skill } });
+  });
+
+  it("skill: il percorso porta sempre il codice, anche fatto di sole cifre (mai letto come id)", async () => {
+    const { res, r } = fakeRes();
+    expect(await requireOrgObject(member(), res, "skill", String(ids.skillA), "view")).toMatchObject({ type: "skill", id: ids.skillDigits });
+    expect(r.statusCode).toBe(200);
+    // Un codice di sole cifre che non esiste nell'organizzazione: 404, anche se è l'id di una skill
+    const { res: res2, r: r2 } = fakeRes();
+    expect(await requireOrgObject(member(), res2, "skill", String(ids.skillDigits), "view")).toBeNull();
     expect(r2).toEqual({ statusCode: 404, body: { error: ORG_MESSAGES.notFound.skill } });
   });
 

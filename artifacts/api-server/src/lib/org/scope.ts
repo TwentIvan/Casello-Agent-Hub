@@ -257,17 +257,20 @@ async function forbiddenMessage(actor: OrgActor, object: LoadedOrgObject, action
   }
 }
 
-/** id dal percorso: intero positivo; per le skill anche il codice. Altro → null (risposta 404). */
+/**
+ * id dal percorso: intero positivo. Per le skill una stringa è sempre il codice (le route sono /skills/:code e un codice
+ * può essere fatto di sole cifre: leggerlo come id controllerebbe un'altra skill); un numero resta l'id. Altro → null (404).
+ */
 function parseId(type: OrgObjectType, id: number | string): number | string | null {
   if (typeof id === "number") return id;
-  if (/^\d{1,10}$/.test(id)) return Number(id);
-  return type === "skill" && id.length > 0 ? id : null;
+  if (type === "skill") return id.length > 0 ? id : null;
+  return /^\d{1,10}$/.test(id) ? Number(id) : null;
 }
 
 /**
  * Carica l'oggetto e controlla organizzazione e `can()` per l'azione: risponde 404 (inesistente, di un'altra
  * organizzazione o non visibile all'attore: stesso messaggio) o 403 (visibile ma non permesso, messaggio fisso) e
- * restituisce null; altrimenti l'oggetto con il suo id. `id` come arriva dal percorso (le skill anche per codice).
+ * restituisce null; altrimenti l'oggetto con il suo id. `id` come arriva dal percorso (per le skill una stringa è sempre il codice).
  */
 export async function requireOrgObject(
   req: Request,

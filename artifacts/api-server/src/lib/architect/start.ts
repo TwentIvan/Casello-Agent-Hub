@@ -31,6 +31,8 @@ export async function createAndStartAnalysis(
 ) {
   const row = await insertAnalysis({
     appId: app.id,
+    // Copia dell'organizzazione dell'App, scritta alla creazione (spec organizzazioni §4.2)
+    organizationId: app.organizationId,
     model: choice.model,
     aiModelId: choice.aiModelId,
     maxTokens: maxTokens ?? ANALYSIS_DEFAULT_MAX_TOKENS,
@@ -50,6 +52,7 @@ export async function createAndStartAnalysis(
 export function insertLocalAnalysis(app: App, opts: { maxTokens?: number; bestPractice: boolean; triggerCommit?: string }) {
   return insertAnalysis({
     appId: app.id,
+    organizationId: app.organizationId,
     model: LOCAL_MODEL,
     aiModelId: null,
     executor: "local",

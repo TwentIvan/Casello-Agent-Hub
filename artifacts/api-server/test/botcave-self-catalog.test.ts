@@ -65,6 +65,8 @@ const WRITES: Record<string, string> = {
   update_skill: "L2", deprecate_skill: "L2", create_team_template: "L2", update_team_template: "L2",
   create_team_instance: "L2", update_team_instance: "L2", apply_team_updates: "L2", activate_team: "L2", close_team: "L2",
   send_message_to_lead: "L2", set_team_budget: "L2", refresh_model_catalog: "L2",
+  // Organizzazioni (spec §6.5): le scritture sui cataloghi del token agent sono proposte agli admin
+  propose_catalog_change: "L1",
 };
 const DISABLED = ["resume_run", "review_analysis_item"];
 // I 23 tool oggi in produzione sull'App 4: si aggiornano al posto di crearne di nuovi

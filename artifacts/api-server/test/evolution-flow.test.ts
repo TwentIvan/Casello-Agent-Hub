@@ -36,6 +36,7 @@ import { enqueueReleaseItem } from "../src/lib/actions/queue";
 import { pumpTurnInBackground, settleTurnExecutions } from "../src/lib/teams/turn-runner";
 import { setOnTurnQueued } from "../src/lib/teams/turn-queue";
 import { notifyWorkChanged, setOnWorkChanged } from "../src/lib/teams/work-hooks";
+import { devOrganizationId } from "./org-fixtures";
 
 // Prova di flusso del ciclo di evoluzione automatica (3a): route vere con il login di sviluppo, analisi vera in modalità
 // `evolution` con il finto provider (consegna completion ed evolution), finto GitHub per il codice e le issue, PGlite.
@@ -236,7 +237,7 @@ beforeEach(async () => {
   modelId = model!.id;
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "Botcave", slug: "botcave", baseUrl: "http://localhost:1", sourceType: "github", sourceRepo: REPO, sourceBranch: "main", sourceInstallationId: INST, functionalDescription: "Gestione di squadre." })
+    .values({ name: "Botcave", slug: "botcave", baseUrl: "http://localhost:1", sourceType: "github", sourceRepo: REPO, sourceBranch: "main", sourceInstallationId: INST, functionalDescription: "Gestione di squadre.", organizationId: await devOrganizationId() })
     .returning();
   appId = app!.id;
   await db.insert(appArchitectureTable).values({ appId, summary: "## Sintesi\nSINTESI_DEL_CICLO", repoMap: "src/" });

@@ -37,6 +37,7 @@ import { allowTestLoopback } from "../../../test/fake-provider";
 import { subjectHash } from "./subjects/hash";
 import { decideCharacterProposal } from "./proposals";
 import type { Character, ProposalKind, SubjectType } from "./types";
+import { createOrgWithMember } from "../../../test/org-fixtures";
 
 // Gli utenti non ripartono da 1 (TRUNCATE senza RESTART IDENTITY): il limite delle decisioni sulla coda è in memoria
 // per id utente, così ogni test ha un contatore nuovo.
@@ -99,6 +100,7 @@ async function enqueue(tool: CatalogTool = mcpTool): Promise<number> {
   return out.number;
 }
 
+let orgId: number;
 const status = async (id: number) => (await db.select().from(characterProposalsTable).where(eq(characterProposalsTable.id, id)))[0]!.status;
 
 beforeAll(async () => {
@@ -118,6 +120,7 @@ beforeEach(async () => {
   await pool.query("TRUNCATE apps, ai_accounts, users, skills, team_templates CASCADE");
   const [u] = await db.insert(usersTable).values({ email: "a@x.it", name: "A" }).returning();
   userId = u!.id;
+  orgId = (await createOrgWithMember("admin", { userId })).organizationId;
   const [o] = await db.insert(usersTable).values({ email: "b@x.it", name: "B" }).returning();
   otherUserId = o!.id;
   const [acc] = await db
@@ -128,7 +131,7 @@ beforeEach(async () => {
   leadModel = lm!.id;
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example", mcpUrl: mcp.url, serviceAuth: { header: "X-Key", scheme: null }, serviceSecretEnc: encryptSecret("s") })
+    .values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example", mcpUrl: mcp.url, serviceAuth: { header: "X-Key", scheme: null }, serviceSecretEnc: encryptSecret("s"), organizationId: orgId })
     .returning();
   appId = app!.id;
   const [ag] = await db.insert(agentsTable).values({ appId, name: "Cassa", role: "area", systemPrompt: "Prompt iniziale" }).returning();
@@ -148,8 +151,8 @@ beforeEach(async () => {
     .values({ appId, name: "cambia_password", kind: "mcp", identity: "user", level: "L2", status: "active", paramsSchema: SCHEMA, definition: { mcpName: "aggiorna" } } as InsertAppTool)
     .returning();
   userTool = { ...ut!, paramsSchema: SCHEMA, definition: ut!.definition as CatalogTool["definition"] };
-  await createSkill({ code: "scrittura", name: "Scrittura", kind: "casello", content: "Scrivi bene." });
-  templateId = await insertTemplateUnchecked({ name: "Squadra base", roles: [role()] });
+  await createSkill({ code: "scrittura", name: "Scrittura", kind: "casello", content: "Scrivi bene." }, orgId);
+  templateId = await insertTemplateUnchecked({ name: "Squadra base", roles: [role()] }, orgId);
 });
 
 describe("accettare applica e marca accepted", () => {

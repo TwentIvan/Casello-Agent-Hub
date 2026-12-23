@@ -19,7 +19,7 @@ import type { TokenScope } from "../src/lib/api-tokens";
 import { ARCH_MESSAGES } from "../src/lib/architecture/messages";
 import { waitArchitectureIdleForTests } from "../src/lib/architecture/service";
 import { resetArchitectureRefreshLimit } from "../src/middlewares/rate-limit";
-import { asMember } from "./org-fixtures";
+import { asMember, devOrganizationId } from "./org-fixtures";
 
 // Route della sintesi dell'architettura sull'app completa (porta 0), con AUTH_DISABLED=true: senza header la
 // richiesta è l'utente di sviluppo; con un token vale solo il token.
@@ -100,7 +100,7 @@ beforeEach(async () => {
     .values({ accountId: account!.id, modelId: "fake-model", displayName: "Fake" })
     .returning();
   modelId = model!.id;
-  const [app] = await db.insert(appsTable).values({ name: "Fanta", slug: "fanta", baseUrl: "http://fanta.example" }).returning();
+  const [app] = await db.insert(appsTable).values({ name: "Fanta", slug: "fanta", baseUrl: "http://fanta.example", organizationId: await devOrganizationId() }).returning();
   appId = app!.id;
 });
 
@@ -182,7 +182,7 @@ describe("versioni", () => {
   });
 
   it("versione di un'altra App, senza testo o inesistente: 404 «versione non trovata»", async () => {
-    const [other] = await db.insert(appsTable).values({ name: "Altra", slug: "altra", baseUrl: "http://altra.example" }).returning();
+    const [other] = await db.insert(appsTable).values({ name: "Altra", slug: "altra", baseUrl: "http://altra.example", organizationId: await devOrganizationId() }).returning();
     const [foreign] = await db.insert(appArchitectureRunsTable).values({ appId: other!.id, sha: "f".repeat(40), summary: "x" }).returning();
     const [empty] = await db.insert(appArchitectureRunsTable).values({ appId, sha: "e".repeat(40), summary: null }).returning();
     for (const id of [foreign!.id, empty!.id, 99999]) {

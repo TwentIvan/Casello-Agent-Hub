@@ -150,6 +150,7 @@ export function createPendingActionsRouter(): IRouter {
     const decided = await approveAction(userId, number, {
       ...(body.userToken !== undefined ? { userToken: body.userToken } : {}),
       ...(body.escludi !== undefined ? { exclude: body.escludi } : {}),
+      channel: req.auth?.kind === "session" ? "session" : req.auth?.kind === "token" && req.auth.via === "embed" ? "embed" : "token",
     });
     await respond(res, userId, decided, (v) => ApprovePendingActionResponse.parse(v));
   });

@@ -32,7 +32,7 @@ import {
   StopCharacterTurnResponse,
   CancelQueuedCharacterMessageParams,
 } from "@workspace/api-zod";
-import { currentUserId } from "../lib/auth";
+import { orgActor, currentUserId } from "../lib/auth";
 import { characterBudgetBlock } from "../lib/budget";
 import { ownModel } from "../lib/ai/default-model";
 import { createConversation, getConversation } from "../lib/characters/conversations";
@@ -294,7 +294,7 @@ export function createCharactersRouter(): IRouter {
     const { id } = parseRequest(DecideCharacterProposalParams, req.params);
     const { action } = parseRequest(DecideCharacterProposalBody, req.body);
     await guarded(res, async () => {
-      const view = await decideCharacterProposal(currentUserId(req), id, action);
+      const view = await decideCharacterProposal(currentUserId(req), id, action, orgActor(req).organizationId);
       res.json(DecideCharacterProposalResponse.parse(toPublicProposal(view)));
     });
   });

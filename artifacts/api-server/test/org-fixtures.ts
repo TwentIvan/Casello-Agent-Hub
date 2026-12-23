@@ -83,3 +83,17 @@ export async function asMember(userId: number): Promise<number> {
   await ensureMember(userId);
   return userId;
 }
+
+/**
+ * Organizzazione delle richieste dell'utente di sviluppo (AUTH_DISABLED: dev@localhost, creato se manca): la prima di cui è
+ * membro, come sceglie requireAuth. Per i test che scrivono a mano App, skill o modelli da leggere con le route: una riga
+ * senza organizzazione è invisibile.
+ */
+export async function devOrganizationId(): Promise<number> {
+  const [user] = await db
+    .insert(usersTable)
+    .values({ email: DEV_EMAIL })
+    .onConflictDoUpdate({ target: usersTable.email, set: { email: DEV_EMAIL } })
+    .returning({ id: usersTable.id });
+  return ensureMember(user!.id);
+}

@@ -85,6 +85,8 @@ import type {
   BugSettingsUpdate,
   CatalogModelPage,
   CatalogOffer,
+  CatalogProposalInput,
+  CatalogProposalResult,
   CatalogProvider,
   CatalogRunView,
   CatalogSkill,
@@ -22778,5 +22780,76 @@ export const useRejectPendingAction = <TError = ErrorType<BadRequestResponse | N
         TContext
       > => {
       return useMutation(getRejectPendingActionMutationOptions(options));
+    }
+
+export const getProposeCatalogChangeUrl = () => {
+
+
+
+
+  return `/api/catalog-proposals`
+}
+
+/**
+ * Un membro (o il token d'ambito agent) non modifica App, agenti, tool, skill e modelli di squadra: propone la richiesta che farebbe (metodo, percorso rispetto a /api, corpo). Nasce una voce catalog_change in «Da confermare» per ogni admin; il primo che approva la esegue con le regole della route, le altre voci si chiudono. Indirizzi, autenticazione e segreti non si propongono.
+ * @summary Proponi una modifica dei cataloghi agli admin dell'organizzazione
+ */
+export const proposeCatalogChange = async (catalogProposalInput: CatalogProposalInput, options?: RequestInit): Promise<CatalogProposalResult> => {
+
+  return customFetch<CatalogProposalResult>(getProposeCatalogChangeUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(catalogProposalInput)
+  }
+);}
+
+
+
+
+export const getProposeCatalogChangeMutationOptions = <TError = ErrorType<BadRequestResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof proposeCatalogChange>>, TError,{data: BodyType<CatalogProposalInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof proposeCatalogChange>>, TError,{data: BodyType<CatalogProposalInput>}, TContext> => {
+
+const mutationKey = ['proposeCatalogChange'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof proposeCatalogChange>>, {data: BodyType<CatalogProposalInput>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  proposeCatalogChange(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ProposeCatalogChangeMutationResult = NonNullable<Awaited<ReturnType<typeof proposeCatalogChange>>>
+    export type ProposeCatalogChangeMutationBody = BodyType<CatalogProposalInput>
+    export type ProposeCatalogChangeMutationError = ErrorType<BadRequestResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+
+    /**
+ * @summary Proponi una modifica dei cataloghi agli admin dell'organizzazione
+ */
+export const useProposeCatalogChange = <TError = ErrorType<BadRequestResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof proposeCatalogChange>>, TError,{data: BodyType<CatalogProposalInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof proposeCatalogChange>>,
+        TError,
+        {data: BodyType<CatalogProposalInput>},
+        TContext
+      > => {
+      return useMutation(getProposeCatalogChangeMutationOptions(options));
     }
 

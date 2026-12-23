@@ -7,6 +7,7 @@ import { createInstance, getInstance, saveInstance } from "./instances";
 import { getSkill, listSkills } from "./skills";
 import { getUpdates } from "./updates";
 import { saveInstanceAsTemplate } from "./save-as-template";
+import { createOrgWithMember } from "../../../test/org-fixtures";
 
 // «Salva come modello» sul Postgres di prova (PGlite)
 
@@ -14,6 +15,7 @@ process.env["CASELLO_SECRET_KEY"] ??= "e".repeat(64);
 
 describe("saveInstanceAsTemplate", () => {
   let userId: number;
+let orgId: number;
   let modelId: number;
   let appId: number;
   const tr = (over: Partial<TemplateRole> = {}): TemplateRole => ({
@@ -34,15 +36,16 @@ describe("saveInstanceAsTemplate", () => {
     await pool.query("TRUNCATE users, apps, ai_accounts, skills, team_templates, team_instances RESTART IDENTITY CASCADE");
     const [u] = await db.insert(usersTable).values({ email: "me@example.com", name: "Io" }).returning();
     userId = u!.id;
+    orgId = (await createOrgWithMember("admin", { userId })).organizationId;
     const [account] = await db
       .insert(aiAccountsTable)
       .values({ userId, name: "A", provider: "custom", baseUrl: "https://llm.example.com/v1", apiKeyEnc: encryptSecret("sk-test"), status: "ok" })
       .returning();
     const [model] = await db.insert(aiModelsTable).values({ accountId: account!.id, modelId: "m1", displayName: "Modello uno" }).returning();
     modelId = model!.id;
-    const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "https://a.example.com" }).returning();
+    const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "https://a.example.com", organizationId: orgId }).returning();
     appId = app!.id;
-    const [skill] = await db.insert(skillsTable).values({ code: "sap.review", name: "Review", kind: "casello" }).returning();
+    const [skill] = await db.insert(skillsTable).values({ code: "sap.review", name: "Review", kind: "casello", organizationId: orgId }).returning();
     await db.insert(skillVersionsTable).values({ skillId: skill!.id, version: 1, content: "istruzioni" });
   });
 
@@ -52,7 +55,7 @@ describe("saveInstanceAsTemplate", () => {
 
   /** Istanza da un modello con una skill del catalogo, più due specializzate (una sola nel ruolo capo). */
   async function setup() {
-    const template = await createTemplate(userId, { name: "Sviluppo", description: "Squadra base", roles: [tr({ skills: ["sap.review"] })] });
+    const template = await createTemplate(userId, { name: "Sviluppo", description: "Squadra base", roles: [tr({ skills: ["sap.review"] })] }, orgId);
     const inst = await createInstance(userId, { templateId: template.id, name: "S", ref: ref() });
     await saveInstance(userId, inst.id, {
       name: "S",

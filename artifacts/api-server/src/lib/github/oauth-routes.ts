@@ -42,7 +42,7 @@ function errorSummary(err: unknown): { errName: string; status: number | null } 
  */
 async function syncWithoutBlocking(cfg: GithubConfig, userId: number, token: string): Promise<void> {
   try {
-    await syncInstallations(cfg, userId, token);
+    await syncInstallations(cfg, userId, token, await chooseCurrentOrganization(userId));
   } catch (err) {
     logger.warn(errorSummary(err), "Sincronizzazione delle installazioni GitHub fallita");
   }

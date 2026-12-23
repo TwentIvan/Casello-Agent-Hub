@@ -514,10 +514,10 @@ describe("errori di richiesta", () => {
     expect(res.status).toBe(404);
   });
 
-  it(":id non numerico → 400 JSON", async () => {
+  it(":id non numerico → 404 JSON, come un oggetto inesistente (controllo dell'organizzazione)", async () => {
     const res = await api("GET", "/apps/abc");
-    expect(res.status).toBe(400);
-    expect(res.json.error).toContain("id");
+    expect(res.status).toBe(404);
+    expect(res.json).toEqual({ error: "App non trovata" });
   });
 
   it("JSON malformato → 400 JSON", async () => {

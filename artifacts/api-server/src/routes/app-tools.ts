@@ -1,6 +1,6 @@
-import { Router, type IRouter, type Response } from "express";
+import { Router, type IRouter } from "express";
 import { and, asc, eq } from "drizzle-orm";
-import { db, agentTriggersTable, appsTable, appToolsTable, pendingActionStepsTable, pendingActionsTable } from "@workspace/db";
+import { db, agentTriggersTable, appToolsTable, pendingActionStepsTable, pendingActionsTable } from "@workspace/db";
 import {
   ListAppToolsParams,
   ListAppToolsResponse,
@@ -24,6 +24,9 @@ import { syncMcpTools } from "../lib/tools/mcp-sync";
 import { mcpRefreshRateLimit } from "../middlewares/rate-limit";
 import { parseRequest } from "../middlewares/error-handler";
 import { TRIGGER_MESSAGES } from "../lib/triggers/messages";
+import { ORG_MESSAGES } from "../lib/org/messages";
+import { guarded as orgGuard } from "../lib/org/route-guards";
+import { done, failed, serve, type CatalogCtx, type CatalogResult } from "../lib/org/catalog-service";
 
 // Catalogo dei tool di un'app: i tool appartengono all'app e si assegnano agli agenti con
 // PUT /agents/:id/tools.
@@ -38,6 +41,7 @@ const OVERRIDE_ONLY_RAISES = "il livello può solo essere alzato";
 const MCP_LEVEL_READ_ONLY = "il livello dei tool MCP è dichiarato dal servizio";
 export const LEVEL_DOWN_ONLY_FROM_CONSOLE = "il livello di un tool si abbassa solo dalla console";
 const DUPLICATE_NAME = "Esiste già uno strumento con questo nome nell'app";
+const TOOL_NOT_FOUND = "Strumento non trovato";
 
 /** Errore di validazione in italiano, o null se nome, definizione e schema sono coerenti. */
 function validateTool(name: string, kind: ToolKind, definition: unknown, paramsSchema: unknown): string | null {
@@ -76,76 +80,60 @@ function isLowered(
   return rank(next.level) < rank(current.level) || rank(effectiveLevel(next)) < rank(effectiveLevel(current));
 }
 
-async function appExists(id: number): Promise<boolean> {
-  const [app] = await db.select({ id: appsTable.id }).from(appsTable).where(eq(appsTable.id, id)).limit(1);
-  return !!app;
-}
-
-function appNotFound(res: Response) {
-  res.status(404).json({ error: "App non trovata" });
-}
-
-router.get("/apps/:id/tools", async (req, res) => {
+router.get("/apps/:id/tools", orgGuard("app", "view"), async (req, res) => {
   const { id } = parseRequest(ListAppToolsParams, req.params);
-  if (!(await appExists(id))) return appNotFound(res);
   const tools = await db.select().from(appToolsTable).where(eq(appToolsTable.appId, id)).orderBy(asc(appToolsTable.id));
   res.json(ListAppToolsResponse.parse(tools));
 });
 
-router.post("/apps/:id/tools", async (req, res) => {
-  const { id } = parseRequest(CreateAppToolParams, req.params);
-  const body = parseRequest(CreateAppToolBody, req.body);
-  if (!(await appExists(id))) return appNotFound(res);
-
+/** POST /apps/:id/tools: nuovo tool nel catalogo dell'App. */
+export async function createAppToolService(ctx: CatalogCtx): Promise<CatalogResult> {
+  const { id } = parseRequest(CreateAppToolParams, ctx.params);
+  const body = parseRequest(CreateAppToolBody, ctx.body);
   const paramsSchema = body.paramsSchema ?? DEFAULT_PARAMS_SCHEMA;
   const error = validateTool(body.name, body.kind, body.definition, paramsSchema) ?? validateLevels(body.kind, body, null);
-  if (error) {
-    res.status(400).json({ error });
-    return;
-  }
-
+  if (error) return failed(400, error);
   try {
     const [tool] = await db
       .insert(appToolsTable)
       .values({ ...body, paramsSchema, appId: id })
       .returning();
-    res.status(201).json(CreateAppToolResponse.parse(tool));
+    return done(CreateAppToolResponse.parse(tool), 201);
   } catch (err) {
+    if (isForeignKeyViolation(err)) return failed(404, ORG_MESSAGES.notFound.app);
     if (!isUniqueViolation(err, "app_tools_app_id_name_unique")) throw err;
-    res.status(409).json({ error: DUPLICATE_NAME });
+    return failed(409, DUPLICATE_NAME);
   }
-});
+}
 
-// Rilegge gli strumenti del server MCP dell'app e allinea il catalogo
-router.post("/apps/:id/mcp-tools/refresh", mcpRefreshRateLimit, async (req, res) => {
-  const { id } = parseRequest(RefreshAppMcpToolsParams, req.params);
-  if (!(await appExists(id))) return appNotFound(res);
+router.post("/apps/:id/tools", orgGuard("app", "edit"), serve(createAppToolService));
+
+/** POST /apps/:id/mcp-tools/refresh: rilegge gli strumenti del server MCP dell'app e allinea il catalogo. */
+export async function refreshAppMcpToolsService(ctx: CatalogCtx): Promise<CatalogResult> {
+  const { id } = parseRequest(RefreshAppMcpToolsParams, ctx.params);
   const conn = await loadAppConnection(id);
-  if (!conn.mcpUrl) {
-    res.status(409).json({ error: "l'app non ha un server MCP" });
-    return;
-  }
+  if (!conn.mcpUrl) return failed(409, "l'app non ha un server MCP");
   try {
     const tools = await listMcpTools(conn);
-    res.json(RefreshAppMcpToolsResponse.parse(await syncMcpTools(id, tools)));
+    return done(RefreshAppMcpToolsResponse.parse(await syncMcpTools(id, tools)));
   } catch (err) {
     if (!(err instanceof McpError)) throw err;
-    res.status(502).json({ error: err.message });
+    return failed(502, err.message);
   }
-});
+}
 
-router.patch("/apps/:id/tools/:toolId", async (req, res) => {
-  const { id, toolId } = parseRequest(UpdateAppToolParams, req.params);
-  const body = parseRequest(UpdateAppToolBody, req.body);
+router.post("/apps/:id/mcp-tools/refresh", mcpRefreshRateLimit, orgGuard("app", "edit"), serve(refreshAppMcpToolsService));
+
+/** PATCH /apps/:id/tools/:toolId: il tool deve essere dell'App del percorso (altrimenti 404). */
+export async function updateAppToolService(ctx: CatalogCtx): Promise<CatalogResult> {
+  const { id, toolId } = parseRequest(UpdateAppToolParams, ctx.params);
+  const body = parseRequest(UpdateAppToolBody, ctx.body);
   const [current] = await db
     .select()
     .from(appToolsTable)
     .where(and(eq(appToolsTable.id, toolId), eq(appToolsTable.appId, id)))
     .limit(1);
-  if (!current) {
-    res.status(404).json({ error: "Strumento non trovato" });
-    return;
-  }
+  if (!current) return failed(404, TOOL_NOT_FOUND);
 
   // Si valida il tool risultante: cambiare solo kind, definizione o schema deve restare coerente
   const kind = body.kind ?? current.kind;
@@ -160,20 +148,14 @@ router.patch("/apps/:id/tools/:toolId", async (req, res) => {
       body.definition ?? current.definition,
       body.paramsSchema ?? current.paramsSchema,
     ) ?? validateLevels(kind, body, toMcp ? { level: "L2", levelOverride: null } : current);
-  if (error) {
-    res.status(400).json({ error });
-    return;
-  }
+  if (error) return failed(400, error);
   // Con un token (agente di Botcave, script, pannello) il livello non scende: abbassarlo toglierebbe la conferma alle
   // scritture del tool. Alzare è sempre ammesso; abbassare solo dalla console (sessione)
-  if (req.auth?.kind !== "session") {
+  if (ctx.actor.channel !== "session") {
     const next = toMcp
       ? { level: "L2" as const, levelOverride: body.levelOverride ?? null }
       : { level: body.level ?? current.level, levelOverride: body.levelOverride !== undefined ? body.levelOverride : current.levelOverride };
-    if (isLowered(current, next)) {
-      res.status(403).json({ error: LEVEL_DOWN_ONLY_FROM_CONSOLE });
-      return;
-    }
+    if (isLowered(current, next)) return failed(403, LEVEL_DOWN_ONLY_FROM_CONSOLE);
   }
 
   try {
@@ -182,28 +164,25 @@ router.patch("/apps/:id/tools/:toolId", async (req, res) => {
       .set({ ...body, ...levels, updatedAt: new Date() })
       .where(and(eq(appToolsTable.id, toolId), eq(appToolsTable.appId, id)))
       .returning();
-    if (!tool) {
-      res.status(404).json({ error: "Strumento non trovato" });
-      return;
-    }
-    res.json(UpdateAppToolResponse.parse(tool));
+    if (!tool) return failed(404, TOOL_NOT_FOUND);
+    return done(UpdateAppToolResponse.parse(tool));
   } catch (err) {
     if (!isUniqueViolation(err, "app_tools_app_id_name_unique")) throw err;
-    res.status(409).json({ error: DUPLICATE_NAME });
+    return failed(409, DUPLICATE_NAME);
   }
-});
+}
 
-router.delete("/apps/:id/tools/:toolId", async (req, res) => {
-  const { id, toolId } = parseRequest(DeleteAppToolParams, req.params);
+router.patch("/apps/:id/tools/:toolId", orgGuard("app", "edit"), serve(updateAppToolService));
+
+/** DELETE /apps/:id/tools/:toolId: il tool deve essere dell'App del percorso (altrimenti 404). */
+export async function deleteAppToolService(ctx: CatalogCtx): Promise<CatalogResult> {
+  const { id, toolId } = parseRequest(DeleteAppToolParams, ctx.params);
   const [exists] = await db
     .select({ id: appToolsTable.id })
     .from(appToolsTable)
     .where(and(eq(appToolsTable.id, toolId), eq(appToolsTable.appId, id)))
     .limit(1);
-  if (!exists) {
-    res.status(404).json({ error: "Strumento non trovato" });
-    return;
-  }
+  if (!exists) return failed(404, TOOL_NOT_FOUND);
   // Lo storico delle approvazioni non si perde: un tool con azioni in coda o già decise si disattiva
   const [queued] = await db
     .select({ id: pendingActionsTable.id })
@@ -216,20 +195,14 @@ router.delete("/apps/:id/tools/:toolId", async (req, res) => {
     .from(pendingActionStepsTable)
     .where(eq(pendingActionStepsTable.toolId, toolId))
     .limit(1);
-  if (queued || inStep) {
-    res.status(409).json({ error: TOOL_HAS_ACTIONS });
-    return;
-  }
+  if (queued || inStep) return failed(409, TOOL_HAS_ACTIONS);
   // Un innesco di sorveglianza lo chiama a ogni giro (FK RESTRICT): si elimina prima l'innesco
   const [usedBy] = await db
     .select({ id: agentTriggersTable.id })
     .from(agentTriggersTable)
     .where(eq(agentTriggersTable.toolId, toolId))
     .limit(1);
-  if (usedBy) {
-    res.status(409).json({ error: TRIGGER_MESSAGES.toolInUse });
-    return;
-  }
+  if (usedBy) return failed(409, TRIGGER_MESSAGES.toolInUse);
   let tool;
   try {
     [tool] = await db
@@ -239,14 +212,12 @@ router.delete("/apps/:id/tools/:toolId", async (req, res) => {
   } catch (err) {
     // Un'azione o un innesco sono arrivati tra il controllo e la cancellazione (FK RESTRICT)
     if (!isForeignKeyViolation(err)) throw err;
-    res.status(409).json({ error: isForeignKeyViolation(err, TRIGGER_TOOL_FK) ? TRIGGER_MESSAGES.toolInUse : TOOL_HAS_ACTIONS });
-    return;
+    return failed(409, isForeignKeyViolation(err, TRIGGER_TOOL_FK) ? TRIGGER_MESSAGES.toolInUse : TOOL_HAS_ACTIONS);
   }
-  if (!tool) {
-    res.status(404).json({ error: "Strumento non trovato" });
-    return;
-  }
-  res.status(204).end();
-});
+  if (!tool) return failed(404, TOOL_NOT_FOUND);
+  return { status: 204 };
+}
+
+router.delete("/apps/:id/tools/:toolId", orgGuard("app", "edit"), serve(deleteAppToolService));
 
 export default router;

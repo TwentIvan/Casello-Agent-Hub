@@ -22,6 +22,16 @@ export const ORG_MESSAGES = {
   tokenAppNotFound: "App non trovata nell'organizzazione",
   secretsSessionOnly: "i segreti si modificano solo dalla console",
   forbidden: "operazione non permessa per il tuo ruolo in questa organizzazione",
+  // Proposte dei membri sui cataloghi (lib/org/catalog-proposals.ts)
+  proposalPathNotAllowed: "si propongono solo le modifiche dei cataloghi (App, agenti, tool, skill, modelli di squadra)",
+  proposalNotProposable: (reason: string) => `modifica non proponibile: ${reason}`,
+  proposalSecrets: "indirizzi, autenticazione e segreti non si propongono: li modifica l'admin dalla console",
+  proposalAdmin: "sei admin: modifica direttamente, senza proposta",
+  proposalSummary: "sintesi obbligatoria: da 1 a 300 caratteri su una riga",
+  proposalTargetGone: "l'oggetto della proposta non esiste più",
+  proposalDecidedElsewhere: "proposta già decisa da un altro admin",
+  proposalNotExecutable: "proposta non più eseguibile",
+  proposalDone: (status: number) => `modifica eseguita (HTTP ${status})`,
   // Oggetto inesistente, di un'altra organizzazione o non visibile all'attore: stessa risposta (404), mai il nome
   notFound: {
     app: "App non trovata",

@@ -38,6 +38,7 @@ import { cycleSpend } from "../lib/evolution/spend";
 import { consumeEvolutionRunNow } from "../middlewares/rate-limit";
 import { parseRequest } from "../middlewares/error-handler";
 
+import { guarded as orgGuard } from "../lib/org/route-guards";
 const router: IRouter = Router();
 
 // Giri aperti: se ne mostra uno nella vista del ciclo
@@ -112,7 +113,7 @@ async function requireApp(id: number) {
   return app ?? null;
 }
 
-router.get("/apps/:id/evolution", async (req, res) => {
+router.get("/apps/:id/evolution", orgGuard("app", "view"), async (req, res) => {
   const { id } = parseRequest(GetAppEvolutionParams, req.params);
   if (!(await requireApp(id))) {
     res.status(404).json({ error: EVOLUTION_MESSAGES.appNotFound });
@@ -122,7 +123,7 @@ router.get("/apps/:id/evolution", async (req, res) => {
   res.json(GetAppEvolutionResponse.parse(cycle ? await cycleView(cycle, currentUserId(req)) : null));
 });
 
-router.get("/apps/:id/evolution/consent-text", async (req, res) => {
+router.get("/apps/:id/evolution/consent-text", orgGuard("app", "view"), async (req, res) => {
   const { id } = parseRequest(GetAppEvolutionConsentTextParams, req.params);
   const query = parseRequest(GetAppEvolutionConsentTextQueryParams, req.query);
   const app = await requireApp(id);
@@ -151,7 +152,7 @@ function handleEvolutionError(err: unknown, res: import("express").Response): bo
   return false;
 }
 
-router.put("/apps/:id/evolution", sessionOnly, async (req, res) => {
+router.put("/apps/:id/evolution", sessionOnly, orgGuard("app", "edit"), async (req, res) => {
   const { id } = parseRequest(SaveAppEvolutionParams, req.params);
   const body = parseRequest(SaveAppEvolutionBody, req.body);
   try {
@@ -165,7 +166,7 @@ router.put("/apps/:id/evolution", sessionOnly, async (req, res) => {
   }
 });
 
-router.delete("/apps/:id/evolution", sessionOnly, async (req, res) => {
+router.delete("/apps/:id/evolution", sessionOnly, orgGuard("app", "edit"), async (req, res) => {
   const { id } = parseRequest(DeleteAppEvolutionParams, req.params);
   try {
     await deleteCycle(id);
@@ -175,7 +176,7 @@ router.delete("/apps/:id/evolution", sessionOnly, async (req, res) => {
   }
 });
 
-router.post("/apps/:id/evolution/stop", sessionOnly, async (req, res) => {
+router.post("/apps/:id/evolution/stop", sessionOnly, orgGuard("app", "edit"), async (req, res) => {
   const { id } = parseRequest(StopAppEvolutionParams, req.params);
   try {
     res.json(StopAppEvolutionResponse.parse(await cycleView(await stopCycle(id), currentUserId(req))));
@@ -184,7 +185,7 @@ router.post("/apps/:id/evolution/stop", sessionOnly, async (req, res) => {
   }
 });
 
-router.post("/apps/:id/evolution/resume", sessionOnly, async (req, res) => {
+router.post("/apps/:id/evolution/resume", sessionOnly, orgGuard("app", "edit"), async (req, res) => {
   const { id } = parseRequest(ResumeAppEvolutionParams, req.params);
   try {
     res.json(ResumeAppEvolutionResponse.parse(await cycleView(await resumeCycle(id, currentUserId(req)), currentUserId(req))));
@@ -193,7 +194,7 @@ router.post("/apps/:id/evolution/resume", sessionOnly, async (req, res) => {
   }
 });
 
-router.post("/apps/:id/evolution/run-now", sessionOnly, async (req, res) => {
+router.post("/apps/:id/evolution/run-now", sessionOnly, orgGuard("app", "edit"), async (req, res) => {
   const { id } = parseRequest(RunAppEvolutionNowParams, req.params);
   const cycle = await getCycle(id);
   if (!cycle) {
@@ -217,7 +218,7 @@ router.post("/apps/:id/evolution/run-now", sessionOnly, async (req, res) => {
   }
 });
 
-router.get("/apps/:id/evolution/rounds", async (req, res) => {
+router.get("/apps/:id/evolution/rounds", orgGuard("app", "view"), async (req, res) => {
   const { id } = parseRequest(ListAppEvolutionRoundsParams, req.params);
   if (!(await requireApp(id))) {
     res.status(404).json({ error: EVOLUTION_MESSAGES.appNotFound });

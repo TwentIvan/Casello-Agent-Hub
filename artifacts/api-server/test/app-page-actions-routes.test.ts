@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { appsTable, db, pool, usersTable } from "@workspace/db";
 import { createApiToken } from "../src/lib/api-tokens";
-import { asMember } from "./org-fixtures";
+import { asMember, devOrganizationId } from "./org-fixtures";
 
 // PUT /api/apps/:id/page-actions: sessione sì, token agent e api:read no.
 
@@ -31,7 +31,7 @@ beforeAll(async () => {
   server = http.createServer(app);
   await new Promise<void>((r) => server.listen(0, r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const [row] = await db.insert(appsTable).values({ name: "Azioni", slug: "azioni-pagina", baseUrl: "https://azioni.example.com" }).returning();
+  const [row] = await db.insert(appsTable).values({ name: "Azioni", slug: "azioni-pagina", baseUrl: "https://azioni.example.com", organizationId: await devOrganizationId() }).returning();
   appId = row!.id;
   await db.insert(usersTable).values({ email: "dev@localhost" }).onConflictDoNothing();
 });

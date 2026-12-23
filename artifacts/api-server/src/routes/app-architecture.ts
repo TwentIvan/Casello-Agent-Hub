@@ -18,12 +18,13 @@ import { toNumberOrNull } from "./serializers";
 import { consumeArchitectureRefresh } from "../middlewares/rate-limit";
 import { parseRequest } from "../middlewares/error-handler";
 
+import { guarded as orgGuard } from "../lib/org/route-guards";
 const router: IRouter = Router();
 
 /** Quante versioni con testo si elencano. */
 const VERSIONS_LISTED = 20;
 
-router.get("/apps/:id/architecture", async (req, res) => {
+router.get("/apps/:id/architecture", orgGuard("app", "view"), async (req, res) => {
   const { id } = parseRequest(GetAppArchitectureParams, req.params);
   const [app] = await db.select().from(appsTable).where(eq(appsTable.id, id)).limit(1);
   if (!app) {
@@ -63,7 +64,7 @@ router.get("/apps/:id/architecture", async (req, res) => {
   );
 });
 
-router.get("/apps/:id/architecture/versions", async (req, res) => {
+router.get("/apps/:id/architecture/versions", orgGuard("app", "view"), async (req, res) => {
   const { id } = parseRequest(ListAppArchitectureVersionsParams, req.params);
   const [app] = await db.select({ id: appsTable.id }).from(appsTable).where(eq(appsTable.id, id)).limit(1);
   if (!app) {
@@ -84,7 +85,7 @@ router.get("/apps/:id/architecture/versions", async (req, res) => {
   res.json(ListAppArchitectureVersionsResponse.parse(rows.map((r) => ({ ...r, costUsd: toNumberOrNull(r.costUsd) }))));
 });
 
-router.get("/apps/:id/architecture/versions/:versionId", async (req, res) => {
+router.get("/apps/:id/architecture/versions/:versionId", orgGuard("app", "view"), async (req, res) => {
   const { id, versionId } = parseRequest(GetAppArchitectureVersionParams, req.params);
   const [row] = await db
     .select()
@@ -106,7 +107,8 @@ router.get("/apps/:id/architecture/versions/:versionId", async (req, res) => {
   );
 });
 
-router.post("/apps/:id/architecture/refresh", async (req, res) => {
+// Generazione a pagamento della sintesi: la avvia solo l'admin (configurazione dell'App)
+router.post("/apps/:id/architecture/refresh", orgGuard("app", "edit"), async (req, res) => {
   const { id } = parseRequest(RefreshAppArchitectureParams, req.params);
   const [app] = await db.select({ id: appsTable.id }).from(appsTable).where(eq(appsTable.id, id)).limit(1);
   if (!app) {

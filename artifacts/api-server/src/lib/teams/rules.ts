@@ -1,5 +1,5 @@
-import { inArray } from "drizzle-orm";
-import { db, appToolsTable, skillsTable, skillVersionsTable } from "@workspace/db";
+import { and, eq, inArray } from "drizzle-orm";
+import { db, appToolsTable, appsTable, skillsTable, skillVersionsTable } from "@workspace/db";
 import { effectiveLevel } from "../tools/levels";
 import { ModelChoiceError, MODEL_UNAVAILABLE, NODE_MODEL_NOT_ALLOWED, NODE_MODEL_REQUIRED, chooseCloudModel, chooseNodeModel, chooseOwnModel } from "../ai/choice";
 import {
@@ -58,6 +58,11 @@ export interface ValidateRolesInput {
   previous: Role[] | null;
   /** Solo istanze: skill specializzate dell'istanza, per codice, con il loro tipo. */
   localSkillCodes?: Map<string, SkillKind>;
+  /**
+   * Organizzazione del modello o della squadra: skill (codice unico per organizzazione) e strumenti si cercano solo lì, così
+   * uno strumento o una skill di un'altra organizzazione vale come inesistente. Senza, la ricerca è su tutto il catalogo.
+   */
+  organizationId?: number;
   /** Solo istanze: App di riferimento, letta dal chiamante fuori dalle transazioni. Serve a controllare i ruoli con `code`. */
   refApp?: { sourceType: string | null; sourceRepo: string | null; sourceInstallationId: number | null };
 }
@@ -72,7 +77,7 @@ function fail(message: string): never {
 }
 
 export async function validateRoles(input: ValidateRolesInput): Promise<void> {
-  const { roles, mode, userId, previous, localSkillCodes, refApp } = input;
+  const { roles, mode, userId, previous, localSkillCodes, refApp, organizationId } = input;
 
   // Forma del manifesto: è la stessa che si rilegge a ogni lettura, quindi un ruolo che non la rispetta
   // (es. strumenti o skill ripetuti) non deve mai essere salvato
@@ -138,7 +143,13 @@ export async function validateRoles(input: ValidateRolesInput): Promise<void> {
 
   // Skill del catalogo: una sola lettura per tutti i codici
   const codes = [...new Set(roles.flatMap(skillCodesOf))];
-  const skills = codes.length > 0 ? await db.select().from(skillsTable).where(inArray(skillsTable.code, codes)) : [];
+  const skills =
+    codes.length > 0
+      ? await db
+          .select()
+          .from(skillsTable)
+          .where(and(inArray(skillsTable.code, codes), organizationId !== undefined ? eq(skillsTable.organizationId, organizationId) : undefined))
+      : [];
   const skillByCode = new Map(skills.map((s) => [s.code, s]));
 
   for (const role of roles) {
@@ -184,7 +195,15 @@ export async function validateRoles(input: ValidateRolesInput): Promise<void> {
 
   // Strumenti: una sola lettura per tutti gli id
   const toolIds = [...new Set(roles.flatMap((r) => r.tools))];
-  const tools = toolIds.length > 0 ? await db.select().from(appToolsTable).where(inArray(appToolsTable.id, toolIds)) : [];
+  const tools =
+    toolIds.length > 0
+      ? await db
+          .select({ tool: appToolsTable })
+          .from(appToolsTable)
+          .innerJoin(appsTable, eq(appsTable.id, appToolsTable.appId))
+          .where(and(inArray(appToolsTable.id, toolIds), organizationId !== undefined ? eq(appsTable.organizationId, organizationId) : undefined))
+          .then((rows) => rows.map((r) => r.tool))
+      : [];
   const toolById = new Map(tools.map((t) => [t.id, t]));
   for (const role of roles) {
     const beforeTools = new Set(previousByKey.get(role.key)?.tools ?? []);

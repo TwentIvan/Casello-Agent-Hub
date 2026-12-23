@@ -10319,7 +10319,7 @@ export const ListPendingActionsResponse = zod.object({
   "actions": zod.array(zod.object({
   "number": zod.number(),
   "status": zod.enum(['pending', 'executing', 'done', 'failed', 'rejected']),
-  "kind": zod.enum(['action', 'plan', 'plan_change', 'proposal', 'merge', 'bug', 'release', 'app_bootstrap']).describe('Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell\'App'),
+  "kind": zod.enum(['action', 'plan', 'plan_change', 'proposal', 'merge', 'bug', 'release', 'app_bootstrap', 'catalog_change']).describe('Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell\'App, oppure proposta di un membro di modificare un catalogo (catalog_change)'),
   "proposal": zod.union([zod.object({
   "title": zod.string(),
   "reason": zod.string().nullable(),
@@ -10390,7 +10390,7 @@ export const GetPendingActionParams = zod.object({
 export const GetPendingActionResponse = zod.object({
   "number": zod.number(),
   "status": zod.enum(['pending', 'executing', 'done', 'failed', 'rejected']),
-  "kind": zod.enum(['action', 'plan', 'plan_change', 'proposal', 'merge', 'bug', 'release', 'app_bootstrap']).describe('Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell\'App'),
+  "kind": zod.enum(['action', 'plan', 'plan_change', 'proposal', 'merge', 'bug', 'release', 'app_bootstrap', 'catalog_change']).describe('Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell\'App, oppure proposta di un membro di modificare un catalogo (catalog_change)'),
   "proposal": zod.union([zod.object({
   "title": zod.string(),
   "reason": zod.string().nullable(),
@@ -10474,7 +10474,7 @@ export const ApprovePendingActionBody = zod.object({
 export const ApprovePendingActionResponse = zod.object({
   "number": zod.number(),
   "status": zod.enum(['pending', 'executing', 'done', 'failed', 'rejected']),
-  "kind": zod.enum(['action', 'plan', 'plan_change', 'proposal', 'merge', 'bug', 'release', 'app_bootstrap']).describe('Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell\'App'),
+  "kind": zod.enum(['action', 'plan', 'plan_change', 'proposal', 'merge', 'bug', 'release', 'app_bootstrap', 'catalog_change']).describe('Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell\'App, oppure proposta di un membro di modificare un catalogo (catalog_change)'),
   "proposal": zod.union([zod.object({
   "title": zod.string(),
   "reason": zod.string().nullable(),
@@ -10552,7 +10552,7 @@ export const RejectPendingActionBody = zod.object({
 export const RejectPendingActionResponse = zod.object({
   "number": zod.number(),
   "status": zod.enum(['pending', 'executing', 'done', 'failed', 'rejected']),
-  "kind": zod.enum(['action', 'plan', 'plan_change', 'proposal', 'merge', 'bug', 'release', 'app_bootstrap']).describe('Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell\'App'),
+  "kind": zod.enum(['action', 'plan', 'plan_change', 'proposal', 'merge', 'bug', 'release', 'app_bootstrap', 'catalog_change']).describe('Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell\'App, oppure proposta di un membro di modificare un catalogo (catalog_change)'),
   "proposal": zod.union([zod.object({
   "title": zod.string(),
   "reason": zod.string().nullable(),
@@ -10609,6 +10609,29 @@ export const RejectPendingActionResponse = zod.object({
   "createdAt": zod.coerce.date(),
   "decidedAt": zod.coerce.date().nullable(),
   "finishedAt": zod.coerce.date().nullable()
+})
+
+
+/**
+ * Un membro (o il token d'ambito agent) non modifica App, agenti, tool, skill e modelli di squadra: propone la richiesta che farebbe (metodo, percorso rispetto a /api, corpo). Nasce una voce catalog_change in «Da confermare» per ogni admin; il primo che approva la esegue con le regole della route, le altre voci si chiudono. Indirizzi, autenticazione e segreti non si propongono.
+ * @summary Proponi una modifica dei cataloghi agli admin dell'organizzazione
+ */
+export const proposeCatalogChangeBodyPathMax = 300;
+
+export const proposeCatalogChangeBodySummaryMax = 300;
+
+
+
+export const ProposeCatalogChangeBody = zod.object({
+  "method": zod.enum(['POST', 'PUT', 'PATCH', 'DELETE']),
+  "path": zod.string().min(1).max(proposeCatalogChangeBodyPathMax).describe('Percorso della route di catalogo rispetto a \/api (es. \/agents\/12)'),
+  "body": zod.unknown().optional().describe('Corpo che la route riceverebbe (validato con lo schema della route)'),
+  "summary": zod.string().min(1).max(proposeCatalogChangeBodySummaryMax)
+})
+
+export const ProposeCatalogChangeResponse = zod.object({
+  "proposalGroup": zod.string(),
+  "numbers": zod.array(zod.number()).describe('Numeri delle voci, uno per admin, ognuno nella coda del suo admin')
 })
 
 

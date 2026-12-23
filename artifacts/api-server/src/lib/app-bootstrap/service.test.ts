@@ -29,6 +29,7 @@ vi.mock("../architect/run-analysis", async (importOriginal) => {
 import { approveAction, failInterruptedActions, rejectAction } from "../actions/decide";
 import { APP_BOOTSTRAP_MESSAGES as M } from "./messages";
 import { createBootstrap, failInterruptedBootstraps, retryBootstrap, settleBootstrapRuns } from "./service";
+import { createOrgWithMember } from "../../../test/org-fixtures";
 
 const REPO = "ivan/portfolio";
 const INST = 7;
@@ -88,6 +89,7 @@ beforeEach(async () => {
   await pool.query("TRUNCATE users, apps, ai_accounts, app_bootstraps, pending_actions RESTART IDENTITY CASCADE");
   const [u] = await db.insert(usersTable).values({ email: "ivan@example.com", name: "Ivan" }).returning();
   userId = u!.id;
+  orgId = (await createOrgWithMember("admin", { userId })).organizationId;
   await db.insert(githubInstallationsTable).values({ userId, installationId: INST, accountLogin: "ivan", accountType: "User", repositorySelection: "selected", userRepos: [REPO] });
   const [account] = await db
     .insert(aiAccountsTable)
@@ -100,6 +102,7 @@ beforeEach(async () => {
   modelId = model!.id;
 });
 
+let orgId: number;
 const body = (over: Partial<Parameters<typeof createBootstrap>[1]> = {}) => ({
   name: "Portfolio",
   slug: "portfolio",
@@ -112,7 +115,7 @@ const body = (over: Partial<Parameters<typeof createBootstrap>[1]> = {}) => ({
 });
 
 async function created(): Promise<{ id: number; number: number }> {
-  const r = await createBootstrap(userId, body());
+  const r = await createBootstrap(userId, body(), orgId);
   if (!r.ok) throw new Error(r.message);
   return { id: r.id, number: r.pendingActionNumber };
 }
@@ -127,11 +130,11 @@ describe("richiesta done e App eliminata", () => {
     const [other] = await db.insert(appsTable).values({ name: "Altra", slug: "altra", baseUrl: "https://altra.example.com" }).returning();
     await db.update(appBootstrapsTable).set({ status: "done", appId: other!.id }).where(eq(appBootstrapsTable.id, id));
     await db.update(pendingActionsTable).set({ status: "done" });
-    expect(await createBootstrap(userId, body())).toEqual({ ok: false, status: 409, message: M.requestOpen });
+    expect(await createBootstrap(userId, body(), orgId)).toEqual({ ok: false, status: 409, message: M.requestOpen });
     // `ON DELETE SET NULL`: eliminare l'App lascia la riga done senza App
     await db.delete(appsTable).where(eq(appsTable.id, other!.id));
     expect((await bootstrapRow(id)).appId).toBeNull();
-    const again = await createBootstrap(userId, body());
+    const again = await createBootstrap(userId, body(), orgId);
     expect(again.ok).toBe(true);
   });
 });
@@ -243,26 +246,26 @@ describe("createBootstrap e passi", () => {
 
 describe("controlli della richiesta", () => {
   it("brief con una credenziale: 400 briefCredential", async () => {
-    expect(await createBootstrap(userId, body({ brief: "chiave sk-" + "a".repeat(20) }))).toEqual({ ok: false, status: 400, message: M.briefCredential });
+    expect(await createBootstrap(userId, body({ brief: "chiave sk-" + "a".repeat(20) }), orgId)).toEqual({ ok: false, status: 400, message: M.briefCredential });
   });
 
   it("repository diverso dallo slug: 400 repoMismatch; repository non visibile: 403", async () => {
-    expect(await createBootstrap(userId, body({ repo: "ivan/altro" }))).toEqual({ ok: false, status: 400, message: M.repoMismatch });
-    expect((await createBootstrap(userId, body({ slug: "sito", repo: "ivan/sito", domain: "sito.fantamister.cloud" }))).ok).toBe(false);
-    const r = await createBootstrap(userId, body({ slug: "sito", repo: "ivan/sito", domain: "sito.fantamister.cloud" }));
+    expect(await createBootstrap(userId, body({ repo: "ivan/altro" }), orgId)).toEqual({ ok: false, status: 400, message: M.repoMismatch });
+    expect((await createBootstrap(userId, body({ slug: "sito", repo: "ivan/sito", domain: "sito.fantamister.cloud" }), orgId)).ok).toBe(false);
+    const r = await createBootstrap(userId, body({ slug: "sito", repo: "ivan/sito", domain: "sito.fantamister.cloud" }), orgId);
     expect(r.ok === false && r.status).toBe(403);
   });
 
   it("slug o dominio già usati da un'App: 409", async () => {
     await db.insert(appsTable).values({ name: "Altra", slug: "portfolio", baseUrl: "https://altra.example" });
-    expect(await createBootstrap(userId, body())).toEqual({ ok: false, status: 409, message: M.slugTaken("portfolio") });
+    expect(await createBootstrap(userId, body(), orgId)).toEqual({ ok: false, status: 409, message: M.slugTaken("portfolio") });
     await db.update(appsTable).set({ slug: "altra", baseUrl: "https://portfolio.fantamister.cloud/" });
-    expect(await createBootstrap(userId, body())).toEqual({ ok: false, status: 409, message: M.domainTaken });
+    expect(await createBootstrap(userId, body(), orgId)).toEqual({ ok: false, status: 409, message: M.domainTaken });
   });
 
   it("seconda richiesta per lo stesso repository: 409 requestOpen", async () => {
     await created();
-    expect(await createBootstrap(userId, body({ domain: "altro.fantamister.cloud" }))).toEqual({ ok: false, status: 409, message: M.requestOpen });
+    expect(await createBootstrap(userId, body({ domain: "altro.fantamister.cloud" }), orgId)).toEqual({ ok: false, status: 409, message: M.requestOpen });
   });
 });
 
@@ -272,7 +275,7 @@ describe("rifiuto e riavvio", () => {
     const res = await rejectAction(userId, number, null);
     expect(res.ok).toBe(true);
     expect((await bootstrapRow(id)).status).toBe("rejected");
-    expect((await createBootstrap(userId, body())).ok).toBe(true);
+    expect((await createBootstrap(userId, body(), orgId)).ok).toBe(true);
   });
 
   it("failInterruptedBootstraps: richiesta e voce running → failed «interrotto dal riavvio»", async () => {

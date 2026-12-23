@@ -204,6 +204,7 @@ async function itemRow(id: number) {
 
 let createAnalysesRouter: (opts?: { zipLimitBytes?: number }) => express.Router;
 let errorHandler: express.ErrorRequestHandler;
+let requireAuth: express.RequestHandler;
 
 beforeAll(async () => {
   for (const k of ENV_KEYS) saved[k] = process.env[k];
@@ -232,6 +233,7 @@ beforeAll(async () => {
   const { default: app } = await import("../app");
   ({ createAnalysesRouter } = await import("./analyses"));
   ({ errorHandler } = await import("../middlewares/error-handler"));
+  ({ requireAuth } = await import("../lib/auth"));
   server = http.createServer(app);
   base = `http://127.0.0.1:${await listen(server)}`;
 
@@ -446,7 +448,8 @@ describe("avvio dell'analisi", () => {
   it("zip oltre il limite (ridotto) → 413 JSON", async () => {
     const mini = express();
     mini.use(express.json());
-    mini.use("/api", createAnalysesRouter({ zipLimitBytes: 1024 }));
+    // Come in app.ts: le route passano da requireAuth (organizzazione e ruolo per il controllo dell'App)
+    mini.use("/api", requireAuth, createAnalysesRouter({ zipLimitBytes: 1024 }));
     mini.use("/api", errorHandler);
     const miniServer = http.createServer(mini);
     const miniBase = `http://127.0.0.1:${await listen(miniServer)}`;

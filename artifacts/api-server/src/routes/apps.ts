@@ -8,6 +8,7 @@ import {
   agentTriggersTable,
   pendingActionsTable,
   teamInstancesTable,
+  type App as AppRow,
 } from "@workspace/db";
 import {
   ListAppsResponse,
@@ -32,7 +33,12 @@ import { uniqueSlug, withSlugRetry } from "../lib/slug";
 import { isValidGithubRepo } from "../lib/architect/sources";
 import { checkStagingBranch, checkStagingUrl } from "../lib/teams/staging";
 import { INSTALLATION_NOT_YOURS, REPO_NOT_VISIBLE, REPOS_NOT_VERIFIED, userHasInstallation, userRepoAccess } from "../lib/github/installations";
-import { currentUserId } from "../lib/auth";
+import { currentUserId, orgActor } from "../lib/auth";
+import { can } from "../lib/org/permissions";
+import { ORG_MESSAGES } from "../lib/org/messages";
+import { orgScope } from "../lib/org/scope";
+import { guarded as orgGuard, guardedOrg } from "../lib/org/route-guards";
+import { done, failed, serve, type CatalogCtx, type CatalogResult } from "../lib/org/catalog-service";
 import { GITHUB_MESSAGES, GithubError, repoInstallationId } from "../lib/github/app";
 import { githubConfig } from "../lib/github/config";
 import { toPublicApp } from "./serializers";
@@ -220,16 +226,17 @@ async function installationError(userId: number, state: InstallationState): Prom
   return null;
 }
 
-router.get("/apps", async (_req, res) => {
-  const apps = await db.select().from(appsTable).orderBy(asc(appsTable.id));
+router.get("/apps", async (req, res) => {
+  const apps = await db.select().from(appsTable).where(orgScope(req, "app")).orderBy(asc(appsTable.id));
   res.json(ListAppsResponse.parse(apps.map(toPublicApp)));
 });
 
 // Creazione dell'app e del suo agente generale in un'unica transazione. Lo slug segue la regola
 // della migrazione, che in caso di collisione usa l'id: si inserisce con uno slug provvisorio
 // univoco e lo si sostituisce appena noto l'id. Se una creazione concorrente prende lo stesso slug,
-// la transazione fallisce sulla unique e si riprova da capo (withSlugRetry).
-router.post("/apps", async (req, res) => {
+// la transazione fallisce sulla unique e si riprova da capo (withSlugRetry). Indirizzi, autenticazione e
+// segreti: solo l'admin dalla console (edit_secrets); l'App nasce nell'organizzazione dell'attore.
+router.post("/apps", guardedOrg("app", "edit_secrets"), async (req, res) => {
   const { serviceSecret, sourceToken, generalAgentAiModelId, ...parsed } = parseRequest(CreateAppBody, req.body);
   const body = normalizeHeaders(normalizeSources(parsed));
   const invalid = connectionError(body) ?? extraHeadersError(body) ?? sourceError(body);
@@ -237,6 +244,7 @@ router.post("/apps", async (req, res) => {
     res.status(400).json({ error: invalid });
     return;
   }
+  const { organizationId } = orgActor(req);
   // Modello dell'agente generale: scelto, poi il predefinito dell'utente, poi nessuno
   let generalModel: ModelChoice;
   try {
@@ -263,8 +271,9 @@ router.post("/apps", async (req, res) => {
   const app = await withSlugRetry(() => db.transaction(async (tx) => {
     const [inserted] = await tx
       .insert(appsTable)
-      .values({ ...body, slug: `tmp-${randomUUID()}`, serviceSecretEnc, sourceTokenEnc })
+      .values({ ...body, slug: `tmp-${randomUUID()}`, serviceSecretEnc, sourceTokenEnc, organizationId })
       .returning();
+    // Lo slug è unico in tutto Botcave (indirizzi del plugin e del connettore): si confronta con tutte le App
     const slug = await uniqueSlug(body.name, inserted!.id, async (candidate) => {
       const [row] = await tx
         .select({ id: appsTable.id })
@@ -287,7 +296,7 @@ router.post("/apps", async (req, res) => {
   res.status(201).json(CreateAppResponse.parse(toPublicApp(app)));
 });
 
-router.get("/apps/:id", async (req, res) => {
+router.get("/apps/:id", orgGuard("app", "view"), async (req, res) => {
   const { id } = parseRequest(GetAppParams, req.params);
   const [app] = await db.select().from(appsTable).where(eq(appsTable.id, id)).limit(1);
   if (!app) {
@@ -314,33 +323,59 @@ function botNamesError(body: { [K in (typeof BOT_NAME_KEYS)[number]]?: string | 
   return null;
 }
 
-router.patch("/apps/:id", async (req, res) => {
-  const { id } = parseRequest(UpdateAppParams, req.params);
-  const { serviceSecret, sourceToken, ...parsed } = parseRequest(UpdateAppBody, req.body);
+/**
+ * Campi dell'App che toccano indirizzi, autenticazione, header, segreti e sorgente GitHub (spec §6.4): si cambiano solo
+ * con `edit_secrets` (admin, sessione) e non si propongono. Un campo conta come cambiato solo se il valore è diverso da
+ * quello salvato (il modulo della console manda anche i campi invariati).
+ */
+export const APP_SECRET_FIELDS = [
+  "baseUrl",
+  "internalBaseUrl",
+  "mcpUrl",
+  "userAuth",
+  "serviceAuth",
+  "extraHeaders",
+  "serviceSecret",
+  "sourceToken",
+  "sourceRepo",
+  "sourceInstallationId",
+] as const;
+
+const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/** Campi segreti che il corpo cambia davvero rispetto all'App salvata (vuoto = nessuno). */
+export function appSecretChanges(body: unknown, current: AppRow): string[] {
+  if (body === null || typeof body !== "object") return [];
+  const b = body as Record<string, unknown>;
+  const changed: string[] = [];
+  for (const field of APP_SECRET_FIELDS) {
+    if (!(field in b) || b[field] === undefined) continue;
+    const value = b[field];
+    if (field === "serviceSecret") changed.push(field);
+    // Token vuoto o di soli spazi = invariato (sourceTokenChange)
+    else if (field === "sourceToken") {
+      if (value === null || (typeof value === "string" && value.trim() !== "")) changed.push(field);
+    } else if (field === "sourceRepo") {
+      const next = typeof value === "string" ? blankToNull(value) : value;
+      if (!sameJson(next, current.sourceRepo)) changed.push(field);
+    } else if (!sameJson(value, (current as unknown as Record<string, unknown>)[field])) changed.push(field);
+  }
+  return changed;
+}
+
+/** PATCH /apps/:id: dati dell'App. I campi segreti cambiati vogliono `edit_secrets` (admin dalla console). */
+export async function updateAppService(ctx: CatalogCtx): Promise<CatalogResult> {
+  const { id } = parseRequest(UpdateAppParams, ctx.params);
+  const { serviceSecret, sourceToken, ...parsed } = parseRequest(UpdateAppBody, ctx.body);
   const body = trimBotNames(normalizeHeaders(normalizeSources(parsed)));
-  const [current] = await db
-    .select({
-      extraHeaders: appsTable.extraHeaders,
-      userAuth: appsTable.userAuth,
-      serviceAuth: appsTable.serviceAuth,
-      sourceType: appsTable.sourceType,
-      sourceRepo: appsTable.sourceRepo,
-      sourceInstallationId: appsTable.sourceInstallationId,
-      sourceBranch: appsTable.sourceBranch,
-    })
-    .from(appsTable)
-    .where(eq(appsTable.id, id))
-    .limit(1);
-  if (!current) {
-    res.status(404).json({ error: "App non trovata" });
-    return;
+  const [current] = await db.select().from(appsTable).where(eq(appsTable.id, id)).limit(1);
+  if (!current || current.organizationId !== ctx.actor.organizationId) return failed(404, ORG_MESSAGES.notFound.app);
+  if (appSecretChanges(ctx.body, current).length > 0 && can(ctx.actor, "edit_secrets", { type: "app", organizationId: current.organizationId }) !== "allow") {
+    return failed(403, ORG_MESSAGES.secretsConsoleOnly);
   }
   const invalid =
     connectionError(body) ?? botNamesError(body) ?? extraHeadersError(body, current) ?? sourceError(body, current) ?? stagingError(body, current.sourceBranch);
-  if (invalid) {
-    res.status(400).json({ error: invalid });
-    return;
-  }
+  if (invalid) return failed(400, invalid);
   // Installazione nello stato risultante: lasciando github si azzera da sola. Si ricontrolla con
   // GitHub solo se cambia tipo, repo o installazione (una PATCH del nome non chiama GitHub).
   const type = body.sourceType ?? current.sourceType;
@@ -354,11 +389,8 @@ router.patch("/apps/:id", async (req, res) => {
   const sourceChanged =
     type !== current.sourceType || repo !== current.sourceRepo || installationId !== current.sourceInstallationId;
   if (installationId != null && sourceChanged) {
-    const failure = await installationError(currentUserId(req), { sourceType: type, sourceRepo: repo, sourceInstallationId: installationId });
-    if (failure) {
-      res.status(failure.status).json({ error: failure.error });
-      return;
-    }
+    const failure = await installationError(ctx.actor.userId, { sourceType: type, sourceRepo: repo, sourceInstallationId: installationId });
+    if (failure) return failed(failure.status, failure.error);
   }
   // serviceSecret: stringa → cifrato e salvato; null → cancellato; assente → invariato
   const secretChange =
@@ -371,38 +403,32 @@ router.patch("/apps/:id", async (req, res) => {
     .set({ ...body, sourceInstallationId: installationId, ...secretChange, ...tokenChange, updatedAt: new Date() })
     .where(eq(appsTable.id, id))
     .returning();
-  if (!app) {
-    res.status(404).json({ error: "App non trovata" });
-    return;
-  }
-  res.json(UpdateAppResponse.parse(toPublicApp(app)));
-});
+  if (!app) return failed(404, ORG_MESSAGES.notFound.app);
+  return done(UpdateAppResponse.parse(toPublicApp(app)));
+}
 
-router.put("/apps/:id/page-actions", async (req, res) => {
-  const { id } = parseRequest(UpdateAppPageActionsParams, req.params);
-  const { actions } = parseRequest(UpdateAppPageActionsBody, req.body);
+router.patch("/apps/:id", orgGuard("app", "edit"), serve(updateAppService));
+
+/** PUT /apps/:id/page-actions: azioni della pagina del plugin (sostituisce l'elenco). */
+export async function updateAppPageActionsService(ctx: CatalogCtx): Promise<CatalogResult> {
+  const { id } = parseRequest(UpdateAppPageActionsParams, ctx.params);
+  const { actions } = parseRequest(UpdateAppPageActionsBody, ctx.body);
   const checked = validatePageActions(actions);
-  if (!checked.ok) {
-    res.status(400).json({ error: checked.error });
-    return;
-  }
+  if (!checked.ok) return failed(400, checked.error);
   const [app] = await db.update(appsTable).set({ pageActions: checked.actions, updatedAt: new Date() }).where(eq(appsTable.id, id)).returning();
-  if (!app) {
-    res.status(404).json({ error: "App non trovata" });
-    return;
-  }
-  res.json(UpdateAppPageActionsResponse.parse(toPublicApp(app)));
-});
+  if (!app) return failed(404, ORG_MESSAGES.notFound.app);
+  return done(UpdateAppPageActionsResponse.parse(toPublicApp(app)));
+}
 
-router.delete("/apps/:id", async (req, res) => {
-  const { id } = parseRequest(DeleteAppParams, req.params);
+router.put("/apps/:id/page-actions", orgGuard("app", "edit"), serve(updateAppPageActionsService));
+
+/** DELETE /apps/:id: l'App con agenti, tool, storico della coda e inneschi. */
+export async function deleteAppService(ctx: CatalogCtx): Promise<CatalogResult> {
+  const { id } = parseRequest(DeleteAppParams, ctx.params);
   // Un'app che è il lavoro di riferimento di una squadra non si elimina (`team_instances.ref_app_id` è RESTRICT)
   const teamsMessage = (n: number) => `l'app è il lavoro di riferimento di ${n} squadre`;
   const [{ n: teams } = { n: 0 }] = await db.select({ n: count() }).from(teamInstancesTable).where(eq(teamInstancesTable.refAppId, id));
-  if (teams > 0) {
-    res.status(409).json({ error: teamsMessage(teams) });
-    return;
-  }
+  if (teams > 0) return failed(409, teamsMessage(teams));
   // Lo storico della coda e gli inneschi degli agenti seguono l'app: vanno tolti prima, perché `pending_actions.tool_id`
   // e `agent_triggers.tool_id` sono RESTRICT e, secondo l'ordine delle cascate, bloccherebbero quella dell'app verso i suoi tool
   let app;
@@ -418,14 +444,12 @@ router.delete("/apps/:id", async (req, res) => {
     // Una squadra creata tra il controllo e la cancellazione: stessa risposta
     if (!isForeignKeyViolation(err)) throw err;
     const [{ n: now } = { n: 0 }] = await db.select({ n: count() }).from(teamInstancesTable).where(eq(teamInstancesTable.refAppId, id));
-    res.status(409).json({ error: teamsMessage(now) });
-    return;
+    return failed(409, teamsMessage(now));
   }
-  if (!app) {
-    res.status(404).json({ error: "App non trovata" });
-    return;
-  }
-  res.status(204).end();
-});
+  if (!app) return failed(404, ORG_MESSAGES.notFound.app);
+  return { status: 204 };
+}
+
+router.delete("/apps/:id", orgGuard("app", "edit"), serve(deleteAppService));
 
 export default router;

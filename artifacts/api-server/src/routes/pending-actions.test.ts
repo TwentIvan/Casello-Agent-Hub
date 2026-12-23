@@ -8,7 +8,7 @@ import type { TokenScope } from "../lib/api-tokens";
 import { enqueueAction, enqueueProposal } from "../lib/actions/queue";
 import { startFakeMcp, type FakeMcp } from "../../test/fake-mcp";
 import { allowTestLoopback } from "../../test/fake-provider";
-import { asMember } from "../../test/org-fixtures";
+import { asMember, devOrganizationId } from "../../test/org-fixtures";
 
 // Route della coda delle azioni sull'app completa (porta 0), con AUTH_DISABLED=true: senza header la
 // richiesta è l'utente di sviluppo (dev@localhost); con un token vale solo il token. Gli utenti non si
@@ -91,7 +91,7 @@ beforeEach(async () => {
       baseUrl: "http://mister.example",
       mcpUrl: mcp.url,
       serviceAuth: { header: "X-Service-Key", scheme: null },
-      serviceSecretEnc: encryptSecret("segreto-servizio"),
+      serviceSecretEnc: encryptSecret("segreto-servizio"), organizationId: await devOrganizationId()
     })
     .returning();
   appId = app!.id;

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Request, Response } from "express";
 import { inArray } from "drizzle-orm";
 import { appsTable, db, organizationMembersTable, organizationsTable, usersTable } from "@workspace/db";
-import { ORG_GUARD, guarded } from "./route-guards";
+import { ORG_GUARD, guarded, guardedOrg } from "./route-guards";
 import { ORG_MESSAGES } from "./messages";
 
 // Middleware `guarded`: 404 per un oggetto di un'altra organizzazione, 403 per un'azione non permessa, `next` con
@@ -119,5 +119,31 @@ describe("guarded", () => {
       memberReq({}),
     );
     expect(out).toMatchObject({ next: true, nextErr: boom });
+  });
+});
+
+describe("guardedOrg e token agent", () => {
+  const adminReq = (agent: boolean): Request =>
+    ({
+      userId: ids.member,
+      auth: agent
+        ? { kind: "token", tokenId: 1, scopes: ["agent"], organizationId: ids.orgA, role: "admin" }
+        : { kind: "session", organizationId: ids.orgA, role: "admin" },
+      params: { id: String(ids.appA) },
+    }) as unknown as Request;
+
+  it("creazione: marcato senza parametro; membro 403, admin next", async () => {
+    expect(guardedOrg("skill", "edit")[ORG_GUARD]).toEqual({ type: "skill", action: "edit", param: "", resolved: true });
+    const member = await call(guardedOrg("skill", "edit"), memberReq({}));
+    expect(member).toMatchObject({ statusCode: 403, body: { error: ORG_MESSAGES.catalogAdminOnly }, next: false });
+    expect(await call(guardedOrg("skill", "edit"), adminReq(false))).toMatchObject({ next: true, nextErr: undefined });
+  });
+
+  it("il token agent di un admin scrive sui cataloghi come un membro (proposta), legge come sempre", async () => {
+    expect(await call(guarded("app", "edit"), adminReq(true))).toMatchObject({ statusCode: 403, body: { error: ORG_MESSAGES.catalogAdminOnly } });
+    expect(await call(guardedOrg("agent", "edit"), adminReq(true))).toMatchObject({ statusCode: 403, next: false });
+    expect(await call(guarded("app", "view"), adminReq(true))).toMatchObject({ next: true });
+    // La sessione dello stesso admin scrive
+    expect(await call(guarded("app", "edit"), adminReq(false))).toMatchObject({ next: true });
   });
 });

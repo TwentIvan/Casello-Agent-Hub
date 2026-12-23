@@ -1,4 +1,6 @@
-import express, { Router, type IRouter, type RequestHandler, type Response } from "express";
+import express, { Router, type IRouter, type Request, type RequestHandler, type Response } from "express";
+import { orgScope } from "../lib/org/scope";
+import { guarded as orgGuard } from "../lib/org/route-guards";
 import { and, asc, desc, eq } from "drizzle-orm";
 import {
   db,
@@ -132,28 +134,52 @@ async function respondNotOpenLocal(id: number, res: Response): Promise<void> {
   else res.status(409).json({ error: NOT_OPEN_LOCAL });
 }
 
+/** id del percorso come intero valido per una colonna integer, altrimenti null (404). */
+function pathId(req: Request): number | null {
+  const id = Number(req.params["id"]);
+  return Number.isSafeInteger(id) && id >= 1 && id <= 2_147_483_647 ? id : null;
+}
+
+/** App dell'analisi del percorso (per il controllo dell'organizzazione), null se l'analisi non c'è. */
+async function analysisAppId(req: Request): Promise<number | null> {
+  const id = pathId(req);
+  if (id === null) return null;
+  const [row] = await db.select({ appId: analysesTable.appId }).from(analysesTable).where(eq(analysesTable.id, id)).limit(1);
+  return row?.appId ?? null;
+}
+
+/** App della voce dell'analisi del percorso, null se la voce non c'è. */
+async function itemAppId(req: Request): Promise<number | null> {
+  const id = pathId(req);
+  if (id === null) return null;
+  const [row] = await db
+    .select({ appId: analysesTable.appId })
+    .from(analysisItemsTable)
+    .innerJoin(analysesTable, eq(analysesTable.id, analysisItemsTable.analysisId))
+    .where(eq(analysisItemsTable.id, id))
+    .limit(1);
+  return row?.appId ?? null;
+}
+
 /** Conflitto con lo stato corrente dell'elemento (già approvato, non più in attesa…): 409. */
 class ItemConflictError extends Error {}
 
 export function createAnalysesRouter(opts: { zipLimitBytes?: number } = {}): IRouter {
   const router: IRouter = Router();
 
-  router.get("/apps/:id/analyses", async (req, res) => {
+  router.get("/apps/:id/analyses", orgGuard("app", "view"), async (req, res) => {
     const { id } = parseRequest(ListAnalysesParams, req.params);
-    if (!(await findApp(id))) {
-      res.status(404).json({ error: "App non trovata" });
-      return;
-    }
     const rows = await db
       .select()
       .from(analysesTable)
-      .where(eq(analysesTable.appId, id))
+      .where(and(eq(analysesTable.appId, id), orgScope(req, "analysis")))
       .orderBy(desc(analysesTable.createdAt), desc(analysesTable.id));
     res.json(ListAnalysesResponse.parse(rows.map(toPublicAnalysis)));
   });
 
   // Avvio con le sorgenti configurate sull'app (GitHub, OpenAPI, descrizione funzionale)
-  router.post("/apps/:id/analyses", runRateLimit, async (req, res) => {
+  // Avviare un'analisi è uso dell'App: le proposte dell'architetto si applicano solo con l'approvazione dell'admin
+  router.post("/apps/:id/analyses", orgGuard("app", "use"), runRateLimit, async (req, res) => {
     const { id } = parseRequest(StartAnalysisParams, req.params);
     const { aiModelId, maxTokens, executor = "cloud", bestPractice } = parseRequest(StartAnalysisBody, req.body);
     const app = await findApp(id);
@@ -218,6 +244,7 @@ export function createAnalysesRouter(opts: { zipLimitBytes?: number } = {}): IRo
   // Avvio con il codice caricato come zip (corpo binario, solo in memoria)
   router.post(
     "/apps/:id/analyses/zip",
+    orgGuard("app", "use"),
     runRateLimit,
     zipUpload(opts.zipLimitBytes),
     async (req, res) => {
@@ -258,7 +285,7 @@ export function createAnalysesRouter(opts: { zipLimitBytes?: number } = {}): IRo
     },
   );
 
-  router.get("/analyses/:id", async (req, res) => {
+  router.get("/analyses/:id", orgGuard("app", "view", { resolve: analysisAppId }), async (req, res) => {
     const { id } = parseRequest(GetAnalysisParams, req.params);
     const [analysis] = await db.select().from(analysesTable).where(eq(analysesTable.id, id)).limit(1);
     if (!analysis) {
@@ -285,7 +312,7 @@ export function createAnalysesRouter(opts: { zipLimitBytes?: number } = {}): IRo
   });
 
   // Console: rilascio della lease di un'analisi locale (torna in coda) e annullamento
-  router.post("/analyses/:id/release", async (req, res) => {
+  router.post("/analyses/:id/release", orgGuard("app", "use", { resolve: analysisAppId }), async (req, res) => {
     const { id } = parseRequest(ReleaseAnalysisParams, req.params);
     const row = await releaseLocalAnalysis(id);
     if (!row) {
@@ -295,7 +322,7 @@ export function createAnalysesRouter(opts: { zipLimitBytes?: number } = {}): IRo
     res.json(ReleaseAnalysisResponse.parse(toPublicAnalysis(row)));
   });
 
-  router.post("/analyses/:id/cancel", async (req, res) => {
+  router.post("/analyses/:id/cancel", orgGuard("app", "use", { resolve: analysisAppId }), async (req, res) => {
     const { id } = parseRequest(CancelAnalysisParams, req.params);
     const row = await cancelLocalAnalysis(id);
     if (!row) {
@@ -305,7 +332,7 @@ export function createAnalysesRouter(opts: { zipLimitBytes?: number } = {}): IRo
     res.json(CancelAnalysisResponse.parse(toPublicAnalysis(row)));
   });
 
-  router.get("/analyses/:id/issues", async (req, res) => {
+  router.get("/analyses/:id/issues", orgGuard("app", "view", { resolve: analysisAppId }), async (req, res) => {
     const { id } = parseRequest(ExportAnalysisIssuesParams, req.params);
     const { chapter, status = "approved" } = parseRequest(ExportAnalysisIssuesQueryParams, req.query);
     const [analysis] = await db
@@ -341,7 +368,8 @@ export function createAnalysesRouter(opts: { zipLimitBytes?: number } = {}): IRo
   // - `approved` solo da `pending`: in un'unica transazione si marca l'elemento (UPDATE
   //   condizionato, che blocca la riga: una seconda approvazione concorrente trova 0 righe → 409)
   //   e si applica la proposta; un `ApplyError` annulla tutto (anche la modifica del payload) → 400.
-  router.patch("/analysis-items/:id", async (req, res) => {
+  // Approvare una voce applica tool, agenti e skill al catalogo dell'App: solo l'admin
+  router.patch("/analysis-items/:id", orgGuard("app", "edit", { resolve: itemAppId }), async (req, res) => {
     const { id } = parseRequest(UpdateAnalysisItemParams, req.params);
     const body = parseRequest(UpdateAnalysisItemBody, req.body);
 

@@ -294,6 +294,8 @@ export async function enqueueBugItem(input: EnqueueBugInput, executor: QueueExec
 
 export interface EnqueueAppBootstrapInput {
   userId: number;
+  /** Organizzazione in cui nascerà l'App (quella attiva di chi chiede). */
+  organizationId: number;
   /** Repository di destinazione. */
   recipient: string;
   summary: string;
@@ -311,7 +313,43 @@ export async function enqueueAppBootstrapItem(input: EnqueueAppBootstrapInput, e
       kind: "app_bootstrap",
       appId: null,
       toolId: null,
+      organizationId: input.organizationId,
       argsEnc: encryptSecret(JSON.stringify(input.detail)),
+      argsPublic: input.detail,
+      recipient: input.recipient,
+      summary: input.summary,
+    },
+    executor,
+  );
+}
+
+export interface EnqueueCatalogChangeInput {
+  /** Admin che riceve la voce. */
+  userId: number;
+  organizationId: number;
+  /** App toccata dalla modifica (per App, agenti e tool), altrimenti null. */
+  appId: number | null;
+  recipient: string;
+  summary: string;
+  /** Richiesta da rieseguire all'approvazione (metodo, percorso, corpo): cifrata. */
+  request: Record<string, unknown>;
+  /** Copia leggibile per la coda (stessa richiesta, nessun segreto: le modifiche dei segreti non si propongono). */
+  detail: Record<string, unknown>;
+}
+
+/**
+ * Accoda una proposta di modifica di un catalogo (voce `catalog_change`, senza tool) per un admin dell'organizzazione:
+ * stessa coda, limite e numerazione delle azioni. Con `executor` nella transazione del chiamante.
+ */
+export async function enqueueCatalogChangeItem(input: EnqueueCatalogChangeInput, executor: QueueExecutor = db): Promise<EnqueueResult> {
+  return insertQueued(
+    input.userId,
+    {
+      kind: "catalog_change",
+      appId: input.appId,
+      toolId: null,
+      organizationId: input.organizationId,
+      argsEnc: encryptSecret(JSON.stringify(input.request)),
       argsPublic: input.detail,
       recipient: input.recipient,
       summary: input.summary,

@@ -2545,7 +2545,7 @@ export const QueuedActionStatus = {
 } as const;
 
 /**
- * Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell'App
+ * Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell'App, oppure proposta di un membro di modificare un catalogo (catalog_change)
  */
 export type QueuedActionKind = typeof QueuedActionKind[keyof typeof QueuedActionKind];
 
@@ -2559,6 +2559,7 @@ export const QueuedActionKind = {
   bug: 'bug',
   release: 'release',
   app_bootstrap: 'app_bootstrap',
+  catalog_change: 'catalog_change',
 } as const;
 
 /**
@@ -2710,7 +2711,7 @@ export interface QueuedReleaseTest {
 export interface QueuedAction {
   number: number;
   status: QueuedActionStatus;
-  /** Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell'App */
+  /** Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell'App, oppure proposta di un membro di modificare un catalogo (catalog_change) */
   kind: QueuedActionKind;
   /** Passi della proposta; null per le voci che non sono una proposta */
   proposal: QueuedProposal | null;
@@ -2762,6 +2763,39 @@ export interface ApproveActionRequest {
      * @items.maxLength 10
      */
   escludi?: string[];
+}
+
+export type CatalogProposalInputMethod = typeof CatalogProposalInputMethod[keyof typeof CatalogProposalInputMethod];
+
+
+export const CatalogProposalInputMethod = {
+  POST: 'POST',
+  PUT: 'PUT',
+  PATCH: 'PATCH',
+  DELETE: 'DELETE',
+} as const;
+
+export interface CatalogProposalInput {
+  method: CatalogProposalInputMethod;
+  /**
+     * Percorso della route di catalogo rispetto a /api (es. /agents/12)
+     * @minLength 1
+     * @maxLength 300
+     */
+  path: string;
+  /** Corpo che la route riceverebbe (validato con lo schema della route) */
+  body?: unknown;
+  /**
+     * @minLength 1
+     * @maxLength 300
+     */
+  summary: string;
+}
+
+export interface CatalogProposalResult {
+  proposalGroup: string;
+  /** Numeri delle voci, uno per admin, ognuno nella coda del suo admin */
+  numbers: number[];
 }
 
 export interface RejectActionRequest {

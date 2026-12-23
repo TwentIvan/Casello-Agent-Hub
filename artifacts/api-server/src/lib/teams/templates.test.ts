@@ -13,6 +13,7 @@ import {
 } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { encryptSecret } from "../secrets";
+import { createOrgWithMember } from "../../../test/org-fixtures";
 import type { InstanceRole, TemplateRole } from "./manifest";
 import { TeamRuleError, TEAM_MESSAGES } from "./rules";
 import {
@@ -34,6 +35,7 @@ let userId: number;
 let appId: number;
 let toolId: number;
 let modelId: number;
+let orgId: number;
 
 const role = (over: Partial<TemplateRole> = {}): TemplateRole => ({
   key: "capo",
@@ -52,17 +54,18 @@ beforeEach(async () => {
   await pool.query("TRUNCATE users, apps, ai_accounts, skills, team_templates RESTART IDENTITY CASCADE");
   const [u] = await db.insert(usersTable).values({ email: "me@example.com", name: "Io" }).returning();
   userId = u!.id;
+  orgId = (await createOrgWithMember("admin", { userId })).organizationId;
   const [account] = await db
     .insert(aiAccountsTable)
     .values({ userId, name: "A", provider: "custom", baseUrl: "https://llm.example.com/v1", apiKeyEnc: encryptSecret("sk-test"), status: "ok" })
     .returning();
   const [model] = await db.insert(aiModelsTable).values({ accountId: account!.id, modelId: "m1", displayName: "Modello uno" }).returning();
   modelId = model!.id;
-  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "https://a.example.com" }).returning();
+  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "https://a.example.com", organizationId: orgId }).returning();
   appId = app!.id;
   const [tool] = await db.insert(appToolsTable).values({ appId, name: "crea_ordine", kind: "http", status: "active", level: "L1", definition: {} }).returning();
   toolId = tool!.id;
-  const [skill] = await db.insert(skillsTable).values({ code: "sap.review", name: "Review SAP", kind: "casello" }).returning();
+  const [skill] = await db.insert(skillsTable).values({ code: "sap.review", name: "Review SAP", kind: "casello", organizationId: orgId }).returning();
   await db.insert(skillVersionsTable).values({ skillId: skill!.id, version: 1, content: "istruzioni" });
 });
 
@@ -76,7 +79,7 @@ describe("modelli di squadra", () => {
       name: "Sviluppo",
       description: "Squadra base",
       roles: [role({ tools: [toolId], code: "none", skills: ["sap.review"] })],
-    });
+    }, orgId);
     expect(created).toMatchObject({ name: "Sviluppo", description: "Squadra base", version: 1, archived: false, instanceCount: 0 });
     expect(created.roles[0]).toMatchObject({
       key: "capo",
@@ -91,7 +94,7 @@ describe("modelli di squadra", () => {
   });
 
   it("il salvataggio crea la v2 e lascia leggibile la v1", async () => {
-    const created = await createTemplate(userId, { name: "Sviluppo", roles: [role()] });
+    const created = await createTemplate(userId, { name: "Sviluppo", roles: [role()] }, orgId);
     const saved = await saveTemplate(userId, created.id, {
       name: "Sviluppo 2",
       roles: [role({ task: "Nuovo compito" }), role({ key: "dev", name: "Dev", isLead: false })],
@@ -105,7 +108,7 @@ describe("modelli di squadra", () => {
   });
 
   it("una regola violata dà 400 e non crea nessuna versione", async () => {
-    const created = await createTemplate(userId, { name: "Sviluppo", roles: [role()] });
+    const created = await createTemplate(userId, { name: "Sviluppo", roles: [role()] }, orgId);
     const err = await saveTemplate(userId, created.id, { name: "Cambiato", roles: [role({ isLead: false })] }).then(() => null, (e: unknown) => e);
     expect(err).toBeInstanceOf(TeamRuleError);
     expect((err as TeamRuleError).message).toBe(TEAM_MESSAGES.oneLead);
@@ -116,25 +119,25 @@ describe("modelli di squadra", () => {
   });
 
   it("il nome è unico tra i non archiviati (409)", async () => {
-    const a = await createTemplate(userId, { name: "Sviluppo", roles: [role()] });
-    const err = await createTemplate(userId, { name: "Sviluppo", roles: [role()] }).then(() => null, (e: unknown) => e);
+    const a = await createTemplate(userId, { name: "Sviluppo", roles: [role()] }, orgId);
+    const err = await createTemplate(userId, { name: "Sviluppo", roles: [role()] }, orgId).then(() => null, (e: unknown) => e);
     expect(err).toBeInstanceOf(TemplateError);
     expect(err).toMatchObject({ status: 409, message: "nome già usato" });
-    const b = await createTemplate(userId, { name: "Altro", roles: [role()] });
+    const b = await createTemplate(userId, { name: "Altro", roles: [role()] }, orgId);
     await expect(saveTemplate(userId, b.id, { name: "Sviluppo", roles: [role()] })).rejects.toMatchObject({ status: 409, message: "nome già usato" });
     expect((await getTemplate(b.id)).version).toBe(1);
     expect(a.id).not.toBe(b.id);
   });
 
   it("uno strumento eliminato dall'app dopo il salvataggio non rompe la lettura", async () => {
-    const created = await createTemplate(userId, { name: "Sviluppo", roles: [role({ tools: [toolId] })] });
+    const created = await createTemplate(userId, { name: "Sviluppo", roles: [role({ tools: [toolId] })] }, orgId);
     await db.delete(appToolsTable).where(eq(appToolsTable.id, toolId));
     const read = await getTemplate(created.id);
     expect(read.roles[0]!.tools).toEqual([{ id: toolId, name: "strumento eliminato", available: false }]);
   });
 
   it("uno strumento disattivato o L3 risulta non disponibile", async () => {
-    const created = await createTemplate(userId, { name: "Sviluppo", roles: [role({ tools: [toolId] })] });
+    const created = await createTemplate(userId, { name: "Sviluppo", roles: [role({ tools: [toolId] })] }, orgId);
     await db.update(appToolsTable).set({ status: "disabled" }).where(eq(appToolsTable.id, toolId));
     expect((await getTemplate(created.id)).roles[0]!.tools[0]).toMatchObject({ available: false });
     await db.update(appToolsTable).set({ status: "active", levelOverride: "L3" }).where(eq(appToolsTable.id, toolId));
@@ -142,11 +145,11 @@ describe("modelli di squadra", () => {
   });
 
   it("delete: senza istanze cancella, con un'istanza archivia", async () => {
-    const free = await createTemplate(userId, { name: "Libero", roles: [role()] });
+    const free = await createTemplate(userId, { name: "Libero", roles: [role()] }, orgId);
     expect(await deleteTemplate(free.id)).toEqual({ deleted: true, archived: false });
     await expect(getTemplate(free.id)).rejects.toMatchObject({ status: 404 });
 
-    const used = await createTemplate(userId, { name: "Usato", roles: [role()] });
+    const used = await createTemplate(userId, { name: "Usato", roles: [role()] }, orgId);
     await db.insert(teamInstancesTable).values({ name: "Squadra", templateId: used.id, templateVersion: 1, refAppId: appId, refType: "issue", refId: "1", refTitle: "T" });
     expect((await getTemplate(used.id)).instanceCount).toBe(1);
     expect(await deleteTemplate(used.id)).toEqual({ deleted: false, archived: true });
@@ -155,7 +158,7 @@ describe("modelli di squadra", () => {
     expect(await listTemplates({ archived: false })).toEqual([]);
     // un modello archiviato non si salva più, e il suo nome si può riusare
     await expect(saveTemplate(userId, used.id, { name: "Usato", roles: [role()] })).rejects.toMatchObject({ status: 409 });
-    await expect(createTemplate(userId, { name: "Usato", roles: [role()] })).resolves.toMatchObject({ version: 1 });
+    await expect(createTemplate(userId, { name: "Usato", roles: [role()] }, orgId)).resolves.toMatchObject({ version: 1 });
   });
 
   it("describeRoles legge anche i ruoli di un'istanza (versione e skill specializzate)", async () => {
@@ -168,7 +171,7 @@ describe("modelli di squadra", () => {
   });
 
   it("accetta un esecutore esplicito come ultimo parametro", async () => {
-    const created = await createTemplate(userId, { name: "Esplicito", roles: [role()] }, db);
+    const created = await createTemplate(userId, { name: "Esplicito", roles: [role()] }, orgId, db);
     await expect(saveTemplate(userId, created.id, { name: "Esplicito", roles: [role()] }, db)).resolves.toMatchObject({ version: 2 });
   });
 

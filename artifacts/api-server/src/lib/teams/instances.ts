@@ -159,9 +159,11 @@ async function pinSkills(roles: TemplateRole[]): Promise<InstanceRole[]> {
   }));
 }
 
-async function assertAppExists(appId: number): Promise<void> {
-  const [app] = await db.select({ id: appsTable.id }).from(appsTable).where(eq(appsTable.id, appId)).limit(1);
+/** App di riferimento: deve esistere; restituisce la sua organizzazione (la squadra ne prende la copia alla creazione). */
+async function assertAppExists(appId: number): Promise<number | null> {
+  const [app] = await db.select({ id: appsTable.id, organizationId: appsTable.organizationId }).from(appsTable).where(eq(appsTable.id, appId)).limit(1);
   if (!app) throw new TeamRuleError(INSTANCE_MESSAGES.refAppNotFound);
+  return app.organizationId;
 }
 
 /** App di riferimento per i controlli sui ruoli con codice; letta dal pool, mai dentro una transazione di scrittura. */
@@ -175,7 +177,8 @@ export async function loadRefApp(appId: number): Promise<NonNullable<ValidateRol
 }
 
 export async function createInstance(userId: number, input: CreateInstanceInput, executor: Executor = db): Promise<InstanceView> {
-  await assertAppExists(input.ref.appId);
+  // Copia dell'organizzazione dell'App di riferimento, scritta alla creazione (spec organizzazioni §4.2)
+  const organizationId = await assertAppExists(input.ref.appId);
 
   let roles: InstanceRole[];
   // Ruoli del modello: le skill deprecate o gli strumenti non più usabili restano validi dove il modello già li ha
@@ -210,6 +213,7 @@ export async function createInstance(userId: number, input: CreateInstanceInput,
       roles,
       links,
       createdBy: userId,
+      organizationId,
     })
     .returning();
   return toView(row!);

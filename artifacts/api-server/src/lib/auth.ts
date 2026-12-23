@@ -411,6 +411,8 @@ export const AGENT_ALLOWED_WRITES: ReadonlyArray<{ method: "POST" | "PUT" | "PAT
   { method: "PUT", path: agentRoute("/team-instances/:id/budget"), tools: ["set_team_budget"] },
   // Catalogo dei modelli
   { method: "POST", path: agentRoute("/catalog/refresh"), tools: ["refresh_model_catalog"] },
+  // Proposte sui cataloghi (spec organizzazioni §6.5): le scritture dirette sui cataloghi rispondono 403 al token agent
+  { method: "POST", path: agentRoute("/catalog-proposals"), tools: ["propose_catalog_change"] },
 ];
 
 /**

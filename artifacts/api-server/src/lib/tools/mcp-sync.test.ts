@@ -7,6 +7,7 @@ import { encryptSecret } from "../secrets";
 import { startFakeMcp, type FakeMcp, type FakeTool } from "../../../test/fake-mcp";
 import { listMcpTools } from "./mcp-client";
 import { syncMcpTools } from "./mcp-sync";
+import { devOrganizationId } from "../../../test/org-fixtures";
 
 // Sincronizzazione del catalogo con il server MCP (fake-mcp) e route di aggiornamento, senza login
 // (AUTH_DISABLED=true). Le app non hanno proprietario: «altro utente» non esiste, si prova l'app inesistente.
@@ -35,7 +36,7 @@ async function createApp(mcpUrl: string | null, secret = false): Promise<number>
       baseUrl: "https://app.example.com",
       mcpUrl,
       serviceAuth: secret ? { header: "X-Service-Key", scheme: null } : null,
-      serviceSecretEnc: secret ? encryptSecret("segreto") : null,
+      serviceSecretEnc: secret ? encryptSecret("segreto") : null, organizationId: await devOrganizationId()
     })
     .returning();
   return app!.id;

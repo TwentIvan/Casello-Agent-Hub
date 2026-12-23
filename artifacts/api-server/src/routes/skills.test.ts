@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { pool } from "@workspace/db";
 import { createSkill, updateSkill } from "../lib/teams/skills";
-import { asMember } from "../../test/org-fixtures";
+import { asMember, ensureMember } from "../../test/org-fixtures";
 
 // Catalogo delle skill sull'app completa senza login (AUTH_DISABLED=true), più la libreria
 // direttamente per le transazioni e la concorrenza.
@@ -64,6 +64,12 @@ beforeEach(async () => {
 afterEach(() => {
   vi.restoreAllMocks();
 });
+
+/** Organizzazione dell'utente di sviluppo (AUTH_DISABLED): la stessa delle richieste di questo file. */
+async function devOrganization(): Promise<number> {
+  const { rows } = await pool.query("INSERT INTO users (email, name) VALUES ('dev@localhost','Dev') ON CONFLICT (email) DO UPDATE SET name='Dev' RETURNING id");
+  return ensureMember(rows[0].id as number);
+}
 
 describe("catalogo delle skill", () => {
   it("crea la versione 1 e la rilegge", async () => {
@@ -148,11 +154,12 @@ describe("catalogo delle skill", () => {
   });
 
   it("due PATCH concorrenti non assegnano lo stesso numero di versione", async () => {
-    await createSkill({ code: "sap.race", name: "Race", kind: "casello", content: "v1" });
+    const org = await devOrganization();
+    await createSkill({ code: "sap.race", name: "Race", kind: "casello", content: "v1" }, org);
     const results = await Promise.allSettled([
-      updateSkill("sap.race", { content: "a" }),
-      updateSkill("sap.race", { content: "b" }),
-      updateSkill("sap.race", { content: "c" }),
+      updateSkill("sap.race", { content: "a" }, org),
+      updateSkill("sap.race", { content: "b" }, org),
+      updateSkill("sap.race", { content: "c" }, org),
     ]);
     expect(results.every((r) => r.status === "fulfilled")).toBe(true);
     const { rows } = await pool.query("SELECT version FROM skill_versions ORDER BY version");
@@ -196,10 +203,11 @@ describe("catalogo delle skill", () => {
 
   it("createSkill e updateSkill partecipano alla transazione di chi chiama", async () => {
     const { db } = await import("@workspace/db");
+    const org = await devOrganization();
     await expect(
       db.transaction(async (tx) => {
-        await createSkill({ code: "sap.tx", name: "Tx", kind: "casello", content: "v1" }, tx);
-        await updateSkill("sap.tx", { content: "v2" }, tx);
+        await createSkill({ code: "sap.tx", name: "Tx", kind: "casello", content: "v1" }, org, tx);
+        await updateSkill("sap.tx", { content: "v2" }, org, tx);
         throw new Error("rollback");
       }),
     ).rejects.toThrow("rollback");

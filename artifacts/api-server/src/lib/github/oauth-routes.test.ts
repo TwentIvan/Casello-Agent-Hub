@@ -230,8 +230,19 @@ describe("GET /auth/github/login", () => {
   });
 });
 
+/**
+ * Le installazioni nuove si salvano nell'organizzazione corrente dell'utente (spec organizzazioni §4.2): chi entra solo per
+ * ALLOWED_EMAILS non ne ha, quindi i test della sincronizzazione invitano prima l'email in un'organizzazione.
+ */
+async function inviteToOrg(email: string): Promise<number> {
+  const [org] = await db.insert(organizationsTable).values({ name: "Con GitHub", slug: `gh-${Math.random().toString(36).slice(2, 10)}` }).returning();
+  await db.insert(organizationInvitesTable).values({ kind: "member", organizationId: org!.id, email, role: "member", expiresAt: new Date(Date.now() + 60_000) });
+  return org!.id;
+}
+
 describe("login con GitHub", () => {
   it("email ammessa: sessione con userId, identità salvata, installazioni dell'App sincronizzate", async () => {
+    const orgId = await inviteToOrg("ivan@example.com");
     gh.authorizeAs = TOKEN_IVAN;
     const client = new Client();
     const { location } = await client.flow("/api/auth/github/login?returnTo=/apps/2");
@@ -246,7 +257,7 @@ describe("login con GitHub", () => {
     // Solo le installazioni di questa App (la 900 è di un'altra)
     expect(await installationsOf(user!.id)).toEqual([501, 502]);
     const [org] = await db.select().from(githubInstallationsTable).where(eq(githubInstallationsTable.installationId, 502));
-    expect(org).toMatchObject({ accountLogin: "derga", accountType: "Organization", repositorySelection: "selected" });
+    expect(org).toMatchObject({ accountLogin: "derga", accountType: "Organization", repositorySelection: "selected", organizationId: orgId });
 
     const session = (await (await client.me()).json()) as { userId: number; user: unknown; github: unknown };
     expect(session).toEqual({
@@ -345,6 +356,7 @@ describe("login con GitHub", () => {
   });
 
   it("installazione non più visibile al secondo login: rimossa, le altre aggiornate", async () => {
+    await inviteToOrg("ivan@example.com");
     gh.authorizeAs = TOKEN_IVAN;
     await new Client().flow("/api/auth/github/login");
     const [user] = await db.select().from(usersTable);
@@ -366,6 +378,7 @@ describe("login con GitHub", () => {
     gh.repos.set(502, [{ fullName: "derga/app", defaultBranch: "main", private: true }]);
     // L'installazione vede due repo, l'utente solo uno
     gh.userRepos.set(TOKEN_IVAN, ["ivan/Mister", "derga/app"]);
+    await inviteToOrg("ivan@example.com");
     gh.authorizeAs = TOKEN_IVAN;
     await new Client().flow("/api/auth/github/login");
     const reposOf = async (id: number) =>
@@ -384,6 +397,7 @@ describe("login con GitHub", () => {
 
   it("GitHub non risponde sui repo di un'installazione: l'elenco salvato resta quello di prima", async () => {
     gh.repos.set(501, [{ fullName: "ivan/mister", defaultBranch: "main", private: true }]);
+    await inviteToOrg("ivan@example.com");
     gh.authorizeAs = TOKEN_IVAN;
     await new Client().flow("/api/auth/github/login");
     gh.failWith = (r) => (/^\/user\/installations\/\d+\/repositories/.test(r.path) ? 500 : null);
@@ -549,6 +563,7 @@ describe("DELETE /auth/github", () => {
   });
 
   it("unica identità (email primaria non ammessa): 409 con messaggio italiano, nulla cambia", async () => {
+    await inviteToOrg("personale@example.com");
     gh.authorizeAs = TOKEN_SECONDARIA;
     const client = new Client();
     await client.flow("/api/auth/github/login");
@@ -572,6 +587,7 @@ describe("DELETE /auth/github", () => {
       name: null,
       picture: null,
     });
+    await ensureMember(google.id);
     gh.authorizeAs = TOKEN_IVAN;
     const client = new Client();
     await client.flow("/api/auth/github/login");

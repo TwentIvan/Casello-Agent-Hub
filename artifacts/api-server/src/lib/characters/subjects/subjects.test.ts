@@ -22,6 +22,7 @@ import { startCharacterTurn } from "../run-turn";
 import type { SubjectType, TurnContext } from "../types";
 import { subjectHash } from "./hash";
 import "./index";
+import { createOrgWithMember } from "../../../../test/org-fixtures";
 
 const saved = process.env["CASELLO_SECRET_KEY"];
 process.env["CASELLO_SECRET_KEY"] = "a".repeat(64);
@@ -47,14 +48,16 @@ async function newCtx(type: SubjectType, subjectId: string | null): Promise<Turn
 
 const role = (over: Record<string, unknown> = {}) => ({ key: "capo", name: "Capo", task: "Guida", isLead: true, runsOn: "node", aiModelId: null, tools: [], skills: [], ...over });
 const RATIONALE = "perché serve";
+let orgId: number;
 
 beforeEach(async () => {
   await pool.query("TRUNCATE apps, ai_accounts, users, skills, team_templates RESTART IDENTITY CASCADE");
   const [u] = await db.insert(usersTable).values({ email: "a@x.it", name: "A" }).returning();
   userId = u!.id;
+  orgId = (await createOrgWithMember("admin", { userId })).organizationId;
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "Mister", slug: "mister", baseUrl: "http://base-segreta.example", internalBaseUrl: "http://interno-segreto.example", serviceSecretEnc: encryptSecret("SEGRETO-DI-SERVIZIO"), authHeader: "X-Chiave-App" } as never)
+    .values({ name: "Mister", slug: "mister", baseUrl: "http://base-segreta.example", internalBaseUrl: "http://interno-segreto.example", serviceSecretEnc: encryptSecret("SEGRETO-DI-SERVIZIO"), authHeader: "X-Chiave-App", organizationId: orgId } as never)
     .returning();
   appId = app!.id;
   const [ag] = await db.insert(agentsTable).values({ appId, name: "Cassa", role: "area", systemPrompt: "Prompt iniziale" }).returning();
@@ -152,7 +155,7 @@ describe("argomento agent", () => {
 
 describe("argomento skill", () => {
   it("skill_content_validated_at_proposal", async () => {
-    await createSkill({ code: "fatture", name: "Fatture", kind: "casello", content: "Istruzioni" });
+    await createSkill({ code: "fatture", name: "Fatture", kind: "casello", content: "Istruzioni" }, orgId);
     const ctx = await newCtx("skill", "fatture");
     const empty = await call("skill", ctx, "proponi_contenuto_skill", { content: "   ", motivazione: RATIONALE });
     expect(empty).toEqual({ ok: false, error: "il contenuto non può essere vuoto" });
@@ -175,7 +178,7 @@ describe("argomento skill", () => {
 
 describe("argomento team_template", () => {
   it("template_roles_shape_checked", async () => {
-    const id = await insertTemplateUnchecked({ name: "Squadra", roles: [role()] as never });
+    const id = await insertTemplateUnchecked({ name: "Squadra", roles: [role()] as never }, orgId);
     const ctx = await newCtx("team_template", String(id));
     const bad = await call("team_template", ctx, "proponi_ruoli_modello", { roles: [{ key: "Maiuscola!", name: "" }], motivazione: RATIONALE });
     expect(bad.ok).toBe(false);
@@ -191,7 +194,7 @@ describe("argomento team_template", () => {
   });
 
   it("archived_template_resolves_but_rejects_edits", async () => {
-    const id = await insertTemplateUnchecked({ name: "Vecchio", roles: [role()] as never });
+    const id = await insertTemplateUnchecked({ name: "Vecchio", roles: [role()] as never }, orgId);
     const { teamTemplatesTable } = await import("@workspace/db");
     await db.update(teamTemplatesTable).set({ archived: true }).where(eq(teamTemplatesTable.id, id));
     expect(await handler("team_template").resolve(userId, String(id))).not.toBeNull();
@@ -202,10 +205,10 @@ describe("argomento team_template", () => {
 
 describe("aree", () => {
   it("area_lists: elenchi con ricerca q, titoli e schede di creazione", async () => {
-    await createSkill({ code: "fatture", name: "Fatture", kind: "casello", content: "x" });
-    await createSkill({ code: "magazzino", name: "Magazzino", kind: "casello", content: "x" });
-    await insertTemplateUnchecked({ name: "Squadra uno", roles: [role()] as never });
-    await insertTemplateUnchecked({ name: "Altra", roles: [role()] as never });
+    await createSkill({ code: "fatture", name: "Fatture", kind: "casello", content: "x" }, orgId);
+    await createSkill({ code: "magazzino", name: "Magazzino", kind: "casello", content: "x" }, orgId);
+    await insertTemplateUnchecked({ name: "Squadra uno", roles: [role()] as never }, orgId);
+    await insertTemplateUnchecked({ name: "Altra", roles: [role()] as never }, orgId);
 
     expect(await handler("area_agents").resolve(userId, null)).toEqual({ title: "Area Agenti" });
     expect(await handler("area_skills").resolve(userId, null)).toEqual({ title: "Area Skill" });
@@ -252,7 +255,7 @@ describe("aree", () => {
   });
 
   it("area_lists_capped_at_50", async () => {
-    for (let i = 0; i < 55; i++) await createSkill({ code: `skill-${String(i).padStart(2, "0")}`, name: `S${i}`, kind: "casello", content: "x" });
+    for (let i = 0; i < 55; i++) await createSkill({ code: `skill-${String(i).padStart(2, "0")}`, name: `S${i}`, kind: "casello", content: "x" }, orgId);
     const out = await call("area_skills", await newCtx("area_skills", null), "elenca_skill", {});
     expect(out.result.skills).toHaveLength(50);
     expect(out.result.truncated).toBe(true);
@@ -261,8 +264,8 @@ describe("aree", () => {
 
 describe("subjectHash", () => {
   it("hash_changes_on_edit", async () => {
-    await createSkill({ code: "fatture", name: "Fatture", kind: "casello", content: "v1" });
-    const id = await insertTemplateUnchecked({ name: "Squadra", roles: [role()] as never });
+    await createSkill({ code: "fatture", name: "Fatture", kind: "casello", content: "v1" }, orgId);
+    const id = await insertTemplateUnchecked({ name: "Squadra", roles: [role()] as never }, orgId);
     const before = {
       agent: await subjectHash("agent", String(agentId)),
       skill: await subjectHash("skill", "fatture"),

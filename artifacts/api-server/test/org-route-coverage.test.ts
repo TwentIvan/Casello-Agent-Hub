@@ -84,17 +84,20 @@ describe("copertura dei controlli per organizzazione", () => {
     router.get("/altro-param/:appId", guards.guarded("app", "view", { param: "appId" }), ok);
     router.get("/convertita/:number", guards.guarded("pending_action", "view", { resolve: () => 1 }), ok);
     router.get("/scoperta/:id", ok);
+    // guarded dopo il handler: il handler risponde prima del controllo, quindi non vale come copertura
+    router.get("/tardiva/:id", ok, guards.guarded("app", "view"));
     router.get("/esente/:character", ok);
     router.get("/elenco", ok);
     const test = guards.listApiRoutes([{ router, prefix: "" }]);
     expect(test.find((r) => r.path === "/giusta/:id")?.guards).toEqual([{ type: "app", action: "view", param: "id", resolved: false }]);
+    expect(test.find((r) => r.path === "/tardiva/:id")?.guards).toEqual([]);
     const check = guards.checkRouteGuards(test, {
       "GET /esente/:character": guards.exempt("parametro non d'oggetto: personaggio"),
       "GET /non-esiste/:id": guards.exempt("route che non esiste più nel router"),
       "GET /senza-motivo/:x": guards.exempt(""),
     });
     expect(check).toEqual({
-      uncovered: ["GET /scoperta/:id"],
+      uncovered: ["GET /scoperta/:id", "GET /tardiva/:id"],
       wrongParam: ["GET /sbagliata/:appId (param «id»)", "GET /sbagliata-prefisso/:idApp (param «id»)"],
       unauthenticated: ["GET /pubblica/:id"],
       publicWithoutExempt: ["GET /pubblica-senza-motivo/:id"],

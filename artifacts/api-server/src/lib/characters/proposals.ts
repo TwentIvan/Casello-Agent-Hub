@@ -2,6 +2,9 @@
 // decisione (`decideCharacterProposal`). Accettare una scheda di Lucius applica la proposta in una transazione con la
 // scheda e l'oggetto bloccati e l'impronta ricontrollata; la scheda `decision` di Alfred decide una voce della coda.
 
+import { chooseCurrentOrganization, membership } from "../org/membership";
+import { ORG_MESSAGES } from "../org/messages";
+import { loadOrgObject } from "../org/load";
 import { createHash } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -231,7 +234,12 @@ async function lockTarget(tx: Tx, target: Target): Promise<boolean> {
  * (deve essere `pending`), oggetto `FOR UPDATE`, impronta ricalcolata con `tx`, applicazione con `tx` (le transazioni
  * interne diventano savepoint) e scheda `accepted`. Dentro la transazione non si legge mai dal pool.
  */
-async function acceptLucius(userId: number, proposal: CharacterProposal, conv: CharacterConversation): Promise<CharacterProposal> {
+async function acceptLucius(
+  userId: number,
+  proposal: CharacterProposal,
+  conv: CharacterConversation,
+  organizationId: number,
+): Promise<CharacterProposal> {
   const kind = proposal.kind as keyof typeof SUBJECT_OF;
   if (conv.character !== "lucius" || conv.subjectType !== SUBJECT_OF[kind]) throw invalid();
   const subjectId = conv.subjectId;
@@ -242,6 +250,19 @@ async function acceptLucius(userId: number, proposal: CharacterProposal, conv: C
   const stale = (): Promise<never> => markStale(proposal.id, CHARACTER_MESSAGES.staleObject);
 
   if (kind === "agent_trigger_create") return acceptTriggerCreate(userId, proposal, subjectId);
+
+  // Le schede di Lucius scrivono nei cataloghi dell'organizzazione: solo l'admin le accetta (spec organizzazioni §6.2), e
+  // l'oggetto deve essere dell'organizzazione (altrimenti vale come sparito)
+  if ((await membership(userId, organizationId)) !== "admin") throw new CharacterError(403, ORG_MESSAGES.catalogAdminOnly);
+  if (target && target.type !== "skill") {
+    const found = await loadOrgObject(target.type === "agent" ? "agent" : "team_template", Number(target.id));
+    if (found?.organizationId !== organizationId) await stale();
+  }
+  if (kind === "agent_create") {
+    const appId = (proposal.payload as { appId?: unknown } | null)?.appId;
+    const app = typeof appId === "number" ? await loadOrgObject("app", appId) : null;
+    if (app?.organizationId !== organizationId) await stale();
+  }
 
   // Prima verifica dal pool: un oggetto già cambiato non merita le validazioni
   if (target && (await subjectHash(target.type, target.id)) !== proposal.targetHash) await stale();
@@ -261,7 +282,8 @@ async function acceptLucius(userId: number, proposal: CharacterProposal, conv: C
       }
       case "skill_content": {
         const p = parsePayload(PAYLOADS.skill_content, proposal.payload);
-        apply = (tx) => updateSkill(subjectId!, { content: p.content, ...(p.toolHints !== undefined && { toolHints: p.toolHints }) }, tx);
+        apply = (tx) =>
+          updateSkill(subjectId!, { content: p.content, ...(p.toolHints !== undefined && { toolHints: p.toolHints }) }, organizationId, tx);
         break;
       }
       case "template_roles": {
@@ -272,7 +294,7 @@ async function acceptLucius(userId: number, proposal: CharacterProposal, conv: C
         const current = await getTemplateRow(templateId);
         if (current.archived) throw new TemplateError(409, TEMPLATE_MESSAGES.archived);
         const previous = await getTemplateVersion(templateId, current.version);
-        await validateRoles({ roles: p.roles, mode: "template", userId, previous });
+        await validateRoles({ roles: p.roles, mode: "template", userId, previous, organizationId });
         apply = async (tx) => {
           const [locked] = await tx.select().from(teamTemplatesTable).where(eq(teamTemplatesTable.id, templateId)).limit(1);
           return appendTemplateVersionUnchecked(templateId, { name: locked!.name, description: locked!.description, roles: p.roles }, tx);
@@ -292,13 +314,13 @@ async function acceptLucius(userId: number, proposal: CharacterProposal, conv: C
       }
       case "skill_create": {
         const p = parsePayload(PAYLOADS.skill_create, proposal.payload);
-        apply = (tx) => createSkill(p, tx);
+        apply = (tx) => createSkill(p, organizationId, tx);
         break;
       }
       case "template_create": {
         const p = parsePayload(PAYLOADS.template_create, proposal.payload);
-        await validateRoles({ roles: p.roles, mode: "template", userId, previous: null });
-        apply = (tx) => insertTemplateUnchecked(p, tx);
+        await validateRoles({ roles: p.roles, mode: "template", userId, previous: null, organizationId });
+        apply = (tx) => insertTemplateUnchecked(p, organizationId, tx);
         break;
       }
     }
@@ -399,7 +421,13 @@ async function acceptDecision(userId: number, proposal: CharacterProposal, conv:
  * conversazione archiviata → 409 «conversazione archiviata» (prima di ogni effetto); già decisa → 409; oggetto o voce cambiati → scheda `stale` e 409; errori di regola col loro stato (scheda `pending`);
  * limite delle decisioni sulla coda → 429. Rifiutare non ha effetti; `handoff` accettata non ha effetti sul server.
  */
-export async function decideCharacterProposal(userId: number, proposalId: number, decision: "accept" | "reject"): Promise<ProposalView> {
+export async function decideCharacterProposal(
+  userId: number,
+  proposalId: number,
+  decision: "accept" | "reject",
+  /** Organizzazione della richiesta (cataloghi in cui scrivono le schede di Lucius); senza, quella corrente dell'utente. */
+  organizationId?: number,
+): Promise<ProposalView> {
   const [found] = await db
     .select({ proposal: characterProposalsTable, conv: characterConversationsTable })
     .from(characterProposalsTable)
@@ -415,5 +443,7 @@ export async function decideCharacterProposal(userId: number, proposalId: number
   const kind = proposal.kind as ProposalKind;
   if (kind === "handoff") return toProposalView(await markDecided(db, proposalId, "accepted"));
   if (kind === "decision") return toProposalView(await acceptDecision(userId, proposal, conv));
-  return toProposalView(await acceptLucius(userId, proposal, conv));
+  const org = organizationId ?? (await chooseCurrentOrganization(userId));
+  if (org === null) throw new CharacterError(403, ORG_MESSAGES.noOrganization);
+  return toProposalView(await acceptLucius(userId, proposal, conv, org));
 }

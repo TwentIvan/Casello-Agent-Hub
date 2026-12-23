@@ -1,7 +1,7 @@
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 import { requireAuth } from "../auth";
 import { ORG_MESSAGES } from "./messages";
-import { requireOrgObject, type LoadedOrgObject, type OrgObjectType } from "./scope";
+import { requireOrgObject, requireOrgPermission, type LoadedOrgObject, type OrgObjectType } from "./scope";
 import type { OrgAction } from "./types";
 
 // Controlli per organizzazione delle route con un parametro nel percorso (spec 2026-12-21 §7). Ogni route sotto
@@ -70,6 +70,21 @@ export function guarded(type: OrgObjectType, action: OrgAction, opts: GuardOptio
   return Object.assign(middleware, { [ORG_GUARD]: { type, action, param, resolved: resolve !== undefined } });
 }
 
+/**
+ * Middleware del controllo per organizzazione di una route senza oggetto nel percorso (creazioni dei cataloghi): azione sul
+ * tipo nell'organizzazione dell'attore (`requireOrgPermission`). Marcato come `guarded` (con `resolved`, nessun parametro).
+ */
+export function guardedOrg(type: OrgObjectType, action: OrgAction): GuardMiddleware {
+  const middleware = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      if (await requireOrgPermission(req, res, type, action)) next();
+    } catch (err) {
+      next(err);
+    }
+  };
+  return Object.assign(middleware, { [ORG_GUARD]: { type, action, param: "", resolved: true } });
+}
+
 export function guardInfo(handle: unknown): OrgGuardInfo | null {
   return typeof handle === "function" && ORG_GUARD in handle ? (handle as GuardMiddleware)[ORG_GUARD] : null;
 }
@@ -88,6 +103,8 @@ const NODE = "protocollo dei nodi: solo token d'ambito node (requireNodeToken), 
 const COLLAUDO = "runner di collaudo: codice monouso o token ctk_ di un solo collaudo (requireCollaudoToken), fuori da requireAuth";
 const HOOKS = "webhook degli inneschi: pubblico, segreto nel percorso confrontato con l'hash dell'innesco";
 const EMBED_BUGS = "segnalazioni dal plugin: visitatore senza account, accesso per App, origine e chiave del browser o identità (lib/bugs/embed-access.ts)";
+const BOOTSTRAP =
+  "richiesta personale di una nuova app da zero: il handler la cerca per id e user_id (altrui → 404); l'App nasce nell'organizzazione della voce approvata";
 
 /**
  * Eccezioni: metodo + percorso (come registrato in Express, rispetto a /api) → motivo. Le route controllate non stanno
@@ -105,6 +122,11 @@ export const ROUTE_GUARDS: Readonly<Record<string, RouteExempt>> = {
   "POST /hooks/:triggerId/:secret": exempt(HOOKS),
   "GET /embed/bugs/:id": exempt(EMBED_BUGS),
   "POST /embed/bugs/:id/messages": exempt(EMBED_BUGS),
+  // Richieste personali (user_id)
+  "GET /app-bootstraps/:id": exempt(BOOTSTRAP),
+  "POST /app-bootstraps/:id/retry": exempt(BOOTSTRAP),
+  "PUT /app-bootstraps/:id/checklist/:item": exempt(BOOTSTRAP),
+  "POST /app-bootstraps/:id/health-check": exempt(BOOTSTRAP),
 };
 
 // --- Elenco delle route registrate in Express (per il test di copertura) ---
@@ -114,7 +136,7 @@ export interface RegisteredRoute {
   path: string;
   /** La route passa da requireAuth (globale, sul montaggio o sulla route stessa). */
   authenticated: boolean;
-  /** Middleware di `guarded` montati sulla route. */
+  /** Middleware di `guarded` montati sulla route prima dell'ultimo handler (quelli dopo non contano). */
   guards: OrgGuardInfo[];
   /** Percorso non stringa (RegExp): trattato come con parametri, così il controllo fallisce chiuso. */
   pattern: boolean;
@@ -163,7 +185,12 @@ function walk(stack: ExpressLayer[], prefix: string, authed: boolean, out: Regis
   for (const layer of stack) {
     if (layer.route) {
       const routeAuth = globalAuth || layer.route.stack.some((l) => l.handle === requireAuth);
-      const guards = layer.route.stack.map((l) => guardInfo(l.handle)).filter((g): g is OrgGuardInfo => g !== null);
+      // Conta solo un guarded montato prima dell'ultimo handler: uno dopo arriverebbe quando la risposta è già partita
+      const routeStack = layer.route.stack;
+      const guards = routeStack
+        .slice(0, Math.max(0, routeStack.length - 1))
+        .map((l) => guardInfo(l.handle))
+        .filter((g): g is OrgGuardInfo => g !== null);
       const paths = Array.isArray(layer.route.path) ? layer.route.path : [layer.route.path];
       for (const p of paths) {
         for (const [method, on] of Object.entries(layer.route.methods)) {

@@ -17,7 +17,7 @@ import {
 } from "@workspace/db";
 import { encryptSecret } from "../lib/secrets";
 import { CONSENT_VERSION } from "../lib/evolution/consent";
-import { asMember } from "../../test/org-fixtures";
+import { asMember, devOrganizationId } from "../../test/org-fixtures";
 
 // L'analisi vera non parte: il giro si crea, ma nessun modello viene chiamato
 vi.mock("../lib/architect/run-analysis", async (importOriginal) => {
@@ -104,7 +104,7 @@ beforeEach(async () => {
   modelId = model!.id;
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "Botcave", slug: "botcave", baseUrl: "http://localhost:1", sourceType: "github", sourceRepo: "dev/botcave", sourceBranch: "main", sourceInstallationId: 11 })
+    .values({ name: "Botcave", slug: "botcave", baseUrl: "http://localhost:1", sourceType: "github", sourceRepo: "dev/botcave", sourceBranch: "main", sourceInstallationId: 11, organizationId: await devOrganizationId() })
     .returning();
   appId = app!.id;
   await db.insert(appArchitectureTable).values({ appId, summary: "## Sintesi\nTesto.", repoMap: "src/" });

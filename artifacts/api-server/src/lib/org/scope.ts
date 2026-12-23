@@ -20,19 +20,17 @@ import { HttpError } from "../ai/node-account";
 import { orgActor } from "../auth";
 import { can } from "./permissions";
 import { ORG_MESSAGES } from "./messages";
-import type { OrgAction, OrgActor, OrgObject } from "./types";
+import { loadOrgObject, type LoadedOrgObject, type OrgObjectType } from "./load";
+import type { OrgAction, OrgActor } from "./types";
 
 // Filtri per organizzazione degli elenchi (orgScope) e controllo dell'oggetto singolo (requireOrgObject), sopra can()
 // (spec 2026-12-21-botcave-organizzazioni-design.md, §6 e §7). Una riga con organization_id null è invisibile a tutti:
 // il confronto di uguaglianza la esclude da sola.
 
-export type OrgObjectType = OrgObject["type"];
-export type LoadedOrgObject = OrgObject & { id: number };
+export { loadOrgObject, type LoadedOrgObject, type OrgObjectType } from "./load";
 /** Tipi che si elencano: quelli dei permessi più le analisi (copia di organization_id, visibili a tutti i membri). */
 export type OrgScopeType = OrgObjectType | "analysis";
 
-// Il più grande id di una colonna integer: oltre, la query fallirebbe (e un id così non esiste)
-const MAX_ID = 2_147_483_647;
 
 /** Squadre designate per i bug (non chiuse) guidate dall'utente: App di riferimento, per le segnalazioni visibili a un membro. */
 function bugTeamAppsGuidedBy(userId: number, organizationId: number) {
@@ -116,114 +114,45 @@ export function scopeFor(actor: OrgActor, type: OrgScopeType): SQL {
   }
 }
 
-/**
- * Carica un oggetto con i campi che usa `can()`; null se non esiste o non ha organizzazione. `id` numerico per tutti i
- * tipi; per le skill anche il codice (unico per organizzazione), con `organizationId` obbligatorio.
- */
-export async function loadOrgObject(type: OrgObjectType, id: number | string, organizationId?: number): Promise<LoadedOrgObject | null> {
-  if (typeof id === "string") {
-    if (type !== "skill" || organizationId === undefined) return null;
-    const [row] = await db
-      .select({ id: skillsTable.id, organizationId: skillsTable.organizationId })
-      .from(skillsTable)
-      .where(and(eq(skillsTable.code, id), eq(skillsTable.organizationId, organizationId)));
-    return row?.organizationId != null ? { type, id: row.id, organizationId: row.organizationId } : null;
-  }
-  if (!Number.isSafeInteger(id) || id < 1 || id > MAX_ID) return null;
+/** Tipi dei cataloghi (spec §6.2): li modifica solo l'admin, i membri propongono. */
+export const CATALOG_TYPES: ReadonlySet<OrgObjectType> = new Set(["app", "agent", "tool", "skill", "team_template"]);
 
-  switch (type) {
-    case "app": {
-      const [row] = await db.select({ organizationId: appsTable.organizationId }).from(appsTable).where(eq(appsTable.id, id));
-      return row?.organizationId != null ? { type, id, organizationId: row.organizationId } : null;
+/**
+ * Attore per un controllo sui cataloghi: il token d'ambito `agent` (Barbara) scrive sui cataloghi solo con una proposta,
+ * come un membro, anche se l'utente del token è admin (spec §6.5). Per gli altri tipi e azioni l'attore resta com'è.
+ */
+export function actorFor(req: Request, type: OrgObjectType, action: OrgAction): OrgActor {
+  const actor = orgActor(req);
+  const auth = req.auth;
+  const agentToken = auth?.kind === "token" && auth.scopes.includes("agent");
+  if (agentToken && CATALOG_TYPES.has(type) && (action === "edit" || action === "edit_secrets")) return { ...actor, role: "member" };
+  return actor;
+}
+
+/** `actorFor`, oppure la risposta 403 per una sessione senza organizzazione (amministratore della piattaforma) e null. */
+function actorOrRespond(req: Request, res: Response, type: OrgObjectType, action: OrgAction): OrgActor | null {
+  try {
+    return actorFor(req, type, action);
+  } catch (err) {
+    if (err instanceof HttpError) {
+      res.status(err.status).json({ error: err.message });
+      return null;
     }
-    case "agent": {
-      const [row] = await db
-        .select({ organizationId: appsTable.organizationId })
-        .from(agentsTable)
-        .innerJoin(appsTable, eq(appsTable.id, agentsTable.appId))
-        .where(eq(agentsTable.id, id));
-      return row?.organizationId != null ? { type, id, organizationId: row.organizationId } : null;
-    }
-    case "tool": {
-      const [row] = await db
-        .select({ organizationId: appsTable.organizationId })
-        .from(appToolsTable)
-        .innerJoin(appsTable, eq(appsTable.id, appToolsTable.appId))
-        .where(eq(appToolsTable.id, id));
-      return row?.organizationId != null ? { type, id, organizationId: row.organizationId } : null;
-    }
-    case "skill": {
-      const [row] = await db.select({ organizationId: skillsTable.organizationId }).from(skillsTable).where(eq(skillsTable.id, id));
-      return row?.organizationId != null ? { type, id, organizationId: row.organizationId } : null;
-    }
-    case "team_template": {
-      const [row] = await db.select({ organizationId: teamTemplatesTable.organizationId }).from(teamTemplatesTable).where(eq(teamTemplatesTable.id, id));
-      return row?.organizationId != null ? { type, id, organizationId: row.organizationId } : null;
-    }
-    case "trigger": {
-      const [row] = await db
-        .select({ organizationId: agentTriggersTable.organizationId, createdBy: agentTriggersTable.createdBy })
-        .from(agentTriggersTable)
-        .where(eq(agentTriggersTable.id, id));
-      return row?.organizationId != null ? { type, id, organizationId: row.organizationId, createdBy: row.createdBy } : null;
-    }
-    case "team": {
-      const [row] = await db
-        .select({
-          organizationId: teamInstancesTable.organizationId,
-          createdBy: teamInstancesTable.createdBy,
-          activatedBy: teamInstancesTable.activatedBy,
-          status: teamInstancesTable.status,
-        })
-        .from(teamInstancesTable)
-        .where(eq(teamInstancesTable.id, id));
-      return row?.organizationId != null
-        ? { type, id, organizationId: row.organizationId, createdBy: row.createdBy, activatedBy: row.activatedBy, status: row.status }
-        : null;
-    }
-    case "run": {
-      const [row] = await db
-        .select({ organizationId: runsTable.organizationId, startedByUserId: runsTable.startedByUserId, triggerCreatedBy: agentTriggersTable.createdBy })
-        .from(runsTable)
-        .leftJoin(agentTriggersTable, eq(agentTriggersTable.id, runsTable.triggerId))
-        .where(eq(runsTable.id, id));
-      return row?.organizationId != null
-        ? { type, id, organizationId: row.organizationId, startedByUserId: row.startedByUserId, triggerCreatedBy: row.triggerCreatedBy ?? null }
-        : null;
-    }
-    case "pending_action": {
-      const [row] = await db
-        .select({ organizationId: pendingActionsTable.organizationId, userId: pendingActionsTable.userId })
-        .from(pendingActionsTable)
-        .where(eq(pendingActionsTable.id, id));
-      return row?.organizationId != null ? { type, id, organizationId: row.organizationId, userId: row.userId } : null;
-    }
-    case "bug_report": {
-      const [row] = await db
-        .select({ organizationId: bugReportsTable.organizationId, appId: bugReportsTable.appId })
-        .from(bugReportsTable)
-        .where(eq(bugReportsTable.id, id));
-      if (row?.organizationId == null) return null;
-      // Chi guida la squadra designata per i bug dell'App (al più una non chiusa: team_instances_bug_team_uidx)
-      const [guide] = await db
-        .select({ activatedBy: teamInstancesTable.activatedBy })
-        .from(teamInstancesTable)
-        .where(
-          and(
-            eq(teamInstancesTable.refAppId, row.appId),
-            eq(teamInstancesTable.bugTeam, true),
-            ne(teamInstancesTable.status, "closed"),
-            eq(teamInstancesTable.organizationId, row.organizationId),
-          ),
-        )
-        .limit(1);
-      return { type, id, organizationId: row.organizationId, teamGuideId: guide?.activatedBy ?? null };
-    }
-    case "organization": {
-      const [row] = await db.select({ id: organizationsTable.id }).from(organizationsTable).where(eq(organizationsTable.id, id));
-      return row ? { type, id, organizationId: id } : null;
-    }
+    throw err;
   }
+}
+
+/**
+ * Permesso di un'azione sull'organizzazione dell'attore per un tipo, senza un oggetto da caricare: le creazioni dei cataloghi
+ * (`POST /apps`, `/skills`, `/team-templates`…). Risponde 403 col messaggio fisso e restituisce false, altrimenti true.
+ */
+export async function requireOrgPermission(req: Request, res: Response, type: OrgObjectType, action: OrgAction): Promise<boolean> {
+  const actor = actorOrRespond(req, res, type, action);
+  if (actor === null) return false;
+  const object = { type, organizationId: actor.organizationId, id: 0 } as LoadedOrgObject;
+  if (can(actor, action, object) === "allow") return true;
+  res.status(403).json({ error: await forbiddenMessage(actor, object, action) });
+  return false;
 }
 
 /** Messaggio fisso del 403 per un oggetto visibile su cui l'azione non è permessa. Mai nomi di altre organizzazioni. */
@@ -279,16 +208,8 @@ export async function requireOrgObject(
   id: number | string,
   action: OrgAction,
 ): Promise<LoadedOrgObject | null> {
-  let actor: OrgActor;
-  try {
-    actor = orgActor(req);
-  } catch (err) {
-    if (err instanceof HttpError) {
-      res.status(err.status).json({ error: err.message });
-      return null;
-    }
-    throw err;
-  }
+  const actor = actorOrRespond(req, res, type, action);
+  if (actor === null) return null;
   const parsed = parseId(type, id);
   const object = parsed === null ? null : await loadOrgObject(type, parsed, actor.organizationId);
   const decision = object === null ? "hidden" : can(actor, action, object);

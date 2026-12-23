@@ -22,7 +22,7 @@ import { createApiToken } from "../src/lib/api-tokens";
 import { generateIdentitySecret } from "../src/lib/bugs/identity";
 import { resetBugLimits } from "../src/middlewares/rate-limit";
 import { encryptSecret } from "../src/lib/secrets";
-import { asMember } from "./org-fixtures";
+import { asMember, devOrganizationId } from "./org-fixtures";
 
 const ENV_KEYS = ["AUTH_DISABLED", "ALLOWED_EMAILS", "CASELLO_SECRET_KEY", "EMBED_ALLOWED_ORIGINS"] as const;
 const saved: Record<string, string | undefined> = {};
@@ -64,6 +64,7 @@ async function newBug(over: Partial<typeof bugReportsTable.$inferInsert> = {}) {
     .insert(bugReportsTable)
     .values({
       appId,
+      organizationId: await devOrganizationId(),
       number: (last?.n ?? 0) + 1 + Math.floor(Math.random() * 1000),
       reporterKind: "browser",
       browserKeyHash: (await import("../src/lib/bugs/reports")).hashBrowserKey(KEY),
@@ -89,7 +90,7 @@ beforeAll(async () => {
   await new Promise<void>((r) => server.listen(0, r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   await db.delete(appsTable).where(eq(appsTable.slug, SLUG));
-  const [row] = await db.insert(appsTable).values({ name: "Hub admin", slug: SLUG, baseUrl: ORIGIN, bugReportsEnabled: true }).returning();
+  const [row] = await db.insert(appsTable).values({ name: "Hub admin", slug: SLUG, baseUrl: ORIGIN, bugReportsEnabled: true, organizationId: await devOrganizationId() }).returning();
   appId = row!.id;
 });
 

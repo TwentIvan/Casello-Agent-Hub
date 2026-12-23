@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { db, pool, aiAccountsTable, aiModelsTable, appBootstrapsTable, appsTable, githubInstallationsTable, usersTable } from "@workspace/db";
 import { encryptSecret } from "../lib/secrets";
-import { asMember } from "../../test/org-fixtures";
+import { asMember, devOrganizationId } from "../../test/org-fixtures";
 
 const ENV_KEYS = ["AUTH_DISABLED", "ALLOWED_EMAILS", "CASELLO_SECRET_KEY"] as const;
 const saved: Record<string, string | undefined> = {};
@@ -107,7 +107,7 @@ describe("API della nuova app da zero", () => {
   });
 
   it("dominio_gia_usato_da_un_app_risponde_409", async () => {
-    await db.insert(appsTable).values({ name: "Altra", slug: "altra", baseUrl: "https://portfolio.fantamister.cloud" });
+    await db.insert(appsTable).values({ name: "Altra", slug: "altra", baseUrl: "https://portfolio.fantamister.cloud", organizationId: await devOrganizationId() });
     const r = await api("POST", "/app-bootstraps", createBody());
     expect(r.status, r.text).toBe(409);
     expect(r.json.error).toBe("il dominio è già usato da un'altra App");
@@ -153,7 +153,7 @@ describe("API della nuova app da zero", () => {
   });
 
   it("apps_id_bootstrap_risponde_404_se_non_nata_da_zero", async () => {
-    const [app] = await db.insert(appsTable).values({ name: "X", slug: "x", baseUrl: "http://localhost:1" }).returning();
+    const [app] = await db.insert(appsTable).values({ name: "X", slug: "x", baseUrl: "http://localhost:1", organizationId: await devOrganizationId() }).returning();
     expect((await api("GET", `/apps/${app!.id}/bootstrap`)).status).toBe(404);
     await insertRow(devId, { appId: app!.id });
     expect((await api("GET", `/apps/${app!.id}/bootstrap`)).status).toBe(200);

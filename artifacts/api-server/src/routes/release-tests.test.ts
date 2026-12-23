@@ -17,7 +17,7 @@ import {
   teamWorksTable,
 } from "@workspace/db";
 import { ensureUser } from "../../test/team-node-fixture";
-import { asMember } from "../../test/org-fixtures";
+import { addMember, asMember, devOrganizationId } from "../../test/org-fixtures";
 
 // Route del collaudo su un'app Express vera (porta 0), senza login (AUTH_DISABLED=true: utente di sviluppo). Senza
 // COLLAUDO_REPO ogni richiesta di collaudo nasce `skipped`: niente lancio né runner.
@@ -91,7 +91,7 @@ const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3
 
 /** App con squadra, lavoro in attesa di «Porta in produzione» con la sua voce e un collaudo concluso con problemi. */
 async function seed(opts: { owner?: number } = {}) {
-  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example.com" }).returning();
+  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example.com", organizationId: await devOrganizationId() }).returning();
   const [instance] = await db
     .insert(teamInstancesTable)
     .values({ name: "Squadra", refAppId: app!.id, refType: "piano", refId: "1", refTitle: "Piano", roles: [], status: "active", createdBy: userId, activatedBy: userId })
@@ -384,7 +384,10 @@ describe("ricetta di avvio", () => {
   it("il token agent legge ma non scrive", async () => {
     const { appId } = await seed();
     const agent = await ensureUser(AGENT_EMAIL);
-    const { token } = await createApiToken(await asMember(agent), "Agente", 30, ["agent"]);
+    // Il token è legato all'organizzazione dell'App (spec §6.5)
+    const org = await devOrganizationId();
+    await addMember(org, agent, "admin");
+    const { token } = await createApiToken(agent, "Agente", 30, ["agent"], { organizationId: org });
     expect((await api("GET", `/apps/${appId}/test-recipe`, undefined, token)).status).toBe(200);
     expect((await api("PUT", `/apps/${appId}/test-recipe`, { recipe }, token)).status).toBe(403);
   });

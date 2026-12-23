@@ -49,6 +49,9 @@ export const teamInstancesTable = pgTable(
     organizationId: integer("organization_id").references(() => organizationsTable.id, { onDelete: "restrict" }),
     // Cessione della squadra a un altro utente (proposta in attesa di accettazione)
     transferToUserId: integer("transfer_to_user_id").references(() => usersTable.id, { onDelete: "set null" }),
+    // Pausa decisa dall'admin o da chi la guida (null = non in pausa): niente turni né compiti nuovi finché non riprende
+    pausedAt: timestamp("paused_at"),
+    pausedBy: integer("paused_by").references(() => usersTable.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
     closedAt: timestamp("closed_at"),

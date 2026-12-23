@@ -567,6 +567,7 @@ export * from './teamTaskStatus';
 export * from './teamTemplate';
 export * from './teamTemplateDeleteResult';
 export * from './teamTemplateInput';
+export * from './teamTransferInput';
 export * from './teamTurn';
 export * from './teamTurnReason';
 export * from './teamTurnReasonOutcome';

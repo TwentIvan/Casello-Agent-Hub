@@ -34,7 +34,7 @@ import { readLinks, type RoleLink } from "./links";
 import { TASK_MESSAGES, errName, skillTexts } from "./task-runner";
 import { teamBudgetBlock } from "./team-budget";
 import { usableNodeFallback } from "./node-fallback";
-import { cyclePausedForTeam } from "../evolution/cycle-team";
+import { teamPaused } from "./pause";
 import { enqueueTurnReason, notifyTurnQueued } from "./turn-queue";
 import { deferAutomaticTurn } from "./turn-throttle";
 
@@ -166,7 +166,7 @@ export async function pumpTurn(instanceId: number): Promise<TeamTurnRow | null> 
   const [instance] = await db.select({ status: teamInstancesTable.status }).from(teamInstancesTable).where(eq(teamInstancesTable.id, instanceId)).limit(1);
   if (!instance) return null;
   // Squadra di un ciclo di evoluzione fermato: il turno resta in coda (i motivi si accumulano) e parte con «Riprendi»
-  if (instance.status === "active" && (await cyclePausedForTeam(instanceId))) return null;
+  if (instance.status === "active" && (await teamPaused(instanceId))) return null;
   if (instance.status !== "active") {
     if (instance.status === "closed") {
       await db

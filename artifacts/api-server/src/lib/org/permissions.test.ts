@@ -216,6 +216,18 @@ describe("can: organizzazione, cessione, run su agente", () => {
     expect(can(admin, "transfer", t(other))).toBe("allow");
     expect(can(member, "transfer", t(other))).toBe("hidden");
   });
+  it("cessione in attesa: il destinatario vede la squadra e accetta, non la guida; gli altri no", () => {
+    const offered = (to: number, status = "active"): OrgObject => ({ type: "team", organizationId: ORG, createdBy: null, activatedBy: other, status, transferToUserId: to });
+    expect(can(member, "view", offered(20))).toBe("allow");
+    expect(can(member, "accept_transfer", offered(20))).toBe("allow");
+    expect(can(member, "edit", offered(20))).toBe("forbidden");
+    expect(can(member, "guide", offered(20))).toBe("forbidden");
+    expect(can(admin, "accept_transfer", offered(20))).toBe("forbidden");
+    expect(can(admin, "accept_transfer", offered(admin.userId))).toBe("allow");
+    expect(can(member, "accept_transfer", offered(other))).toBe("hidden");
+    // Cessione rimasta su una squadra chiusa: non vale più
+    expect(can(member, "view", offered(20, "closed"))).toBe("hidden");
+  });
   it("run: admin e membri avviano un agente; non altri tipi", () => {
     const agent: OrgObject = { type: "agent", organizationId: ORG };
     expect(can(admin, "run", agent)).toBe("allow");

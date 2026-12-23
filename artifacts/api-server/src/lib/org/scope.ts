@@ -1,5 +1,5 @@
 import type { Request, Response } from "express";
-import { and, eq, inArray, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import {
   agentTriggersTable,
   agentsTable,
@@ -20,7 +20,8 @@ import { HttpError } from "../ai/node-account";
 import { orgActor } from "../auth";
 import { can } from "./permissions";
 import { ORG_MESSAGES } from "./messages";
-import { loadOrgObject, type LoadedOrgObject, type OrgObjectType } from "./load";
+import { checkOrgObject, forbiddenMessage } from "./check";
+import type { LoadedOrgObject, OrgObjectType } from "./load";
 import type { OrgAction, OrgActor } from "./types";
 
 // Filtri per organizzazione degli elenchi (orgScope) e controllo dell'oggetto singolo (requireOrgObject), sopra can()
@@ -28,6 +29,7 @@ import type { OrgAction, OrgActor } from "./types";
 // il confronto di uguaglianza la esclude da sola.
 
 export { loadOrgObject, type LoadedOrgObject, type OrgObjectType } from "./load";
+export { checkOrgObject, type OrgObjectCheck } from "./check";
 /** Tipi che si elencano: quelli dei permessi più le analisi (copia di organization_id, visibili a tutti i membri). */
 export type OrgScopeType = OrgObjectType | "analysis";
 
@@ -92,6 +94,10 @@ export function scopeFor(actor: OrgActor, type: OrgScopeType): SQL {
           : or(
               and(eq(teamInstancesTable.status, "draft"), eq(teamInstancesTable.createdBy, me)),
               and(ne(teamInstancesTable.status, "draft"), eq(teamInstancesTable.activatedBy, me)),
+              // Chiusa senza essere mai stata attivata: resta di chi l'ha creata
+              and(eq(teamInstancesTable.status, "closed"), isNull(teamInstancesTable.activatedBy), eq(teamInstancesTable.createdBy, me)),
+              // Destinatario di una cessione in attesa (can(): la vede per decidere)
+              and(eq(teamInstancesTable.status, "active"), eq(teamInstancesTable.transferToUserId, me)),
             ),
       );
     case "run":
@@ -155,47 +161,6 @@ export async function requireOrgPermission(req: Request, res: Response, type: Or
   return false;
 }
 
-/** Messaggio fisso del 403 per un oggetto visibile su cui l'azione non è permessa. Mai nomi di altre organizzazioni. */
-async function forbiddenMessage(actor: OrgActor, object: LoadedOrgObject, action: OrgAction): Promise<string> {
-  switch (object.type) {
-    case "app":
-    case "agent":
-    case "tool":
-    case "skill":
-    case "team_template":
-      if (action === "edit_secrets") return ORG_MESSAGES.secretsConsoleOnly;
-      if (action === "edit") return ORG_MESSAGES.catalogAdminOnly;
-      return ORG_MESSAGES.forbidden;
-    case "trigger":
-      return action === "edit_secrets" ? ORG_MESSAGES.secretsSessionOnly : ORG_MESSAGES.forbidden;
-    case "team": {
-      const guide = object.activatedBy;
-      if (object.status === "draft" || guide === null || guide === actor.userId) return ORG_MESSAGES.forbidden;
-      if (action !== "edit" && action !== "guide") return ORG_MESSAGES.forbidden;
-      // Chi la guida è della stessa organizzazione (la squadra è visibile all'attore)
-      const [u] = await db.select({ name: usersTable.name, email: usersTable.email }).from(usersTable).where(eq(usersTable.id, guide));
-      return u ? ORG_MESSAGES.teamGuide(u.name?.trim() || u.email) : ORG_MESSAGES.forbidden;
-    }
-    case "pending_action":
-      return action === "decide" ? ORG_MESSAGES.decideOwnOnly : ORG_MESSAGES.forbidden;
-    case "organization":
-      return action === "manage_members" ? ORG_MESSAGES.membersAdminOnly : ORG_MESSAGES.forbidden;
-    case "run":
-    case "bug_report":
-      return ORG_MESSAGES.forbidden;
-  }
-}
-
-/**
- * id dal percorso: intero positivo. Per le skill una stringa è sempre il codice (le route sono /skills/:code e un codice
- * può essere fatto di sole cifre: leggerlo come id controllerebbe un'altra skill); un numero resta l'id. Altro → null (404).
- */
-function parseId(type: OrgObjectType, id: number | string): number | string | null {
-  if (typeof id === "number") return id;
-  if (type === "skill") return id.length > 0 ? id : null;
-  return /^\d{1,10}$/.test(id) ? Number(id) : null;
-}
-
 /**
  * Carica l'oggetto e controlla organizzazione e `can()` per l'azione: risponde 404 (inesistente, di un'altra
  * organizzazione o non visibile all'attore: stesso messaggio) o 403 (visibile ma non permesso, messaggio fisso) e
@@ -210,16 +175,10 @@ export async function requireOrgObject(
 ): Promise<LoadedOrgObject | null> {
   const actor = actorOrRespond(req, res, type, action);
   if (actor === null) return null;
-  const parsed = parseId(type, id);
-  const object = parsed === null ? null : await loadOrgObject(type, parsed, actor.organizationId);
-  const decision = object === null ? "hidden" : can(actor, action, object);
-  if (decision === "hidden" || object === null) {
-    res.status(404).json({ error: ORG_MESSAGES.notFound[type] });
+  const checked = await checkOrgObject(actor, type, id, action);
+  if (!checked.ok) {
+    res.status(checked.status).json({ error: checked.message });
     return null;
   }
-  if (decision === "forbidden") {
-    res.status(403).json({ error: await forbiddenMessage(actor, object, action) });
-    return null;
-  }
-  return object;
+  return checked.object;
 }

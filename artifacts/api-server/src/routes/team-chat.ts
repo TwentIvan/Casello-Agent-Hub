@@ -1,5 +1,5 @@
 import { readTurnProgress } from "../lib/turn-progress/progress";
-import { Router, type IRouter, type Response } from "express";
+import { Router, type IRouter, type Request, type Response } from "express";
 import { and, asc, desc, eq, isNull } from "drizzle-orm";
 import {
   db,
@@ -34,6 +34,8 @@ import {
   CancelQueuedTeamChatMessageParams,
 } from "@workspace/api-zod";
 import { currentUserId } from "../lib/auth";
+import { guarded as orgGuard } from "../lib/org/route-guards";
+import { requireOrgObject } from "../lib/org/scope";
 import { ModelChoiceError, chooseOwnModel } from "../lib/ai/choice";
 import { characterBudgetBlock } from "../lib/budget";
 import { characterModelFor, luciusBestPracticeDefault } from "../lib/characters/settings";
@@ -91,6 +93,37 @@ async function findConversation(id: number, userId: number): Promise<TeamChatCon
   return row;
 }
 
+/** Id positivo dal percorso, altrimenti null. */
+function pathId(req: Request): number | null {
+  const raw = req.params["id"];
+  return typeof raw === "string" && /^\d{1,10}$/.test(raw) ? Number(raw) : null;
+}
+
+/**
+ * Squadra della conversazione dell'utente (`:id` = conversazione), per il controllo per organizzazione: una conversazione
+ * sulla squadra si apre solo finché l'utente vede la squadra (spec organizzazioni §4.2). Conversazione altrui o inesistente → null (404).
+ */
+async function conversationTeam(req: Request): Promise<number | null> {
+  const id = pathId(req);
+  if (id === null) return null;
+  return (await findConversation(id, currentUserId(req)))?.teamInstanceId ?? null;
+}
+
+/** Squadra della scheda (`:id` = scheda) di una conversazione dell'utente; altrimenti null (404). */
+async function proposalTeam(req: Request): Promise<number | null> {
+  const id = pathId(req);
+  if (id === null) return null;
+  const [row] = await db
+    .select({ teamInstanceId: teamChatConversationsTable.teamInstanceId })
+    .from(teamChatProposalsTable)
+    .innerJoin(teamChatConversationsTable, eq(teamChatConversationsTable.id, teamChatProposalsTable.conversationId))
+    .where(and(eq(teamChatProposalsTable.id, id), eq(teamChatConversationsTable.userId, currentUserId(req))))
+    .limit(1);
+  return row?.teamInstanceId ?? null;
+}
+
+const viaConversation = { resolve: conversationTeam };
+
 /** Esegue la richiesta e traduce gli errori di istanza, regole e schede nel loro stato HTTP. */
 async function guarded(res: Response, run: () => Promise<void>): Promise<void> {
   try {
@@ -115,7 +148,7 @@ export function zipSlug(name: string): string {
 export function createTeamChatRouter(): IRouter {
   const router: IRouter = Router();
 
-  router.get("/team-instances/:id/team-chat-conversations", async (req, res) => {
+  router.get("/team-instances/:id/team-chat-conversations", orgGuard("team", "view"), async (req, res) => {
     const { id } = parseRequest(ListTeamChatConversationsParams, req.params);
     await guarded(res, async () => {
       await getInstance(id);
@@ -128,7 +161,7 @@ export function createTeamChatRouter(): IRouter {
     });
   });
 
-  router.post("/team-instances/:id/team-chat-conversations", async (req, res) => {
+  router.post("/team-instances/:id/team-chat-conversations", orgGuard("team", "view"), async (req, res) => {
     const { id } = parseRequest(CreateTeamChatConversationParams, req.params);
     const body = parseRequest(CreateTeamChatConversationBody, req.body ?? {});
     const userId = currentUserId(req);
@@ -153,7 +186,7 @@ export function createTeamChatRouter(): IRouter {
     });
   });
 
-  router.get("/team-chat-conversations/:id", async (req, res) => {
+  router.get("/team-chat-conversations/:id", orgGuard("team", "view", viaConversation), async (req, res) => {
     const { id } = parseRequest(GetTeamChatConversationParams, req.params);
     const conv = await findConversation(id, currentUserId(req));
     if (!conv) {
@@ -186,7 +219,7 @@ export function createTeamChatRouter(): IRouter {
     });
   });
 
-  router.patch("/team-chat-conversations/:id", async (req, res) => {
+  router.patch("/team-chat-conversations/:id", orgGuard("team", "view", viaConversation), async (req, res) => {
     const { id } = parseRequest(UpdateTeamChatConversationParams, req.params);
     const { bestPractice } = parseRequest(UpdateTeamChatConversationBody, req.body);
     // Vale dal turno successivo: nessun vincolo sul turno in corso
@@ -203,7 +236,7 @@ export function createTeamChatRouter(): IRouter {
     res.json(UpdateTeamChatConversationResponse.parse(toPublicConversation(row)));
   });
 
-  router.delete("/team-chat-conversations/:id", async (req, res) => {
+  router.delete("/team-chat-conversations/:id", orgGuard("team", "view", viaConversation), async (req, res) => {
     const { id } = parseRequest(DeleteTeamChatConversationParams, req.params);
     // Messaggi e schede vanno a cascata
     const deleted = await db
@@ -217,7 +250,7 @@ export function createTeamChatRouter(): IRouter {
     res.status(204).end();
   });
 
-  router.post("/team-chat-conversations/:id/messages", async (req, res) => {
+  router.post("/team-chat-conversations/:id/messages", orgGuard("team", "view", viaConversation), async (req, res) => {
     const { id } = parseRequest(SendTeamChatMessageParams, req.params);
     const body = parseRequest(SendTeamChatMessageBody, req.body);
     const userId = currentUserId(req);
@@ -264,7 +297,7 @@ export function createTeamChatRouter(): IRouter {
     });
   });
 
-  router.post("/team-chat-conversations/:id/stop", async (req, res) => {
+  router.post("/team-chat-conversations/:id/stop", orgGuard("team", "view", viaConversation), async (req, res) => {
     const { id } = parseRequest(StopTeamChatTurnParams, req.params);
     const userId = currentUserId(req);
     if (!(await findConversation(id, userId))) {
@@ -279,7 +312,7 @@ export function createTeamChatRouter(): IRouter {
     res.json(StopTeamChatTurnResponse.parse({ stopped }));
   });
 
-  router.delete("/team-chat-conversations/:id/queued", async (req, res) => {
+  router.delete("/team-chat-conversations/:id/queued", orgGuard("team", "view", viaConversation), async (req, res) => {
     const { id } = parseRequest(CancelQueuedTeamChatMessageParams, req.params);
     if (!(await findConversation(id, currentUserId(req)))) {
       res.status(404).json({ error: CONVERSATION_NOT_FOUND });
@@ -289,9 +322,11 @@ export function createTeamChatRouter(): IRouter {
     res.status(204).end();
   });
 
-  router.post("/team-chat-proposals/:id/decision", async (req, res) => {
+  router.post("/team-chat-proposals/:id/decision", orgGuard("team", "view", { resolve: proposalTeam }), async (req, res) => {
     const { id } = parseRequest(DecideTeamChatProposalParams, req.params);
     const { action } = parseRequest(DecideTeamChatProposalBody, req.body);
+    // Accettare scrive nella squadra (identità o istruzioni di un ruolo): solo chi la guida, o chi l'ha creata se è in bozza
+    if (action === "accept" && (await requireOrgObject(req, res, "team", res.locals.orgObject!.id, "edit")) === null) return;
     await guarded(res, async () => {
       const view = await decideTeamChatProposal(currentUserId(req), id, action);
       const conv = await db
@@ -304,7 +339,7 @@ export function createTeamChatRouter(): IRouter {
     });
   });
 
-  router.get("/team-instances/:id/roles/:key/instructions.md", async (req, res) => {
+  router.get("/team-instances/:id/roles/:key/instructions.md", orgGuard("team", "view"), async (req, res) => {
     const { id, key } = parseRequest(DownloadRoleInstructionsParams, req.params);
     await guarded(res, async () => {
       await getInstance(id);
@@ -324,7 +359,7 @@ export function createTeamChatRouter(): IRouter {
     });
   });
 
-  router.get("/team-instances/:id/roles-export.zip", async (req, res) => {
+  router.get("/team-instances/:id/roles-export.zip", orgGuard("team", "view"), async (req, res) => {
     const { id } = parseRequest(DownloadRolesExportParams, req.params);
     await guarded(res, async () => {
       const instance = await getInstance(id);

@@ -46,6 +46,8 @@ export async function saveInstanceAsTemplate(userId: number, instanceId: number,
   if (input.mode === "new_version") {
     if (instance.templateId === null) throw new InstanceError(409, SAVE_AS_TEMPLATE_MESSAGES.noTemplate);
     const row = await getTemplateRow(instance.templateId);
+    // Il modello d'origine è di un'altra organizzazione: per questa squadra non esiste
+    if (row.organizationId !== organizationId) throw new InstanceError(409, SAVE_AS_TEMPLATE_MESSAGES.noTemplate);
     if (row.archived) throw new TemplateError(409, TEMPLATE_MESSAGES.archived);
     target = { id: row.id, name: row.name, description: row.description, previous: await getTemplateVersion(row.id, row.version) };
   }

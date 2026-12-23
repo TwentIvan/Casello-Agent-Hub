@@ -94,7 +94,7 @@ async function seed(opts: { owner?: number } = {}) {
   const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example.com", organizationId: await devOrganizationId() }).returning();
   const [instance] = await db
     .insert(teamInstancesTable)
-    .values({ name: "Squadra", refAppId: app!.id, refType: "piano", refId: "1", refTitle: "Piano", roles: [], status: "active", createdBy: userId, activatedBy: userId })
+    .values({ name: "Squadra", refAppId: app!.id, refType: "piano", refId: "1", refTitle: "Piano", roles: [], status: "active", createdBy: userId, activatedBy: userId, organizationId: app!.organizationId })
     .returning();
   const queued = await enqueueReleaseItem({ userId: opts.owner ?? userId, instanceId: instance!.id, recipient: "ivan/mister", summary: "Porta in produzione il lavoro 1", detail: {} });
   if (!queued.ok) throw new Error("voce non accodata");
@@ -246,7 +246,7 @@ describe("Riaccendi", () => {
     const { testId, appId } = await seed();
     const [other] = await db
       .insert(teamInstancesTable)
-      .values({ name: "Altra", refAppId: appId, refType: "piano", refId: "2", refTitle: "Piano", roles: [], status: "active", createdBy: userId, activatedBy: userId })
+      .values({ name: "Altra", refAppId: appId, refType: "piano", refId: "2", refTitle: "Piano", roles: [], status: "active", createdBy: userId, activatedBy: userId, organizationId: await devOrganizationId() })
       .returning();
     const [otherWork] = await db
       .insert(teamWorksTable)
@@ -422,13 +422,13 @@ describe("«Da confermare» e configurazione", () => {
     await db.update(releaseTestsTable).set({ status: "failed", error: "ricetta di avvio non riuscita", tunnelUrl: null, tunnelUntil: null }).where(eq(releaseTestsTable.id, relight!.id));
     expect((await api("POST", `/release-tests/${testId}/relight`)).status).toBe(202);
     const { pendingQueue } = await import("../lib/teams/centralino");
-    expect((await pendingQueue(userId)).actions[0]).toMatchObject({ releaseTest: { outcome: "problems", summary: "Esito" } });
+    expect((await pendingQueue({ userId, organizationId: await devOrganizationId(), role: "admin", channel: "session" })).actions[0]).toMatchObject({ releaseTest: { outcome: "problems", summary: "Esito" } });
   });
 
   it("coda del centralino con l'esito e la sintesi del resoconto", async () => {
     await seed();
     const { pendingQueue } = await import("../lib/teams/centralino");
-    const queue = await pendingQueue(userId);
+    const queue = await pendingQueue({ userId, organizationId: await devOrganizationId(), role: "admin", channel: "session" });
     expect(queue.actions[0]).toMatchObject({ kind: "release", releaseTest: { status: "done", outcome: "problems", summary: "Esito" } });
   });
 

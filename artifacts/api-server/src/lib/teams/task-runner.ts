@@ -47,9 +47,10 @@ import { readLinks } from "./links";
 import { isRoleLinkTool, linkTargets, linksInstruction, roleLinkTools, runRoleLinkTool, takePendingNotes } from "./role-links-runtime";
 import { TeamRuleError } from "./rules";
 import { teamBudgetBlock } from "./team-budget";
-import { cyclePausedForTeam } from "../evolution/cycle-team";
+import { teamPaused } from "./pause";
 import { enqueueTurnReason, notifyTurnQueued } from "./turn-queue";
 import type { Executor } from "./skills";
+import { skillOfTeam } from "./org-skills";
 
 // Compiti dei ruoli cloud: ogni compito esegue il ciclo dell'agente con il prompt del ruolo, le sue skill, il PLAN
 // in sola lettura e gli strumenti del ruolo (di più app), più `riferisci` per chiudere con l'esito. Al massimo 3
@@ -208,7 +209,7 @@ export async function skillTexts(instanceId: number, role: InstanceRole): Promis
       .select({ code: skillsTable.code, name: skillsTable.name, kind: skillsTable.kind, version: skillVersionsTable.version, content: skillVersionsTable.content })
       .from(skillVersionsTable)
       .innerJoin(skillsTable, eq(skillVersionsTable.skillId, skillsTable.id))
-      .where(inArray(skillsTable.code, role.skills.map((s) => s.code)));
+      .where(and(inArray(skillsTable.code, role.skills.map((s) => s.code)), skillOfTeam(instanceId)));
     for (const pinned of role.skills) {
       const row = rows.find((r) => r.code === pinned.code && r.version === pinned.version);
       if (row && row.kind === "casello") out.push({ code: row.code, version: row.version, label: `${row.name} (v${row.version})`, content: row.content });
@@ -473,7 +474,7 @@ export async function pumpTasks(instanceId: number): Promise<TeamTaskRow[]> {
   // Processo in spegnimento: i compiti restano in coda e li prende il container nuovo (`resumeQueuedTasks` del giro delle squadre)
   if (isShuttingDown()) return claimed;
   // Squadra di un ciclo di evoluzione fermato: i compiti restano in coda fino a «Riprendi»
-  if (await cyclePausedForTeam(instanceId)) return claimed;
+  if (await teamPaused(instanceId)) return claimed;
   for (;;) {
     const row = await claimNext(instanceId);
     if (!row) return claimed;

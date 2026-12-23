@@ -6188,7 +6188,9 @@ export const ListTeamInstancesResponseItem = zod.object({
   "monthlyBudgetUsd": zod.number().nullable().describe('Tetto mensile in USD di turni e compiti (null = nessun tetto)'),
   "lastTurnAt": zod.coerce.date().nullable(),
   "nodeWorkspace": zod.string().nullable().describe('Spazio di lavoro sul nodo locale, percorso relativo alla radice del nodo (null = non impostato)'),
-  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)')
+  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)'),
+  "transferToUserId": zod.number().nullable().describe('Membro a cui la squadra è stata ceduta, in attesa che accetti (null = nessuna cessione)'),
+  "pausedAt": zod.coerce.date().nullable().describe('Pausa decisa dall\'admin o da chi la guida (null = non in pausa)')
 })
 export const ListTeamInstancesResponse = zod.array(ListTeamInstancesResponseItem)
 
@@ -6318,7 +6320,9 @@ export const CreateTeamInstanceResponse = zod.object({
   "monthlyBudgetUsd": zod.number().nullable().describe('Tetto mensile in USD di turni e compiti (null = nessun tetto)'),
   "lastTurnAt": zod.coerce.date().nullable(),
   "nodeWorkspace": zod.string().nullable().describe('Spazio di lavoro sul nodo locale, percorso relativo alla radice del nodo (null = non impostato)'),
-  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)')
+  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)'),
+  "transferToUserId": zod.number().nullable().describe('Membro a cui la squadra è stata ceduta, in attesa che accetti (null = nessuna cessione)'),
+  "pausedAt": zod.coerce.date().nullable().describe('Pausa decisa dall\'admin o da chi la guida (null = non in pausa)')
 })
 
 
@@ -6397,7 +6401,9 @@ export const GetTeamInstanceResponse = zod.object({
   "monthlyBudgetUsd": zod.number().nullable().describe('Tetto mensile in USD di turni e compiti (null = nessun tetto)'),
   "lastTurnAt": zod.coerce.date().nullable(),
   "nodeWorkspace": zod.string().nullable().describe('Spazio di lavoro sul nodo locale, percorso relativo alla radice del nodo (null = non impostato)'),
-  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)')
+  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)'),
+  "transferToUserId": zod.number().nullable().describe('Membro a cui la squadra è stata ceduta, in attesa che accetti (null = nessuna cessione)'),
+  "pausedAt": zod.coerce.date().nullable().describe('Pausa decisa dall\'admin o da chi la guida (null = non in pausa)')
 })
 
 
@@ -6536,7 +6542,9 @@ export const SaveTeamInstanceResponse = zod.object({
   "monthlyBudgetUsd": zod.number().nullable().describe('Tetto mensile in USD di turni e compiti (null = nessun tetto)'),
   "lastTurnAt": zod.coerce.date().nullable(),
   "nodeWorkspace": zod.string().nullable().describe('Spazio di lavoro sul nodo locale, percorso relativo alla radice del nodo (null = non impostato)'),
-  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)')
+  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)'),
+  "transferToUserId": zod.number().nullable().describe('Membro a cui la squadra è stata ceduta, in attesa che accetti (null = nessuna cessione)'),
+  "pausedAt": zod.coerce.date().nullable().describe('Pausa decisa dall\'admin o da chi la guida (null = non in pausa)')
 })
 
 
@@ -6679,7 +6687,339 @@ export const CloseTeamInstanceResponse = zod.object({
   "monthlyBudgetUsd": zod.number().nullable().describe('Tetto mensile in USD di turni e compiti (null = nessun tetto)'),
   "lastTurnAt": zod.coerce.date().nullable(),
   "nodeWorkspace": zod.string().nullable().describe('Spazio di lavoro sul nodo locale, percorso relativo alla radice del nodo (null = non impostato)'),
-  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)')
+  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)'),
+  "transferToUserId": zod.number().nullable().describe('Membro a cui la squadra è stata ceduta, in attesa che accetti (null = nessuna cessione)'),
+  "pausedAt": zod.coerce.date().nullable().describe('Pausa decisa dall\'admin o da chi la guida (null = non in pausa)')
+})
+
+
+/**
+ * La cessione resta in attesa finché il destinatario non la accetta; una nuova cessione sostituisce la precedente. Solo squadre attive (altrimenti 409) e solo verso un membro della stessa organizzazione (altrimenti 404).
+ * @summary Cede una squadra attiva a un altro membro (chi la guida o l'admin)
+ */
+export const TransferTeamInstanceParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const TransferTeamInstanceBody = zod.object({
+  "userId": zod.number().describe('Membro della stessa organizzazione a cui cedere la squadra')
+})
+
+export const transferTeamInstanceResponseRolesItemCodeDefault = `none`;
+export const transferTeamInstanceResponseLinksItemFromRegExp = new RegExp('^[a-z0-9_-]{1,40}$');
+export const transferTeamInstanceResponseLinksItemToRegExp = new RegExp('^[a-z0-9_-]{1,40}$');
+
+
+export const TransferTeamInstanceResponse = zod.object({
+  "id": zod.number(),
+  "name": zod.string(),
+  "status": zod.enum(['draft', 'active', 'closed']),
+  "template": zod.object({
+  "id": zod.number(),
+  "name": zod.string(),
+  "version": zod.number()
+}).nullable().describe('Modello di origine e versione copiata (null se creata da zero o modello eliminato)'),
+  "ref": zod.object({
+  "appId": zod.number(),
+  "appName": zod.string(),
+  "type": zod.string(),
+  "id": zod.string(),
+  "title": zod.string()
+}),
+  "roles": zod.array(zod.object({
+  "key": zod.string(),
+  "name": zod.string(),
+  "task": zod.string(),
+  "isLead": zod.boolean(),
+  "runsOn": zod.enum(['cloud', 'node']),
+  "code": zod.enum(['none', 'read', 'write', 'merge']).default(transferTeamInstanceResponseRolesItemCodeDefault).describe('Accesso al codice dell\'App di riferimento'),
+  "model": zod.object({
+  "id": zod.number(),
+  "name": zod.string()
+}).nullable(),
+  "tools": zod.array(zod.object({
+  "id": zod.number(),
+  "appId": zod.number().optional(),
+  "appName": zod.string().optional(),
+  "name": zod.string(),
+  "level": zod.enum(['L0', 'L1', 'L2', 'L3']).optional(),
+  "available": zod.boolean()
+}).describe('Uno strumento eliminato dal catalogo ha solo `id`, `name` e `available` false')),
+  "skills": zod.array(zod.object({
+  "code": zod.string(),
+  "version": zod.number().optional(),
+  "name": zod.string(),
+  "kind": zod.enum(['casello', 'node']).describe('`casello` = istruzioni salvate in Casello; `node` = nome della skill installata sul nodo locale.'),
+  "deprecated": zod.boolean(),
+  "local": zod.boolean().optional()
+}))
+}).describe('Ruolo arricchito per la lettura (strumenti, skill e modello con nome)')),
+  "links": zod.array(zod.object({
+  "from": zod.string().regex(transferTeamInstanceResponseLinksItemFromRegExp),
+  "to": zod.string().regex(transferTeamInstanceResponseLinksItemToRegExp),
+  "mode": zod.enum(['full', 'notes'])
+}).describe('Relazione tra due ruoli (non il capo): il ruolo `from` può contattare il ruolo `to` durante un compito. `full` = consultazioni e messaggi, `notes` = solo messaggi (obbligatorio verso un ruolo sul nodo; un ruolo sul nodo non è mai `from`).')),
+  "localSkills": zod.array(zod.object({
+  "code": zod.string(),
+  "name": zod.string(),
+  "kind": zod.enum(['casello', 'node']).describe('`casello` = istruzioni salvate in Casello; `node` = nome della skill installata sul nodo locale.'),
+  "content": zod.string(),
+  "toolHints": zod.array(zod.string())
+})),
+  "createdAt": zod.coerce.date(),
+  "updatedAt": zod.coerce.date(),
+  "closedAt": zod.coerce.date().nullable(),
+  "activatedBy": zod.number().nullable().describe('Utente che ha attivato la squadra (riceve le voci in coda)'),
+  "monthlyBudgetUsd": zod.number().nullable().describe('Tetto mensile in USD di turni e compiti (null = nessun tetto)'),
+  "lastTurnAt": zod.coerce.date().nullable(),
+  "nodeWorkspace": zod.string().nullable().describe('Spazio di lavoro sul nodo locale, percorso relativo alla radice del nodo (null = non impostato)'),
+  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)'),
+  "transferToUserId": zod.number().nullable().describe('Membro a cui la squadra è stata ceduta, in attesa che accetti (null = nessuna cessione)'),
+  "pausedAt": zod.coerce.date().nullable().describe('Pausa decisa dall\'admin o da chi la guida (null = non in pausa)')
+})
+
+
+/**
+ * @summary Il destinatario accetta la cessione e da allora guida la squadra
+ */
+export const AcceptTeamTransferParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const acceptTeamTransferResponseRolesItemCodeDefault = `none`;
+export const acceptTeamTransferResponseLinksItemFromRegExp = new RegExp('^[a-z0-9_-]{1,40}$');
+export const acceptTeamTransferResponseLinksItemToRegExp = new RegExp('^[a-z0-9_-]{1,40}$');
+
+
+export const AcceptTeamTransferResponse = zod.object({
+  "id": zod.number(),
+  "name": zod.string(),
+  "status": zod.enum(['draft', 'active', 'closed']),
+  "template": zod.object({
+  "id": zod.number(),
+  "name": zod.string(),
+  "version": zod.number()
+}).nullable().describe('Modello di origine e versione copiata (null se creata da zero o modello eliminato)'),
+  "ref": zod.object({
+  "appId": zod.number(),
+  "appName": zod.string(),
+  "type": zod.string(),
+  "id": zod.string(),
+  "title": zod.string()
+}),
+  "roles": zod.array(zod.object({
+  "key": zod.string(),
+  "name": zod.string(),
+  "task": zod.string(),
+  "isLead": zod.boolean(),
+  "runsOn": zod.enum(['cloud', 'node']),
+  "code": zod.enum(['none', 'read', 'write', 'merge']).default(acceptTeamTransferResponseRolesItemCodeDefault).describe('Accesso al codice dell\'App di riferimento'),
+  "model": zod.object({
+  "id": zod.number(),
+  "name": zod.string()
+}).nullable(),
+  "tools": zod.array(zod.object({
+  "id": zod.number(),
+  "appId": zod.number().optional(),
+  "appName": zod.string().optional(),
+  "name": zod.string(),
+  "level": zod.enum(['L0', 'L1', 'L2', 'L3']).optional(),
+  "available": zod.boolean()
+}).describe('Uno strumento eliminato dal catalogo ha solo `id`, `name` e `available` false')),
+  "skills": zod.array(zod.object({
+  "code": zod.string(),
+  "version": zod.number().optional(),
+  "name": zod.string(),
+  "kind": zod.enum(['casello', 'node']).describe('`casello` = istruzioni salvate in Casello; `node` = nome della skill installata sul nodo locale.'),
+  "deprecated": zod.boolean(),
+  "local": zod.boolean().optional()
+}))
+}).describe('Ruolo arricchito per la lettura (strumenti, skill e modello con nome)')),
+  "links": zod.array(zod.object({
+  "from": zod.string().regex(acceptTeamTransferResponseLinksItemFromRegExp),
+  "to": zod.string().regex(acceptTeamTransferResponseLinksItemToRegExp),
+  "mode": zod.enum(['full', 'notes'])
+}).describe('Relazione tra due ruoli (non il capo): il ruolo `from` può contattare il ruolo `to` durante un compito. `full` = consultazioni e messaggi, `notes` = solo messaggi (obbligatorio verso un ruolo sul nodo; un ruolo sul nodo non è mai `from`).')),
+  "localSkills": zod.array(zod.object({
+  "code": zod.string(),
+  "name": zod.string(),
+  "kind": zod.enum(['casello', 'node']).describe('`casello` = istruzioni salvate in Casello; `node` = nome della skill installata sul nodo locale.'),
+  "content": zod.string(),
+  "toolHints": zod.array(zod.string())
+})),
+  "createdAt": zod.coerce.date(),
+  "updatedAt": zod.coerce.date(),
+  "closedAt": zod.coerce.date().nullable(),
+  "activatedBy": zod.number().nullable().describe('Utente che ha attivato la squadra (riceve le voci in coda)'),
+  "monthlyBudgetUsd": zod.number().nullable().describe('Tetto mensile in USD di turni e compiti (null = nessun tetto)'),
+  "lastTurnAt": zod.coerce.date().nullable(),
+  "nodeWorkspace": zod.string().nullable().describe('Spazio di lavoro sul nodo locale, percorso relativo alla radice del nodo (null = non impostato)'),
+  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)'),
+  "transferToUserId": zod.number().nullable().describe('Membro a cui la squadra è stata ceduta, in attesa che accetti (null = nessuna cessione)'),
+  "pausedAt": zod.coerce.date().nullable().describe('Pausa decisa dall\'admin o da chi la guida (null = non in pausa)')
+})
+
+
+/**
+ * I compiti in coda e in attesa del nodo si annullano, i turni del capo restano in coda; niente lavoro nuovo finché la squadra non riprende.
+ * @summary Mette in pausa una squadra attiva (admin o chi la guida) senza chiuderla
+ */
+export const PauseTeamInstanceParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const pauseTeamInstanceResponseRolesItemCodeDefault = `none`;
+export const pauseTeamInstanceResponseLinksItemFromRegExp = new RegExp('^[a-z0-9_-]{1,40}$');
+export const pauseTeamInstanceResponseLinksItemToRegExp = new RegExp('^[a-z0-9_-]{1,40}$');
+
+
+export const PauseTeamInstanceResponse = zod.object({
+  "id": zod.number(),
+  "name": zod.string(),
+  "status": zod.enum(['draft', 'active', 'closed']),
+  "template": zod.object({
+  "id": zod.number(),
+  "name": zod.string(),
+  "version": zod.number()
+}).nullable().describe('Modello di origine e versione copiata (null se creata da zero o modello eliminato)'),
+  "ref": zod.object({
+  "appId": zod.number(),
+  "appName": zod.string(),
+  "type": zod.string(),
+  "id": zod.string(),
+  "title": zod.string()
+}),
+  "roles": zod.array(zod.object({
+  "key": zod.string(),
+  "name": zod.string(),
+  "task": zod.string(),
+  "isLead": zod.boolean(),
+  "runsOn": zod.enum(['cloud', 'node']),
+  "code": zod.enum(['none', 'read', 'write', 'merge']).default(pauseTeamInstanceResponseRolesItemCodeDefault).describe('Accesso al codice dell\'App di riferimento'),
+  "model": zod.object({
+  "id": zod.number(),
+  "name": zod.string()
+}).nullable(),
+  "tools": zod.array(zod.object({
+  "id": zod.number(),
+  "appId": zod.number().optional(),
+  "appName": zod.string().optional(),
+  "name": zod.string(),
+  "level": zod.enum(['L0', 'L1', 'L2', 'L3']).optional(),
+  "available": zod.boolean()
+}).describe('Uno strumento eliminato dal catalogo ha solo `id`, `name` e `available` false')),
+  "skills": zod.array(zod.object({
+  "code": zod.string(),
+  "version": zod.number().optional(),
+  "name": zod.string(),
+  "kind": zod.enum(['casello', 'node']).describe('`casello` = istruzioni salvate in Casello; `node` = nome della skill installata sul nodo locale.'),
+  "deprecated": zod.boolean(),
+  "local": zod.boolean().optional()
+}))
+}).describe('Ruolo arricchito per la lettura (strumenti, skill e modello con nome)')),
+  "links": zod.array(zod.object({
+  "from": zod.string().regex(pauseTeamInstanceResponseLinksItemFromRegExp),
+  "to": zod.string().regex(pauseTeamInstanceResponseLinksItemToRegExp),
+  "mode": zod.enum(['full', 'notes'])
+}).describe('Relazione tra due ruoli (non il capo): il ruolo `from` può contattare il ruolo `to` durante un compito. `full` = consultazioni e messaggi, `notes` = solo messaggi (obbligatorio verso un ruolo sul nodo; un ruolo sul nodo non è mai `from`).')),
+  "localSkills": zod.array(zod.object({
+  "code": zod.string(),
+  "name": zod.string(),
+  "kind": zod.enum(['casello', 'node']).describe('`casello` = istruzioni salvate in Casello; `node` = nome della skill installata sul nodo locale.'),
+  "content": zod.string(),
+  "toolHints": zod.array(zod.string())
+})),
+  "createdAt": zod.coerce.date(),
+  "updatedAt": zod.coerce.date(),
+  "closedAt": zod.coerce.date().nullable(),
+  "activatedBy": zod.number().nullable().describe('Utente che ha attivato la squadra (riceve le voci in coda)'),
+  "monthlyBudgetUsd": zod.number().nullable().describe('Tetto mensile in USD di turni e compiti (null = nessun tetto)'),
+  "lastTurnAt": zod.coerce.date().nullable(),
+  "nodeWorkspace": zod.string().nullable().describe('Spazio di lavoro sul nodo locale, percorso relativo alla radice del nodo (null = non impostato)'),
+  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)'),
+  "transferToUserId": zod.number().nullable().describe('Membro a cui la squadra è stata ceduta, in attesa che accetti (null = nessuna cessione)'),
+  "pausedAt": zod.coerce.date().nullable().describe('Pausa decisa dall\'admin o da chi la guida (null = non in pausa)')
+})
+
+
+/**
+ * @summary Riprende una squadra in pausa (admin o chi la guida)
+ */
+export const ResumeTeamInstanceParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const resumeTeamInstanceResponseRolesItemCodeDefault = `none`;
+export const resumeTeamInstanceResponseLinksItemFromRegExp = new RegExp('^[a-z0-9_-]{1,40}$');
+export const resumeTeamInstanceResponseLinksItemToRegExp = new RegExp('^[a-z0-9_-]{1,40}$');
+
+
+export const ResumeTeamInstanceResponse = zod.object({
+  "id": zod.number(),
+  "name": zod.string(),
+  "status": zod.enum(['draft', 'active', 'closed']),
+  "template": zod.object({
+  "id": zod.number(),
+  "name": zod.string(),
+  "version": zod.number()
+}).nullable().describe('Modello di origine e versione copiata (null se creata da zero o modello eliminato)'),
+  "ref": zod.object({
+  "appId": zod.number(),
+  "appName": zod.string(),
+  "type": zod.string(),
+  "id": zod.string(),
+  "title": zod.string()
+}),
+  "roles": zod.array(zod.object({
+  "key": zod.string(),
+  "name": zod.string(),
+  "task": zod.string(),
+  "isLead": zod.boolean(),
+  "runsOn": zod.enum(['cloud', 'node']),
+  "code": zod.enum(['none', 'read', 'write', 'merge']).default(resumeTeamInstanceResponseRolesItemCodeDefault).describe('Accesso al codice dell\'App di riferimento'),
+  "model": zod.object({
+  "id": zod.number(),
+  "name": zod.string()
+}).nullable(),
+  "tools": zod.array(zod.object({
+  "id": zod.number(),
+  "appId": zod.number().optional(),
+  "appName": zod.string().optional(),
+  "name": zod.string(),
+  "level": zod.enum(['L0', 'L1', 'L2', 'L3']).optional(),
+  "available": zod.boolean()
+}).describe('Uno strumento eliminato dal catalogo ha solo `id`, `name` e `available` false')),
+  "skills": zod.array(zod.object({
+  "code": zod.string(),
+  "version": zod.number().optional(),
+  "name": zod.string(),
+  "kind": zod.enum(['casello', 'node']).describe('`casello` = istruzioni salvate in Casello; `node` = nome della skill installata sul nodo locale.'),
+  "deprecated": zod.boolean(),
+  "local": zod.boolean().optional()
+}))
+}).describe('Ruolo arricchito per la lettura (strumenti, skill e modello con nome)')),
+  "links": zod.array(zod.object({
+  "from": zod.string().regex(resumeTeamInstanceResponseLinksItemFromRegExp),
+  "to": zod.string().regex(resumeTeamInstanceResponseLinksItemToRegExp),
+  "mode": zod.enum(['full', 'notes'])
+}).describe('Relazione tra due ruoli (non il capo): il ruolo `from` può contattare il ruolo `to` durante un compito. `full` = consultazioni e messaggi, `notes` = solo messaggi (obbligatorio verso un ruolo sul nodo; un ruolo sul nodo non è mai `from`).')),
+  "localSkills": zod.array(zod.object({
+  "code": zod.string(),
+  "name": zod.string(),
+  "kind": zod.enum(['casello', 'node']).describe('`casello` = istruzioni salvate in Casello; `node` = nome della skill installata sul nodo locale.'),
+  "content": zod.string(),
+  "toolHints": zod.array(zod.string())
+})),
+  "createdAt": zod.coerce.date(),
+  "updatedAt": zod.coerce.date(),
+  "closedAt": zod.coerce.date().nullable(),
+  "activatedBy": zod.number().nullable().describe('Utente che ha attivato la squadra (riceve le voci in coda)'),
+  "monthlyBudgetUsd": zod.number().nullable().describe('Tetto mensile in USD di turni e compiti (null = nessun tetto)'),
+  "lastTurnAt": zod.coerce.date().nullable(),
+  "nodeWorkspace": zod.string().nullable().describe('Spazio di lavoro sul nodo locale, percorso relativo alla radice del nodo (null = non impostato)'),
+  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)'),
+  "transferToUserId": zod.number().nullable().describe('Membro a cui la squadra è stata ceduta, in attesa che accetti (null = nessuna cessione)'),
+  "pausedAt": zod.coerce.date().nullable().describe('Pausa decisa dall\'admin o da chi la guida (null = non in pausa)')
 })
 
 
@@ -6855,7 +7195,9 @@ export const ApplyTeamInstanceUpdatesResponse = zod.object({
   "monthlyBudgetUsd": zod.number().nullable().describe('Tetto mensile in USD di turni e compiti (null = nessun tetto)'),
   "lastTurnAt": zod.coerce.date().nullable(),
   "nodeWorkspace": zod.string().nullable().describe('Spazio di lavoro sul nodo locale, percorso relativo alla radice del nodo (null = non impostato)'),
-  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)')
+  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)'),
+  "transferToUserId": zod.number().nullable().describe('Membro a cui la squadra è stata ceduta, in attesa che accetti (null = nessuna cessione)'),
+  "pausedAt": zod.coerce.date().nullable().describe('Pausa decisa dall\'admin o da chi la guida (null = non in pausa)')
 })
 
 
@@ -7316,7 +7658,9 @@ export const ActivateTeamInstanceResponse = zod.object({
   "monthlyBudgetUsd": zod.number().nullable().describe('Tetto mensile in USD di turni e compiti (null = nessun tetto)'),
   "lastTurnAt": zod.coerce.date().nullable(),
   "nodeWorkspace": zod.string().nullable().describe('Spazio di lavoro sul nodo locale, percorso relativo alla radice del nodo (null = non impostato)'),
-  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)')
+  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)'),
+  "transferToUserId": zod.number().nullable().describe('Membro a cui la squadra è stata ceduta, in attesa che accetti (null = nessuna cessione)'),
+  "pausedAt": zod.coerce.date().nullable().describe('Pausa decisa dall\'admin o da chi la guida (null = non in pausa)')
 })
 
 
@@ -7426,7 +7770,9 @@ export const SetTeamBudgetResponse = zod.object({
   "monthlyBudgetUsd": zod.number().nullable().describe('Tetto mensile in USD di turni e compiti (null = nessun tetto)'),
   "lastTurnAt": zod.coerce.date().nullable(),
   "nodeWorkspace": zod.string().nullable().describe('Spazio di lavoro sul nodo locale, percorso relativo alla radice del nodo (null = non impostato)'),
-  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)')
+  "bugTeam": zod.boolean().describe('Squadra per i bug dell\'App di riferimento (riceve le segnalazioni approvate)'),
+  "transferToUserId": zod.number().nullable().describe('Membro a cui la squadra è stata ceduta, in attesa che accetti (null = nessuna cessione)'),
+  "pausedAt": zod.coerce.date().nullable().describe('Pausa decisa dall\'admin o da chi la guida (null = non in pausa)')
 })
 
 

@@ -81,11 +81,20 @@ export async function loadOrgObject(type: OrgObjectType, id: number | string, or
           createdBy: teamInstancesTable.createdBy,
           activatedBy: teamInstancesTable.activatedBy,
           status: teamInstancesTable.status,
+          transferToUserId: teamInstancesTable.transferToUserId,
         })
         .from(teamInstancesTable)
         .where(eq(teamInstancesTable.id, id));
       return row?.organizationId != null
-        ? { type, id, organizationId: row.organizationId, createdBy: row.createdBy, activatedBy: row.activatedBy, status: row.status }
+        ? {
+            type,
+            id,
+            organizationId: row.organizationId,
+            createdBy: row.createdBy,
+            activatedBy: row.activatedBy,
+            status: row.status,
+            transferToUserId: row.transferToUserId,
+          }
         : null;
     }
     case "run": {

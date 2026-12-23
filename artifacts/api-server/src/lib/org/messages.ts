@@ -34,6 +34,15 @@ export const ORG_MESSAGES = {
   proposalDone: (status: number) => `modifica eseguita (HTTP ${status})`,
   proposalTooManyOpen: (n: number) => `hai già ${n} proposte in attesa di decisione: aspetta che gli admin decidano`,
   proposalNoAdmin: "l'organizzazione non ha un admin che possa decidere la proposta",
+  // Squadre: cessione e pausa (lib/teams/instances.ts)
+  transferActiveOnly: "si cede solo una squadra attiva",
+  transferSelf: "la squadra la guidi già tu: scegli un altro membro",
+  pauseActiveOnly: "si mette in pausa solo una squadra attiva",
+  alreadyPaused: "la squadra è già in pausa",
+  notPaused: "la squadra non è in pausa",
+  // Esito dei compiti annullati dalla pausa: un problema d'ambiente (ENVIRONMENT_FAILURE_PREFIXES), non conta nei freni
+  teamPaused: "squadra in pausa: la riprende l'admin o chi la guida",
+  teamResumed: "La squadra è ripresa dopo la pausa: riprendi il lavoro.",
   // Oggetto inesistente, di un'altra organizzazione o non visibile all'attore: stessa risposta (404), mai il nome
   notFound: {
     app: "App non trovata",

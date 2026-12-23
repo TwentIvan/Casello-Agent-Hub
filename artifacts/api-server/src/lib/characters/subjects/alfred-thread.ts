@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { ChatCompletionFunctionTool } from "openai/resources/chat/completions";
-import { db, characterConversationsTable, type CharacterConversation } from "@workspace/db";
+import { db, characterConversationsTable, teamInstancesTable, type CharacterConversation } from "@workspace/db";
 import type { ChatToolCall } from "../../ai/chat-types";
 import { InstanceError, getInstance, listInstances } from "../../teams/instances";
 import {
@@ -27,6 +27,8 @@ import { unreadBulletin } from "../../teams/events";
 import { recordProposal } from "../proposals";
 import { characterModelFor } from "../settings";
 import { toolFail, toolOk, type PageContext, type SubjectHandler, type TurnContext } from "../types";
+import type { OrgActor } from "../../org/types";
+import { chooseCurrentOrganization, membership } from "../../org/membership";
 
 const MAX_CONTEXT_TEAMS = 30;
 const MAX_TASKS = 5;
@@ -180,8 +182,19 @@ const SCHEMAS = {
 type ToolName = keyof typeof SCHEMAS;
 const isToolName = (name: string): name is ToolName => Object.hasOwn(SCHEMAS, name);
 
-async function voiceDetail(userId: number, id: number) {
-  const d = await teamDetail(userId, id);
+/**
+ * Attore delle squadre per il filo scritto di Alfred: la conversazione è personale e il turno non porta l'organizzazione della
+ * richiesta, quindi vale l'organizzazione attiva dell'utente (l'ultima usata, `chooseCurrentOrganization`) con il suo ruolo.
+ * Senza organizzazione nessuna squadra è visibile (0 non è l'id di nessuna).
+ */
+async function threadActor(userId: number): Promise<OrgActor> {
+  const organizationId = await chooseCurrentOrganization(userId);
+  const role = organizationId === null ? null : await membership(userId, organizationId);
+  return { userId, organizationId: organizationId ?? 0, role: role ?? "member", channel: "session" };
+}
+
+async function voiceDetail(actor: OrgActor, id: number) {
+  const d = await teamDetail(actor, id);
   return {
     id: d.id,
     name: d.name,
@@ -196,8 +209,8 @@ async function voiceDetail(userId: number, id: number) {
   };
 }
 
-async function queueView(userId: number) {
-  const q = await pendingQueue(userId);
+async function queueView(actor: OrgActor) {
+  const q = await pendingQueue(actor);
   return {
     actions: q.actions.map((a) => ({
       numero: a.number,
@@ -219,7 +232,7 @@ async function proposeDecision(ctx: TurnContext, a: z.infer<typeof SCHEMAS.propo
   const exclude = normalizeExclude(a.escludi);
   if (exclude === null) return toolFail(PROPOSAL_MESSAGES.badExclude);
   if (exclude.length > 0 && a.decisione !== "approva") return toolFail(CENTRALINO_MESSAGES.excludeOnlyWithApprove);
-  const q = await pendingQueue(ctx.userId);
+  const q = await pendingQueue(await threadActor(ctx.userId));
   const item = q.actions.find((x) => x.number === a.numero);
   if (!item) return toolFail(ALFRED_THREAD_MESSAGES.actionNotFound);
   // Esclusioni controllate subito sui passi della voce (CentralinoError → messaggio fisso)
@@ -260,22 +273,23 @@ async function runTool(call: ChatToolCall, ctx: TurnContext): Promise<string> {
   const a = parsed.data as Record<string, unknown>;
   const userId = ctx.userId;
   try {
+    const actor = await threadActor(userId);
     switch (call.name) {
       case "squadre_stato":
         // Il modello della chat riassume da sé: nessuna chiamata al modello del centralino, fuori dai tetti dei personaggi
-        return toolOk(await teamsStatus(userId, { summarize: false }));
+        return toolOk(await teamsStatus(actor, { summarize: false }));
       case "squadra_dettaglio":
-        return toolOk(await voiceDetail(userId, a["id"] as number));
+        return toolOk(await voiceDetail(actor, a["id"] as number));
       case "bollettino": {
-        const b = await readBulletin(userId);
+        const b = await readBulletin(actor);
         return toolOk({ events: b.events.map((e) => ({ teamId: e.teamId, type: e.type, text: e.text })), remaining: b.remaining });
       }
       case "coda_da_confermare":
-        return toolOk(await queueView(userId));
+        return toolOk(await queueView(actor));
       case "leggi_proposta":
         return toolOk(await readProposal(userId, a["numero"] as number));
       case "scrivi_al_capo":
-        return toolOk(await messageToLead(userId, a["id"] as number, a["testo"] as string));
+        return toolOk(await messageToLead(actor, a["id"] as number, a["testo"] as string));
       case "elenca_app":
         return toolOk(await listLeadApps(userId));
       case "chiedi_al_responsabile": {
@@ -299,9 +313,14 @@ async function runTool(call: ChatToolCall, ctx: TurnContext): Promise<string> {
 
 async function buildContext(userId: number, page: PageContext | null): Promise<string[]> {
   // Elenco senza `teamsStatus`: il contesto si costruisce a ogni turno e non deve chiamare modelli
-  const teams = (await listInstances({ status: "active" })).filter((i) => i.activatedBy === userId);
-  const queue = await pendingQueue(userId);
-  const unread = (await unreadBulletin(userId)).length;
+  const actor = await threadActor(userId);
+  // Squadre che l'utente guida nella sua organizzazione attiva
+  const teams = await listInstances(
+    { status: "active" },
+    and(eq(teamInstancesTable.organizationId, actor.organizationId), eq(teamInstancesTable.activatedBy, userId)),
+  );
+  const queue = await pendingQueue(actor);
+  const unread = (await unreadBulletin(userId, actor.organizationId)).length;
   const lines = [
     teams.length === 0 ? "Squadre attive: nessuna." : `Squadre attive: ${teams.length}.`,
     ...teams.slice(0, MAX_CONTEXT_TEAMS).map((t) => `#${t.id} ${t.name} · ${t.ref.title}`),
@@ -312,7 +331,7 @@ async function buildContext(userId: number, page: PageContext | null): Promise<s
   if (page?.page === "team" && page.id !== undefined && /^[1-9][0-9]{0,9}$/.test(page.id)) {
     try {
       const team = await getInstance(Number(page.id));
-      if (team.activatedBy === userId) lines.push(`Pagina: squadra ${team.name}`);
+      if (team.activatedBy === userId && teams.some((t) => t.id === team.id)) lines.push(`Pagina: squadra ${team.name}`);
     } catch {
       // squadra inesistente: nessuna riga
     }

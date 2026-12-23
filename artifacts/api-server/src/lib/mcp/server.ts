@@ -50,6 +50,7 @@ import {
 import { PROPOSAL_MESSAGES, PROPOSAL_STEPS_MAX } from "../actions/proposal";
 import { TOKEN_MESSAGES, type TokenScope } from "../api-tokens";
 import { requireApiToken } from "./auth";
+import type { OrgActor, OrgRole } from "../org/types";
 
 /** Chiamate al minuto per utente (spec §9). */
 export const MCP_RATE_LIMIT = { limit: 60, windowMs: 60_000 } as const;
@@ -103,7 +104,13 @@ function decodeResult(value: unknown): unknown {
 // --- Server -------------------------------------------------------------------------------------
 
 /** Server MCP con gli otto strumenti dell'agente locale. */
-export function createMcpServer(sources: LocalSourceOptions = {}, userId: number, scopes: readonly TokenScope[] = ["mcp"]): McpServer {
+export function createMcpServer(
+  sources: LocalSourceOptions = {},
+  userId: number,
+  scopes: readonly TokenScope[] = ["mcp"],
+  /** Organizzazione e ruolo del token (`requireApiToken`): il centralino applica le stesse regole delle route. */
+  org?: { organizationId: number; role: OrgRole },
+): McpServer {
   const server = new McpServer(SERVER_INFO);
 
   server.registerTool(
@@ -255,7 +262,7 @@ export function createMcpServer(sources: LocalSourceOptions = {}, userId: number
       }),
   );
 
-  registerCentralinoTools(server, userId, scopes);
+  registerCentralinoTools(server, userId, scopes, org);
 
   return server;
 }
@@ -264,8 +271,10 @@ export function createMcpServer(sources: LocalSourceOptions = {}, userId: number
  * Strumenti del centralino: Claude dell'utente segue le sue squadre e decide la coda delle conferme. Decidere la coda
  * (`approva`, `rifiuta`) vuole anche l'ambito `api:write` del token, come le route HTTP, e ne consuma il limite.
  */
-function registerCentralinoTools(server: McpServer, userId: number, scopes: readonly TokenScope[]): void {
+function registerCentralinoTools(server: McpServer, userId: number, scopes: readonly TokenScope[], org?: { organizationId: number; role: OrgRole }): void {
   const canDecide = scopes.includes("api:write");
+  // Senza organizzazione (non dovrebbe accadere: requireApiToken la mette sempre) nessuna squadra è visibile
+  const actor: OrgActor = { userId, organizationId: org?.organizationId ?? 0, role: org?.role ?? "member", channel: "token" };
   const scopeError = () => jsonResult({ error: TOKEN_MESSAGES.scope }, true);
   const teamId = z.number().int().positive().describe("Id della squadra (da squadre_stato)");
   const number = z.number().int().positive().describe("Numero della voce in coda (da coda_da_confermare)");
@@ -278,7 +287,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
-    () => run("squadre_stato", () => teamsStatus(userId)),
+    () => run("squadre_stato", () => teamsStatus(actor)),
   );
 
   server.registerTool(
@@ -287,7 +296,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
       description: "Eventi non letti delle squadre dell'utente, dal più recente. Gli eventi restituiti si segnano come letti.",
       inputSchema: {},
     },
-    () => run("bollettino", () => readBulletin(userId)),
+    () => run("bollettino", () => readBulletin(actor)),
   );
 
   server.registerTool(
@@ -297,7 +306,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
       inputSchema: { id: teamId },
       annotations: { readOnlyHint: true },
     },
-    ({ id }) => run("squadra_dettaglio", () => teamDetail(userId, id)),
+    ({ id }) => run("squadra_dettaglio", () => teamDetail(actor, id)),
   );
 
   server.registerTool(
@@ -306,7 +315,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
       description: "Scrive al capo di una squadra attiva: parte un turno del capo con la richiesta. Al massimo 10 messaggi al minuto.",
       inputSchema: { id: teamId, testo: z.string().max(4_000).describe("Richiesta per il capo, al massimo 4 000 caratteri") },
     },
-    ({ id, testo }) => run("invia_al_capo", () => messageToLead(userId, id, testo)),
+    ({ id, testo }) => run("invia_al_capo", () => messageToLead(actor, id, testo)),
   );
 
   server.registerTool(
@@ -317,7 +326,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
-    () => run("coda_da_confermare", () => pendingQueue(userId)),
+    () => run("coda_da_confermare", () => pendingQueue(actor)),
   );
 
   server.registerTool(
@@ -418,7 +427,13 @@ export function mcpRouter(opts: McpRouterOptions = {}): Router {
   const limiter = rateLimit({ ...(opts.rateLimit ?? MCP_RATE_LIMIT), key: (req) => `user:${req.mcpUserId ?? "?"}` });
 
   const handle: RequestHandler = async (req, res) => {
-    const server = createMcpServer(opts.sources, req.mcpUserId!, req.mcpScopes); // impostati da requireApiToken
+    // impostati da requireApiToken
+    const server = createMcpServer(
+      opts.sources,
+      req.mcpUserId!,
+      req.mcpScopes,
+      req.mcpOrganizationId !== undefined && req.mcpRole !== undefined ? { organizationId: req.mcpOrganizationId, role: req.mcpRole } : undefined,
+    );
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       void transport.close();

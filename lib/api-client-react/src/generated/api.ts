@@ -296,6 +296,7 @@ import type {
   TeamTemplate,
   TeamTemplateDeleteResult,
   TeamTemplateInput,
+  TeamTransferInput,
   TeamTurn,
   TeamUpdateApply,
   TeamWork,
@@ -15272,6 +15273,289 @@ export const useCloseTeamInstance = <TError = ErrorType<NotFoundResponse | Confl
         TContext
       > => {
       return useMutation(getCloseTeamInstanceMutationOptions(options));
+    }
+
+export const getTransferTeamInstanceUrl = (id: number,) => {
+
+
+
+
+  return `/api/team-instances/${id}/transfer`
+}
+
+/**
+ * La cessione resta in attesa finché il destinatario non la accetta; una nuova cessione sostituisce la precedente. Solo squadre attive (altrimenti 409) e solo verso un membro della stessa organizzazione (altrimenti 404).
+ * @summary Cede una squadra attiva a un altro membro (chi la guida o l'admin)
+ */
+export const transferTeamInstance = async (id: number,
+    teamTransferInput: TeamTransferInput, options?: RequestInit): Promise<TeamInstance> => {
+
+  return customFetch<TeamInstance>(getTransferTeamInstanceUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(teamTransferInput)
+  }
+);}
+
+
+
+
+export const getTransferTeamInstanceMutationOptions = <TError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof transferTeamInstance>>, TError,{id: number;data: BodyType<TeamTransferInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof transferTeamInstance>>, TError,{id: number;data: BodyType<TeamTransferInput>}, TContext> => {
+
+const mutationKey = ['transferTeamInstance'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof transferTeamInstance>>, {id: number;data: BodyType<TeamTransferInput>}> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  transferTeamInstance(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type TransferTeamInstanceMutationResult = NonNullable<Awaited<ReturnType<typeof transferTeamInstance>>>
+    export type TransferTeamInstanceMutationBody = BodyType<TeamTransferInput>
+    export type TransferTeamInstanceMutationError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>
+
+    /**
+ * @summary Cede una squadra attiva a un altro membro (chi la guida o l'admin)
+ */
+export const useTransferTeamInstance = <TError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof transferTeamInstance>>, TError,{id: number;data: BodyType<TeamTransferInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof transferTeamInstance>>,
+        TError,
+        {id: number;data: BodyType<TeamTransferInput>},
+        TContext
+      > => {
+      return useMutation(getTransferTeamInstanceMutationOptions(options));
+    }
+
+export const getAcceptTeamTransferUrl = (id: number,) => {
+
+
+
+
+  return `/api/team-instances/${id}/transfer/accept`
+}
+
+/**
+ * @summary Il destinatario accetta la cessione e da allora guida la squadra
+ */
+export const acceptTeamTransfer = async (id: number, options?: RequestInit): Promise<TeamInstance> => {
+
+  return customFetch<TeamInstance>(getAcceptTeamTransferUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+export const getAcceptTeamTransferMutationOptions = <TError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof acceptTeamTransfer>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof acceptTeamTransfer>>, TError,{id: number}, TContext> => {
+
+const mutationKey = ['acceptTeamTransfer'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof acceptTeamTransfer>>, {id: number}> = (props) => {
+          const {id} = props ?? {};
+
+          return  acceptTeamTransfer(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type AcceptTeamTransferMutationResult = NonNullable<Awaited<ReturnType<typeof acceptTeamTransfer>>>
+
+    export type AcceptTeamTransferMutationError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>
+
+    /**
+ * @summary Il destinatario accetta la cessione e da allora guida la squadra
+ */
+export const useAcceptTeamTransfer = <TError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof acceptTeamTransfer>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof acceptTeamTransfer>>,
+        TError,
+        {id: number},
+        TContext
+      > => {
+      return useMutation(getAcceptTeamTransferMutationOptions(options));
+    }
+
+export const getPauseTeamInstanceUrl = (id: number,) => {
+
+
+
+
+  return `/api/team-instances/${id}/pause`
+}
+
+/**
+ * I compiti in coda e in attesa del nodo si annullano, i turni del capo restano in coda; niente lavoro nuovo finché la squadra non riprende.
+ * @summary Mette in pausa una squadra attiva (admin o chi la guida) senza chiuderla
+ */
+export const pauseTeamInstance = async (id: number, options?: RequestInit): Promise<TeamInstance> => {
+
+  return customFetch<TeamInstance>(getPauseTeamInstanceUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+export const getPauseTeamInstanceMutationOptions = <TError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof pauseTeamInstance>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof pauseTeamInstance>>, TError,{id: number}, TContext> => {
+
+const mutationKey = ['pauseTeamInstance'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof pauseTeamInstance>>, {id: number}> = (props) => {
+          const {id} = props ?? {};
+
+          return  pauseTeamInstance(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PauseTeamInstanceMutationResult = NonNullable<Awaited<ReturnType<typeof pauseTeamInstance>>>
+
+    export type PauseTeamInstanceMutationError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>
+
+    /**
+ * @summary Mette in pausa una squadra attiva (admin o chi la guida) senza chiuderla
+ */
+export const usePauseTeamInstance = <TError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof pauseTeamInstance>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof pauseTeamInstance>>,
+        TError,
+        {id: number},
+        TContext
+      > => {
+      return useMutation(getPauseTeamInstanceMutationOptions(options));
+    }
+
+export const getResumeTeamInstanceUrl = (id: number,) => {
+
+
+
+
+  return `/api/team-instances/${id}/resume`
+}
+
+/**
+ * @summary Riprende una squadra in pausa (admin o chi la guida)
+ */
+export const resumeTeamInstance = async (id: number, options?: RequestInit): Promise<TeamInstance> => {
+
+  return customFetch<TeamInstance>(getResumeTeamInstanceUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+export const getResumeTeamInstanceMutationOptions = <TError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof resumeTeamInstance>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof resumeTeamInstance>>, TError,{id: number}, TContext> => {
+
+const mutationKey = ['resumeTeamInstance'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof resumeTeamInstance>>, {id: number}> = (props) => {
+          const {id} = props ?? {};
+
+          return  resumeTeamInstance(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ResumeTeamInstanceMutationResult = NonNullable<Awaited<ReturnType<typeof resumeTeamInstance>>>
+
+    export type ResumeTeamInstanceMutationError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>
+
+    /**
+ * @summary Riprende una squadra in pausa (admin o chi la guida)
+ */
+export const useResumeTeamInstance = <TError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof resumeTeamInstance>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof resumeTeamInstance>>,
+        TError,
+        {id: number},
+        TContext
+      > => {
+      return useMutation(getResumeTeamInstanceMutationOptions(options));
     }
 
 export const getGetTeamReadinessUrl = (id: number,) => {

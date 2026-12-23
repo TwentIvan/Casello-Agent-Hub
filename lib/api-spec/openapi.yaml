@@ -5004,6 +5004,102 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /team-instances/{id}/transfer:
+    post:
+      operationId: transferTeamInstance
+      tags: [teams]
+      summary: Cede una squadra attiva a un altro membro (chi la guida o l'admin)
+      description: >-
+        La cessione resta in attesa finché il destinatario non la accetta; una nuova cessione sostituisce la precedente. Solo
+        squadre attive (altrimenti 409) e solo verso un membro della stessa organizzazione (altrimenti 404).
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TeamTransferInput"
+      responses:
+        "200":
+          description: Cessione in attesa
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamInstance"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /team-instances/{id}/transfer/accept:
+    post:
+      operationId: acceptTeamTransfer
+      tags: [teams]
+      summary: Il destinatario accetta la cessione e da allora guida la squadra
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Squadra ceduta
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamInstance"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /team-instances/{id}/pause:
+    post:
+      operationId: pauseTeamInstance
+      tags: [teams]
+      summary: Mette in pausa una squadra attiva (admin o chi la guida) senza chiuderla
+      description: >-
+        I compiti in coda e in attesa del nodo si annullano, i turni del capo restano in coda; niente lavoro nuovo finché la
+        squadra non riprende.
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Squadra in pausa
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamInstance"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /team-instances/{id}/resume:
+    post:
+      operationId: resumeTeamInstance
+      tags: [teams]
+      summary: Riprende una squadra in pausa (admin o chi la guida)
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Squadra ripresa
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamInstance"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
   /team-instances/{id}/readiness:
     get:
       operationId: getTeamReadiness
@@ -14934,7 +15030,7 @@ components:
 
     TeamInstance:
       type: object
-      required: [id, name, status, template, ref, roles, links, localSkills, createdAt, updatedAt, closedAt, activatedBy, monthlyBudgetUsd, lastTurnAt, nodeWorkspace, bugTeam]
+      required: [id, name, status, template, ref, roles, links, localSkills, createdAt, updatedAt, closedAt, activatedBy, monthlyBudgetUsd, lastTurnAt, nodeWorkspace, bugTeam, transferToUserId, pausedAt]
       properties:
         id:
           type: integer
@@ -15024,6 +15120,23 @@ components:
         bugTeam:
           type: boolean
           description: Squadra per i bug dell'App di riferimento (riceve le segnalazioni approvate)
+        transferToUserId:
+          type: integer
+          nullable: true
+          description: Membro a cui la squadra è stata ceduta, in attesa che accetti (null = nessuna cessione)
+        pausedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Pausa decisa dall'admin o da chi la guida (null = non in pausa)
+
+    TeamTransferInput:
+      type: object
+      required: [userId]
+      properties:
+        userId:
+          type: integer
+          description: Membro della stessa organizzazione a cui cedere la squadra
 
     TeamMessageInput:
       type: object

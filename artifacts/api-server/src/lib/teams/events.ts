@@ -46,25 +46,34 @@ export async function listEvents(instanceId: number, opts: { unread?: boolean } 
     .orderBy(desc(teamEventsTable.createdAt), desc(teamEventsTable.id));
 }
 
-/** Squadre attivate dall'utente (il bollettino è suo). */
-function ownedInstances(userId: number) {
-  return db.select({ id: teamInstancesTable.id }).from(teamInstancesTable).where(eq(teamInstancesTable.activatedBy, userId));
+/**
+ * Squadre guidate dall'utente (il bollettino è suo: chi l'ha attivata o a cui è stata ceduta). Con `organizationId` solo quelle
+ * di quell'organizzazione (l'organizzazione della richiesta o del token): un utente in due organizzazioni vede in ognuna il suo.
+ */
+function ownedInstances(userId: number, organizationId?: number) {
+  return db
+    .select({ id: teamInstancesTable.id })
+    .from(teamInstancesTable)
+    .where(and(eq(teamInstancesTable.activatedBy, userId), organizationId === undefined ? undefined : eq(teamInstancesTable.organizationId, organizationId)));
 }
 
 /** Segna letti gli eventi indicati delle squadre attivate dall'utente; restituisce quanti sono cambiati. */
-export async function markRead(userId: number, ids: number[]): Promise<number> {
+export async function markRead(userId: number, ids: number[], organizationId?: number): Promise<number> {
   if (ids.length === 0) return 0;
   const updated = await db
     .update(teamEventsTable)
     .set({ readAt: new Date() })
-    .where(and(inArray(teamEventsTable.id, ids), isNull(teamEventsTable.readAt), inArray(teamEventsTable.instanceId, ownedInstances(userId))))
+    .where(and(inArray(teamEventsTable.id, ids), isNull(teamEventsTable.readAt), inArray(teamEventsTable.instanceId, ownedInstances(userId, organizationId))))
     .returning({ id: teamEventsTable.id });
   return updated.length;
 }
 
 /** Eventi delle squadre attivate dall'utente, dal più recente (al massimo `limit`); con `unread` solo i non letti. */
-export async function userEvents(userId: number, opts: { unread?: boolean; limit?: number } = {}): Promise<TeamEventRow[]> {
-  const conditions = [inArray(teamEventsTable.instanceId, ownedInstances(userId))];
+export async function userEvents(
+  userId: number,
+  opts: { unread?: boolean; limit?: number; organizationId?: number } = {},
+): Promise<TeamEventRow[]> {
+  const conditions = [inArray(teamEventsTable.instanceId, ownedInstances(userId, opts.organizationId))];
   if (opts.unread) conditions.push(isNull(teamEventsTable.readAt));
   const query = db
     .select()
@@ -75,6 +84,6 @@ export async function userEvents(userId: number, opts: { unread?: boolean; limit
 }
 
 /** Eventi non letti delle squadre attivate dall'utente, dal più recente. */
-export async function unreadBulletin(userId: number): Promise<TeamEventRow[]> {
-  return userEvents(userId, { unread: true });
+export async function unreadBulletin(userId: number, organizationId?: number): Promise<TeamEventRow[]> {
+  return userEvents(userId, { unread: true, organizationId });
 }

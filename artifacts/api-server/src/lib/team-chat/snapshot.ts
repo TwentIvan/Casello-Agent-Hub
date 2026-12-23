@@ -1,7 +1,7 @@
 // Lettura della squadra per la chat di Lucius: ruoli, strumenti (senza definizioni né indirizzi), skill con il
 // contenuto alla versione fissata e specializzate, PLAN se esiste. Non crea il PLAN se manca.
 
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import {
   db,
   aiModelsTable,
@@ -19,6 +19,7 @@ import { InstanceRoleSchema } from "../teams/manifest";
 import { TEMPLATE_MESSAGES } from "../teams/templates";
 import { effectiveLevel } from "../tools/levels";
 import type { SnapshotSkill, SnapshotTool, TeamSnapshot } from "./context";
+import { skillOfOrganization } from "../teams/org-skills";
 
 export async function loadTeamSnapshot(instanceId: number): Promise<TeamSnapshot> {
   const [row] = await db.select().from(teamInstancesTable).where(eq(teamInstancesTable.id, instanceId)).limit(1);
@@ -54,7 +55,7 @@ export async function loadTeamSnapshot(instanceId: number): Promise<TeamSnapshot
           .select({ code: skillsTable.code, name: skillsTable.name, kind: skillsTable.kind, version: skillVersionsTable.version, content: skillVersionsTable.content })
           .from(skillVersionsTable)
           .innerJoin(skillsTable, eq(skillVersionsTable.skillId, skillsTable.id))
-          .where(inArray(skillsTable.code, codes))
+          .where(and(inArray(skillsTable.code, codes), skillOfOrganization(row.organizationId)))
       : [];
   const local = await db.select().from(teamInstanceSkillsTable).where(eq(teamInstanceSkillsTable.instanceId, instanceId)).orderBy(teamInstanceSkillsTable.code);
   const localByCode = new Map(local.map((s) => [s.code, s]));

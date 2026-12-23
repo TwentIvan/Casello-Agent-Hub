@@ -89,6 +89,8 @@ export const ENVIRONMENT_FAILURE_PREFIXES = [
   "tetto di spesa della squadra raggiunto",
   "tetto di spesa del ciclo raggiunto",
   "ciclo di evoluzione fermato",
+  // Pausa della squadra (ORG_MESSAGES.teamPaused)
+  "squadra in pausa",
   // Lavoro su branch unico: CI mancante sui branch di Botcave (WORK_MESSAGES.noCi)
   "nessuna CI sul branch",
 ] as const;

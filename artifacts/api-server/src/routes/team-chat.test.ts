@@ -19,6 +19,7 @@ import {
 import { encryptSecret } from "../lib/secrets";
 import { beginTurnProgress, endTurnProgress, startStep } from "../lib/turn-progress/progress";
 import { allowTestLoopback, startFakeProvider, type FakeProvider } from "../../test/fake-provider";
+import { devOrganizationId } from "../../test/org-fixtures";
 
 // Route della chat di squadra e scarico delle istruzioni, su un'app Express vera senza login (AUTH_DISABLED=true).
 // I turni girano in background: afterEach li attende. Il limite dei messaggi è di 10/min per utente: i test sotto
@@ -61,7 +62,7 @@ const sha = (v: string) => createHash("sha256").update(v).digest("hex");
 const instructions = (key: string) => `---\nname: ${key}\ndescription: fa cose\n---\n# Ruolo ${key}\n`;
 
 async function newInstance(name = "Squadra Èsempio!") {
-  const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: `hub-${Math.random().toString(36).slice(2, 8)}`, baseUrl: "https://a.example.com" }).returning();
+  const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: `hub-${Math.random().toString(36).slice(2, 8)}`, baseUrl: "https://a.example.com", organizationId: await devOrganizationId() }).returning();
   const created = await api("POST", "/team-instances", {
     name,
     ref: { appId: app!.id, type: "wi", id: "1" },

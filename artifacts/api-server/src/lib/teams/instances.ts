@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, type SQL } from "drizzle-orm";
 import {
   db,
   appsTable,
@@ -24,7 +24,11 @@ import { cycleForTeam } from "../evolution/cycle-team";
 import { EVOLUTION_MESSAGES } from "../evolution/messages";
 import { TEMPLATE_MESSAGES, TemplateError, checkLinks, describeRoles, getTemplateLinks, getTemplateVersion, type LocalSkillInfo, type RoleView } from "./templates";
 import { pruneLinks, readLinks, type RoleLink } from "./links";
-import { enqueueTurnReason } from "./turn-queue";
+import { enqueueTurnReason, notifyTurnQueued } from "./turn-queue";
+import { emitEvent } from "./events";
+import { membership } from "../org/membership";
+import { ORG_MESSAGES } from "../org/messages";
+import { skillOfOrganization } from "./org-skills";
 
 // Istanze di squadra: copia di un modello (o squadra da zero) legata a un lavoro, con le skill fissate a
 // una versione e skill specializzate proprie. La validazione legge dal pool e si fa PRIMA di aprire la
@@ -41,7 +45,27 @@ export const INSTANCE_MESSAGES = {
   useActivate: "usa Attiva per avviare la squadra",
   noRoleInstructions: "nessun ruolo ha istruzioni",
   noBackToDraft: "una squadra attiva non torna in bozza: chiudila",
+  transferGone: "cessione non più in attesa: ricarica la squadra",
+  transferredPlan: "squadra ceduta a un altro membro",
+  pausedBulletin: "Squadra in pausa: la riprende l'admin o chi la guida.",
 } as const;
+
+/**
+ * Chi guida la squadra (spec organizzazioni §6.2, stessa regola di `can()`): chi l'ha attivata (o a cui è stata ceduta) per le
+ * squadre attive e chiuse, chi l'ha creata per le bozze e per le squadre chiuse senza essere mai state attivate.
+ */
+export function teamGuideId(instance: { status: string; activatedBy: number | null; createdBy: number | null }): number | null {
+  if (instance.status === "draft") return instance.createdBy;
+  return instance.activatedBy ?? (instance.status === "closed" ? instance.createdBy : null);
+}
+
+/**
+ * Organizzazione in cui si cercano skill e strumenti dei ruoli di una squadra (`validateRoles`). Una squadra senza
+ * organizzazione (prima dello script -post) non trova nulla: 0 non è l'id di nessuna organizzazione.
+ */
+export function teamOrganization(organizationId: number | null): number {
+  return organizationId ?? 0;
+}
 
 const MAX_LOCAL_SKILLS = 100;
 
@@ -77,6 +101,10 @@ export type InstanceView = {
   nodeWorkspace: string | null;
   /** Squadra per i bug dell'App di riferimento */
   bugTeam: boolean;
+  /** Destinatario di una cessione in attesa (null = nessuna) */
+  transferToUserId: number | null;
+  /** Pausa decisa dall'admin o da chi la guida (null = non in pausa) */
+  pausedAt: Date | null;
 };
 
 export type CreateInstanceInput = {
@@ -123,7 +151,7 @@ async function toView(row: TeamInstanceRow): Promise<InstanceView> {
     status: row.status,
     template: row.templateId !== null && template && row.templateVersion !== null ? { id: row.templateId, name: template.name, version: row.templateVersion } : null,
     ref: { appId: row.refAppId, appName: app?.name ?? "", type: row.refType, id: row.refId, title: row.refTitle },
-    roles: await describeRoles(roles, info),
+    roles: await describeRoles(roles, info, teamOrganization(row.organizationId)),
     links: readLinks(row.links),
     localSkills: local.map((s) => ({ code: s.code, name: s.name, kind: s.kind, content: s.content, toolHints: s.toolHints })),
     createdAt: row.createdAt,
@@ -134,6 +162,8 @@ async function toView(row: TeamInstanceRow): Promise<InstanceView> {
     lastTurnAt: row.lastTurnAt,
     nodeWorkspace: row.nodeWorkspace,
     bugTeam: row.bugTeam,
+    transferToUserId: row.transferToUserId,
+    pausedAt: row.pausedAt,
   };
 }
 
@@ -143,10 +173,10 @@ async function getRow(id: number): Promise<TeamInstanceRow> {
   return row;
 }
 
-/** Copia i ruoli del modello fissando ogni skill alla sua versione corrente. */
-async function pinSkills(roles: TemplateRole[]): Promise<InstanceRole[]> {
+/** Copia i ruoli del modello fissando ogni skill (dell'organizzazione della squadra) alla sua versione corrente. */
+async function pinSkills(roles: TemplateRole[], organizationId: number | null): Promise<InstanceRole[]> {
   const codes = [...new Set(roles.flatMap((r) => r.skills))];
-  const skills = codes.length > 0 ? await db.select().from(skillsTable).where(inArray(skillsTable.code, codes)) : [];
+  const skills = codes.length > 0 ? await db.select().from(skillsTable).where(and(inArray(skillsTable.code, codes), skillOfOrganization(organizationId))) : [];
   const versionByCode = new Map(skills.map((s) => [s.code, s.currentVersion]));
   return roles.map((role) => ({
     ...role,
@@ -176,9 +206,16 @@ export async function loadRefApp(appId: number): Promise<NonNullable<ValidateRol
   return app ?? { sourceType: null, sourceRepo: null, sourceInstallationId: null };
 }
 
-export async function createInstance(userId: number, input: CreateInstanceInput, executor: Executor = db): Promise<InstanceView> {
-  // Copia dell'organizzazione dell'App di riferimento, scritta alla creazione (spec organizzazioni §4.2)
+export async function createInstance(
+  userId: number,
+  input: CreateInstanceInput,
+  executor: Executor = db,
+  opts: { organizationId?: number } = {},
+): Promise<InstanceView> {
+  // Copia dell'organizzazione dell'App di riferimento, scritta alla creazione (spec organizzazioni §4.2). Con
+  // `opts.organizationId` (richiesta di un utente) un'App di un'altra organizzazione vale come inesistente.
   const organizationId = await assertAppExists(input.ref.appId);
+  if (opts.organizationId !== undefined && organizationId !== opts.organizationId) throw new TeamRuleError(INSTANCE_MESSAGES.refAppNotFound);
 
   let roles: InstanceRole[];
   // Ruoli del modello: le skill deprecate o gli strumenti non più usabili restano validi dove il modello già li ha
@@ -187,17 +224,26 @@ export async function createInstance(userId: number, input: CreateInstanceInput,
   let links: RoleLink[] = input.links ?? [];
   if (input.templateId !== undefined) {
     const [template] = await db.select().from(teamTemplatesTable).where(eq(teamTemplatesTable.id, input.templateId)).limit(1);
-    if (!template) throw new TemplateError(404, TEMPLATE_MESSAGES.notFound);
+    // Modello di un'altra organizzazione: inesistente
+    if (!template || template.organizationId !== organizationId) throw new TemplateError(404, TEMPLATE_MESSAGES.notFound);
     if (template.archived) throw new TemplateError(409, TEMPLATE_MESSAGES.archived);
     previous = await getTemplateVersion(template.id, template.version);
-    roles = await pinSkills(previous);
+    roles = await pinSkills(previous, organizationId);
     templateVersion = template.version;
     links = await getTemplateLinks(template.id, template.version);
   } else {
     if (!input.roles) throw new TeamRuleError(INSTANCE_MESSAGES.rolesRequired);
     roles = input.roles;
   }
-  await validateRoles({ roles, mode: "instance", userId, previous, localSkillCodes: new Map(), refApp: await loadRefApp(input.ref.appId) });
+  await validateRoles({
+    roles,
+    mode: "instance",
+    userId,
+    previous,
+    localSkillCodes: new Map(),
+    refApp: await loadRefApp(input.ref.appId),
+    organizationId: teamOrganization(organizationId),
+  });
   checkLinks(roles, links);
 
   const [row] = await executor
@@ -266,7 +312,15 @@ export async function saveInstance(
     if (invalid) throw new TeamRuleError(invalid);
   }
   const previous = InstanceRoleSchema.array().parse(current.roles);
-  await validateRoles({ roles: input.roles, mode: "instance", userId, previous, localSkillCodes, refApp: await loadRefApp(current.refAppId) });
+  await validateRoles({
+    roles: input.roles,
+    mode: "instance",
+    userId,
+    previous,
+    localSkillCodes,
+    refApp: await loadRefApp(current.refAppId),
+    organizationId: teamOrganization(current.organizationId),
+  });
   const links = input.links ?? pruneLinks(input.roles, readLinks(current.links));
   checkLinks(input.roles, links);
 
@@ -419,8 +473,9 @@ export async function getInstance(id: number): Promise<InstanceView> {
   return toView(await getRow(id));
 }
 
-export async function listInstances(filter: InstanceFilter = {}): Promise<InstanceView[]> {
-  const conditions = [];
+/** Squadre col filtro dato; `scope` = condizione per organizzazione dell'attore (`orgScope(req, "team")`). */
+export async function listInstances(filter: InstanceFilter = {}, scope?: SQL): Promise<InstanceView[]> {
+  const conditions: SQL[] = scope ? [scope] : [];
   if (filter.status) conditions.push(eq(teamInstancesTable.status, filter.status));
   if (filter.appId !== undefined) conditions.push(eq(teamInstancesTable.refAppId, filter.appId));
   if (filter.refType !== undefined) conditions.push(eq(teamInstancesTable.refType, filter.refType));
@@ -431,4 +486,122 @@ export async function listInstances(filter: InstanceFilter = {}): Promise<Instan
     .where(conditions.length > 0 ? and(...conditions) : undefined)
     .orderBy(desc(teamInstancesTable.updatedAt), desc(teamInstancesTable.id));
   return Promise.all(rows.map(toView));
+}
+
+// ─── Cessione e pausa (spec organizzazioni §6.2) ─────────────────────────────
+
+/**
+ * Cede una squadra attiva a un altro membro della sua organizzazione: la cessione resta in attesa finché il destinatario
+ * non la accetta (`acceptTransfer`); una nuova cessione sostituisce la precedente. Squadra non attiva → 409; destinatario che
+ * non è membro dell'organizzazione della squadra → 404 come un utente inesistente; chi la guida già → 409.
+ */
+export async function transferInstance(id: number, toUserId: number): Promise<InstanceView> {
+  const row = await getRow(id);
+  if (row.status !== "active") throw new InstanceError(409, ORG_MESSAGES.transferActiveOnly);
+  if (row.activatedBy === toUserId) throw new InstanceError(409, ORG_MESSAGES.transferSelf);
+  if (row.organizationId === null || !Number.isSafeInteger(toUserId) || toUserId < 1 || (await membership(toUserId, row.organizationId)) === null) {
+    throw new InstanceError(404, ORG_MESSAGES.memberNotFound);
+  }
+  const updated = await db
+    .update(teamInstancesTable)
+    .set({ transferToUserId: toUserId, updatedAt: new Date() })
+    .where(and(eq(teamInstancesTable.id, id), eq(teamInstancesTable.status, "active")))
+    .returning({ id: teamInstancesTable.id });
+  if (updated.length === 0) throw new InstanceError(409, ORG_MESSAGES.transferActiveOnly);
+  return getInstance(id);
+}
+
+/**
+ * Il destinatario accetta la cessione: da ora guida la squadra (`activated_by`), riceve le voci in coda e paga i turni e i
+ * compiti successivi. Le proposte di piano ancora in coda di chi la guidava si ritirano (le decide la nuova guida quando il
+ * capo le ripropone) e il capo riceve un turno che glielo dice. Cessione nel frattempo ritirata o sostituita → 409.
+ */
+export async function acceptTransfer(id: number, userId: number): Promise<InstanceView> {
+  const accepted = await db.transaction(async (tx) => {
+    const now = new Date();
+    const [row] = await tx
+      .update(teamInstancesTable)
+      .set({ activatedBy: userId, transferToUserId: null, updatedAt: now })
+      .where(and(eq(teamInstancesTable.id, id), eq(teamInstancesTable.status, "active"), eq(teamInstancesTable.transferToUserId, userId)))
+      .returning({ id: teamInstancesTable.id });
+    if (!row) return false;
+    await tx
+      .update(pendingActionsTable)
+      .set({ status: "rejected", decisionNote: INSTANCE_MESSAGES.transferredPlan, decidedAt: now, finishedAt: now })
+      .where(
+        and(
+          eq(pendingActionsTable.teamInstanceId, id),
+          inArray(pendingActionsTable.kind, ["plan", "plan_change", "merge"]),
+          eq(pendingActionsTable.status, "pending"),
+        ),
+      );
+    await enqueueTurnReason(
+      id,
+      { type: "request", text: "La squadra ha una nuova guida: le proposte di piano in attesa sono state ritirate, riproponile se servono.", source: "system" },
+      tx,
+    );
+    return true;
+  });
+  if (!accepted) throw new InstanceError(409, INSTANCE_MESSAGES.transferGone);
+  notifyTurnQueued(id);
+  return getInstance(id);
+}
+
+/**
+ * Pausa decisa dall'admin (o da chi la guida) senza chiudere la squadra, come «Ferma» del ciclo di evoluzione: nella stessa
+ * transazione i compiti in coda e in attesa del nodo diventano `cancelled` con l'esito d'ambiente «squadra in pausa» (non conta
+ * nei freni del capo); i turni del capo restano in coda e partono alla ripresa; compiti e turni in corso finiscono da soli.
+ * Finché è in pausa niente turni, compiti, consultazioni né merge automatici (`teamPaused`). Squadra non attiva o già in pausa → 409.
+ */
+export async function pauseInstance(id: number, userId: number): Promise<InstanceView> {
+  const row = await getRow(id);
+  if (row.status !== "active") throw new InstanceError(409, ORG_MESSAGES.pauseActiveOnly);
+  const cancelled = await db.transaction(async (tx) => {
+    const now = new Date();
+    const [paused] = await tx
+      .update(teamInstancesTable)
+      .set({ pausedAt: now, pausedBy: userId, updatedAt: now })
+      .where(and(eq(teamInstancesTable.id, id), eq(teamInstancesTable.status, "active"), isNull(teamInstancesTable.pausedAt)))
+      .returning({ id: teamInstancesTable.id });
+    if (!paused) return null;
+    const tasks = await tx
+      .update(teamTasksTable)
+      .set({ status: "cancelled", outcome: ORG_MESSAGES.teamPaused, finishedAt: now })
+      .where(and(eq(teamTasksTable.instanceId, id), inArray(teamTasksTable.status, ["queued", "waiting_node"])))
+      .returning({ planTaskId: teamTasksTable.planTaskId });
+    await emitEvent({ instanceId: id, type: "bloccato", bulletin: INSTANCE_MESSAGES.pausedBulletin }, tx);
+    return tasks.map((t) => t.planTaskId);
+  });
+  if (cancelled === null) {
+    const now = await getRow(id);
+    throw new InstanceError(409, now.status !== "active" ? ORG_MESSAGES.pauseActiveOnly : ORG_MESSAGES.alreadyPaused);
+  }
+  // Dopo il commit, come nella chiusura: i compiti annullati non restano «in corso» nel PLAN
+  if (cancelled.length > 0) {
+    await patchPlan(id, { tasks: cancelled.map((taskId) => ({ id: taskId, status: "failed" as const, outcome: ORG_MESSAGES.teamPaused })) });
+  }
+  return getInstance(id);
+}
+
+/** Riprende una squadra in pausa: il capo riceve «riprendi il lavoro» (con i motivi accumulati) e ripartono i compiti in coda. */
+export async function resumeInstance(id: number): Promise<InstanceView> {
+  const resumed = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(teamInstancesTable)
+      .set({ pausedAt: null, pausedBy: null, updatedAt: new Date() })
+      .where(and(eq(teamInstancesTable.id, id), eq(teamInstancesTable.status, "active"), isNotNull(teamInstancesTable.pausedAt)))
+      .returning({ id: teamInstancesTable.id });
+    if (!row) return false;
+    await enqueueTurnReason(id, { type: "request", text: ORG_MESSAGES.teamResumed, source: "system" }, tx);
+    return true;
+  });
+  if (!resumed) {
+    const now = await getRow(id);
+    throw new InstanceError(409, now.status !== "active" ? ORG_MESSAGES.pauseActiveOnly : ORG_MESSAGES.notPaused);
+  }
+  notifyTurnQueued(id);
+  // Import dinamico: il motore dei compiti importa le squadre
+  const { pumpTasks } = await import("./task-runner");
+  void pumpTasks(id).catch(() => undefined);
+  return getInstance(id);
 }

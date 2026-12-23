@@ -6,6 +6,7 @@ import { confirmDecision, invalidateOpenConfirmations, prepareDecision, Confirma
 import { requireActiveSession } from "./sessions";
 import { AlfredError } from "./gemini";
 import { MEMORY_TOOL_NAMES, runMemoryTool } from "../memory/tools";
+import type { OrgActor } from "../org/types";
 
 // Strumenti di Alfred (spec §4): il browser inoltra le chiamate di Gemini Live; qui si validano gli argomenti
 // e si riusa il centralino. Esiti `{ok, result}` / `{ok:false, error}` con messaggi fissi in italiano.
@@ -60,8 +61,8 @@ export function isAlfredTool(name: string): name is keyof typeof SCHEMAS {
 const isMemoryTool = (name: string): boolean => (MEMORY_TOOL_NAMES as readonly string[]).includes(name);
 
 /** Dettaglio per la voce: obiettivo, stato del piano, pochi compiti ed eventi, nessun id interno oltre a quello della squadra. */
-async function voiceDetail(userId: number, id: number) {
-  const d = await teamDetail(userId, id);
+async function voiceDetail(actor: OrgActor, id: number) {
+  const d = await teamDetail(actor, id);
   return {
     id: d.id,
     name: d.name,
@@ -77,13 +78,13 @@ async function voiceDetail(userId: number, id: number) {
 }
 
 /** Bollettino per la voce: il testo di ogni novità, senza id interni. */
-async function voiceBulletin(userId: number) {
-  const b = await readBulletin(userId);
+async function voiceBulletin(actor: OrgActor) {
+  const b = await readBulletin(actor);
   return { events: b.events.map((e) => ({ teamId: e.teamId, type: e.type, text: e.text })), remaining: b.remaining };
 }
 
-async function voiceQueue(userId: number) {
-  const q = await pendingQueue(userId);
+async function voiceQueue(actor: OrgActor) {
+  const q = await pendingQueue(actor);
   return {
     actions: q.actions.map((a) => ({
       numero: a.number,
@@ -98,8 +99,12 @@ async function voiceQueue(userId: number) {
   };
 }
 
-/** Esegue uno strumento per una sessione attiva dell'utente (altrimenti AlfredError 404). */
-export async function runAlfredTool(userId: number, sessionId: number, name: string, args: unknown): Promise<AlfredToolOutcome> {
+/**
+ * Esegue uno strumento per una sessione attiva dell'utente (altrimenti AlfredError 404). Le squadre e la coda seguono le
+ * regole della richiesta (organizzazione e ruolo dell'attore), come il centralino.
+ */
+export async function runAlfredTool(actor: OrgActor, sessionId: number, name: string, args: unknown): Promise<AlfredToolOutcome> {
+  const userId = actor.userId;
   if (isMemoryTool(name)) {
     await requireActiveSession(userId, sessionId);
     // Gli argomenti li valida lo strumento di memoria; un errore imprevisto non deve far cadere la conversazione
@@ -121,15 +126,15 @@ export async function runAlfredTool(userId: number, sessionId: number, name: str
   try {
     switch (name) {
       case "squadre_stato":
-        return { ok: true, result: await teamsStatus(userId) };
+        return { ok: true, result: await teamsStatus(actor) };
       case "squadra_dettaglio":
-        return { ok: true, result: await voiceDetail(userId, a["id"] as number) };
+        return { ok: true, result: await voiceDetail(actor, a["id"] as number) };
       case "bollettino":
-        return { ok: true, result: await voiceBulletin(userId) };
+        return { ok: true, result: await voiceBulletin(actor) };
       case "coda_da_confermare":
-        return { ok: true, result: await voiceQueue(userId) };
+        return { ok: true, result: await voiceQueue(actor) };
       case "scrivi_al_capo":
-        return { ok: true, result: await messageToLead(userId, a["id"] as number, a["testo"] as string) };
+        return { ok: true, result: await messageToLead(actor, a["id"] as number, a["testo"] as string) };
       case "leggi_proposta":
         return { ok: true, result: await readProposal(userId, a["numero"] as number) };
       case "elenca_app":

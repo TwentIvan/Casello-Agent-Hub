@@ -27,6 +27,7 @@ import { CHARACTER_MESSAGES, type TurnContext } from "../types";
 import { findSubject } from "../registry";
 import { ALFRED_THREAD_TOOLS, getAlfredThread, restartAlfredThread } from "./alfred-thread";
 import "./index";
+import { addMember, createOrg } from "../../../../test/org-fixtures";
 
 // Il turno del capo non serve: si verifica solo l'accodamento del messaggio
 vi.mock("../../teams/turn-runner", async (importOriginal) => ({
@@ -46,6 +47,7 @@ process.env["CASELLO_SECRET_KEY"] = "a".repeat(64);
 let userId: number;
 let otherId: number;
 let appId: number;
+let orgId: number;
 let modelId: number;
 
 const handler = () => findSubject("alfred_thread")!;
@@ -61,7 +63,7 @@ async function newCtx(uid = userId, page?: TurnContext["page"]): Promise<TurnCon
 async function makeTeam(name: string, owner: number) {
   const [t] = await db
     .insert(teamInstancesTable)
-    .values({ name, refAppId: appId, refType: "wi", refId: "1", refTitle: "Lavoro", status: "active", activatedBy: owner })
+    .values({ name, refAppId: appId, refType: "wi", refId: "1", refTitle: "Lavoro", status: "active", activatedBy: owner, organizationId: orgId })
     .returning();
   return t!;
 }
@@ -72,7 +74,11 @@ beforeEach(async () => {
   const [b] = await db.insert(usersTable).values({ email: "b@x.it", name: "B" }).returning();
   userId = a!.id;
   otherId = b!.id;
-  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example" }).returning();
+  // Due membri (non admin) della stessa organizzazione: ognuno vede solo le squadre che guida
+  orgId = await createOrg();
+  await addMember(orgId, userId, "member");
+  await addMember(orgId, otherId, "member");
+  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example", organizationId: orgId }).returning();
   appId = app!.id;
   const [acc] = await db.insert(aiAccountsTable).values({ userId, name: "Acc", provider: "custom", baseUrl: "http://x.example", apiKeyEnc: "x", status: "ok" }).returning();
   const [model] = await db.insert(aiModelsTable).values({ accountId: acc!.id, modelId: "m", displayName: "M" }).returning();
@@ -252,6 +258,7 @@ describe("scrivi_al_capo", () => {
     const ctx = await newCtx();
     // Il contatore è in memoria e per utente: si usa un utente nuovo con la sua squadra
     const [u] = await db.insert(usersTable).values({ email: "c@x.it" }).returning();
+    await addMember(orgId, u!.id, "member");
     const own = await makeTeam("Gamma", u!.id);
     const ctx2 = createTurnContext({ ...ctx, userId: u!.id });
     for (let i = 0; i < 10; i++) expect(await call(ctx2, "scrivi_al_capo", { id: own.id, testo: `m${i}` })).toEqual({ ok: true, result: { queued: true } });

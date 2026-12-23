@@ -2226,6 +2226,9 @@ ALTER TABLE "api_tokens" ADD COLUMN IF NOT EXISTS "app_id" integer REFERENCES "p
 ALTER TABLE "oauth_grants" ADD COLUMN IF NOT EXISTS "organization_id" integer REFERENCES "public"."organizations"("id") ON DELETE restrict;
 ALTER TABLE "team_instances" ADD COLUMN IF NOT EXISTS "organization_id" integer REFERENCES "public"."organizations"("id") ON DELETE restrict;
 ALTER TABLE "team_instances" ADD COLUMN IF NOT EXISTS "transfer_to_user_id" integer REFERENCES "public"."users"("id") ON DELETE set null;
+-- Pausa della squadra decisa dall'admin (o da chi la guida): niente turni né compiti nuovi finché non riprende
+ALTER TABLE "team_instances" ADD COLUMN IF NOT EXISTS "paused_at" timestamp;
+ALTER TABLE "team_instances" ADD COLUMN IF NOT EXISTS "paused_by" integer REFERENCES "public"."users"("id") ON DELETE set null;
 ALTER TABLE "runs" ADD COLUMN IF NOT EXISTS "organization_id" integer REFERENCES "public"."organizations"("id") ON DELETE restrict;
 ALTER TABLE "runs" ADD COLUMN IF NOT EXISTS "started_by_user_id" integer REFERENCES "public"."users"("id") ON DELETE set null;
 ALTER TABLE "runs" ADD COLUMN IF NOT EXISTS "started_by_token_id" integer REFERENCES "public"."api_tokens"("id") ON DELETE set null;

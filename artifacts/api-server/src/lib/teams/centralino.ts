@@ -1,5 +1,7 @@
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db, appToolsTable, pendingActionsTable, teamEventsTable, teamInstancesTable, teamTasksTable } from "@workspace/db";
+import { checkOrgObject } from "../org/check";
+import type { OrgAction, OrgActor } from "../org/types";
 import { ACTION_MESSAGES, approveAction, rejectAction } from "../actions/decide";
 import { PROPOSAL_MESSAGES, PROPOSAL_STEPS_MAX, planExclusion } from "../actions/proposal";
 import { publicStepRefs, publicStepsByKey } from "../actions/proposal-view";
@@ -16,8 +18,10 @@ import { getPlan } from "./plan";
 import { sendToLead } from "./turn-runner";
 
 // Centralino: la logica degli strumenti MCP con cui Claude dell'utente segue le sue squadre e la coda delle
-// conferme. Solo dati dell'utente del token: una squadra di un altro risulta inesistente. Nei testi che escono
-// non entrano segreti né indirizzi delle app (gli eventi, il PLAN e le sintesi della coda sono già ripuliti).
+// conferme. Stesse regole delle route (spec organizzazioni §6.2), con l'organizzazione e il ruolo del token o della sessione:
+// un membro vede le squadre che guida, l'admin tutte quelle della sua organizzazione (ma non scrive al loro capo), nessuno
+// quelle di un'altra organizzazione, che risultano inesistenti. Nei testi che escono non entrano segreti né indirizzi delle
+// app (gli eventi, il PLAN e le sintesi della coda sono già ripuliti).
 
 export const CENTRALINO_MESSAGES = {
   tooManyMessages: "Troppe richieste: riprova tra poco",
@@ -49,11 +53,11 @@ export function needsUserToken(kind: string, identity: string | null): boolean {
   return kind === "action" && identity === "user";
 }
 
-/** Squadra attivata dall'utente; di un altro (o inesistente) → stesso errore «non trovata». */
-async function ownedInstance(userId: number, id: number) {
-  const instance = await getInstance(id);
-  if (instance.activatedBy !== userId) throw new InstanceError(404, INSTANCE_MESSAGES.notFound);
-  return instance;
+/** Squadra visibile all'attore con l'azione permessa; altrimenti 404 (non visibile) o 403 (messaggio fisso). */
+async function teamFor(actor: OrgActor, id: number, action: OrgAction) {
+  const checked = await checkOrgObject(actor, "team", id, action);
+  if (!checked.ok) throw new InstanceError(checked.status, checked.status === 404 ? INSTANCE_MESSAGES.notFound : checked.message);
+  return getInstance(id);
 }
 
 // --- Stato -----------------------------------------------------------------------------------------
@@ -96,8 +100,13 @@ async function summarize(userId: number, lines: string[]): Promise<string[] | nu
  * Una riga per squadra attiva dell'utente; con più di 5 squadre un riassunto di al massimo 5 righe, se il modello c'è.
  * `summarize: false` salta il riassunto (nessuna chiamata a modelli: elenco sempre completo).
  */
-export async function teamsStatus(userId: number, opts: { summarize?: boolean } = {}): Promise<{ summarized: boolean; teams: number; lines: string[] }> {
-  const instances = (await listInstances({ status: "active" })).filter((i) => i.activatedBy === userId);
+export async function teamsStatus(actor: OrgActor, opts: { summarize?: boolean } = {}): Promise<{ summarized: boolean; teams: number; lines: string[] }> {
+  const userId = actor.userId;
+  // Squadre attive dell'organizzazione: tutte per l'admin, quelle che guida per un membro
+  const instances = await listInstances(
+    { status: "active" },
+    and(eq(teamInstancesTable.organizationId, actor.organizationId), actor.role === "admin" ? undefined : eq(teamInstancesTable.activatedBy, userId)),
+  );
   if (instances.length === 0) return { summarized: false, teams: 0, lines: [] };
   const ids = instances.map((i) => i.id);
 
@@ -130,11 +139,14 @@ export async function teamsStatus(userId: number, opts: { summarize?: boolean } 
 
 // --- Bollettino ------------------------------------------------------------------------------------
 
-/** Eventi non letti delle squadre dell'utente (al massimo 100, i più recenti); quelli restituiti si segnano letti. */
-export async function readBulletin(userId: number) {
-  const unread = await unreadBulletin(userId);
+/**
+ * Eventi non letti delle squadre che l'utente guida nell'organizzazione (al massimo 100, i più recenti); quelli restituiti si
+ * segnano letti. Il bollettino è di chi guida: l'admin legge gli eventi delle altre squadre con `squadra_dettaglio`.
+ */
+export async function readBulletin(actor: OrgActor) {
+  const unread = await unreadBulletin(actor.userId, actor.organizationId);
   const events = unread.slice(0, MAX_BULLETIN_EVENTS);
-  await markRead(userId, events.map((e) => e.id));
+  await markRead(actor.userId, events.map((e) => e.id), actor.organizationId);
   return {
     events: events.map((e) => ({ id: e.id, teamId: e.instanceId, type: e.type, text: e.bulletin, createdAt: e.createdAt.toISOString() })),
     remaining: unread.length - events.length,
@@ -143,8 +155,8 @@ export async function readBulletin(userId: number) {
 
 // --- Dettaglio -------------------------------------------------------------------------------------
 
-export async function teamDetail(userId: number, id: number) {
-  const instance = await ownedInstance(userId, id);
+export async function teamDetail(actor: OrgActor, id: number) {
+  const instance = await teamFor(actor, id, "view");
   const plan = await getPlan(id);
   const tasks = await db
     .select({ id: teamTasksTable.id, planTaskId: teamTasksTable.planTaskId, roleKey: teamTasksTable.roleKey, status: teamTasksTable.status, outcome: teamTasksTable.outcome })
@@ -179,10 +191,12 @@ export async function teamDetail(userId: number, id: number) {
 
 // --- Messaggio al capo -----------------------------------------------------------------------------
 
-export async function messageToLead(userId: number, id: number, text: string): Promise<{ queued: true }> {
+export async function messageToLead(actor: OrgActor, id: number, text: string): Promise<{ queued: true }> {
+  const userId = actor.userId;
   const trimmed = text.trim();
   if (trimmed === "") throw new CentralinoError(CENTRALINO_MESSAGES.emptyMessage);
-  await ownedInstance(userId, id);
+  // Al capo scrive solo chi guida la squadra (l'admin riceve 403 «squadra di <nome>…»)
+  await teamFor(actor, id, "guide");
   // Lo stesso budget di `POST …/messages` (10/min per utente)
   if (!consumeTeamMessage(userId)) throw new CentralinoError(CENTRALINO_MESSAGES.tooManyMessages);
   await sendToLead(userId, id, trimmed);
@@ -191,7 +205,13 @@ export async function messageToLead(userId: number, id: number, text: string): P
 
 // --- Coda delle conferme ---------------------------------------------------------------------------
 
-export async function pendingQueue(userId: number) {
+/**
+ * Voci in attesa dell'utente nell'organizzazione dell'attore: niente voci di un'altra organizzazione né di squadre di un'altra
+ * organizzazione. Le voci senza organizzazione (accodate prima che le code la registrino) restano visibili al loro destinatario.
+ */
+export async function pendingQueue(actor: OrgActor) {
+  const userId = actor.userId;
+  const org = actor.organizationId;
   const rows = await db
     .select({
       action: pendingActionsTable,
@@ -202,7 +222,14 @@ export async function pendingQueue(userId: number) {
     .from(pendingActionsTable)
     .leftJoin(appToolsTable, eq(appToolsTable.id, pendingActionsTable.toolId))
     .leftJoin(teamInstancesTable, eq(teamInstancesTable.id, pendingActionsTable.teamInstanceId))
-    .where(and(eq(pendingActionsTable.userId, userId), eq(pendingActionsTable.status, "pending")))
+    .where(
+      and(
+        eq(pendingActionsTable.userId, userId),
+        eq(pendingActionsTable.status, "pending"),
+        or(isNull(pendingActionsTable.organizationId), eq(pendingActionsTable.organizationId, org)),
+        or(isNull(pendingActionsTable.teamInstanceId), eq(teamInstancesTable.organizationId, org)),
+      ),
+    )
     .orderBy(pendingActionsTable.number)
     .limit(MAX_QUEUE);
   const steps = await loadProposalSteps(rows.filter((r) => r.action.kind === "proposal").map((r) => r.action.id));

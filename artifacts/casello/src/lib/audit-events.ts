@@ -59,6 +59,10 @@ const ACTION_LABELS: Record<string, string> = {
   "evolution.run_now": "Giro di evoluzione avviato",
   "team.activate": "Squadra attivata",
   "team.close": "Squadra chiusa",
+  "team.transfer": "Squadra ceduta",
+  "team.transfer.accept": "Cessione della squadra accettata",
+  "team.pause": "Squadra in pausa",
+  "team.resume": "Squadra ripresa",
   "team.budget.update": "Tetto della squadra modificato",
   "team_plan.update": "PLAN della squadra modificato",
 };

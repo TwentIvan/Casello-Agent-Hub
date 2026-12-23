@@ -353,6 +353,7 @@ describe("loadOrgObject", () => {
       createdBy: ids.other,
       activatedBy: ids.member,
       status: "active",
+      transferToUserId: null,
     });
     expect(await loadOrgObject("run", ids.runMyTrigger)).toEqual({
       type: "run",

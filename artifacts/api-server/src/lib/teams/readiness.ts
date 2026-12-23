@@ -8,6 +8,8 @@ import { NODE_GIT_MIN_VERSION, nodeSupportsGit } from "../nodes/git-version";
 import { NODE_ONLINE_WINDOW_MS } from "../nodes/nodes";
 import { roleNodeSkills } from "../nodes/protocol";
 import { InstanceRoleSchema, type InstanceRole } from "./manifest";
+import { membership } from "../org/membership";
+import { teamGuideId } from "./instances";
 
 // Prontezza dei ruoli `node` e dei ruoli con codice (anche cloud) di una squadra, più il modello di ogni ruolo che ne ha
 // uno (anche cloud senza codice e capo): solo letture dal pool, nessun effetto.
@@ -107,7 +109,9 @@ async function modelProblems(roles: InstanceRole[], now: Date): Promise<Map<stri
 }
 
 export async function teamReadiness(instance: TeamInstanceRow, userId: number, now: Date = new Date()): Promise<TeamReadiness> {
-  const refUser = instance.activatedBy ?? userId;
+  // Nodi di chi guida la squadra (chi l'ha creata, per una bozza), che prendono i compiti solo finché è membro della sua organizzazione
+  const refUser = teamGuideId(instance) ?? userId;
+  const member = instance.organizationId !== null && (await membership(refUser, instance.organizationId)) !== null;
   const all = (instance.roles as unknown[]).map((r) => InstanceRoleSchema.parse(r));
   const listed = (r: InstanceRole): boolean => r.runsOn === "node" || (!r.isLead && (r.code ?? "none") !== "none");
   const models = await modelProblems(all, now);
@@ -115,10 +119,12 @@ export async function teamReadiness(instance: TeamInstanceRow, userId: number, n
   const roles = all.filter((r) => listed(r) || models.has(r.key));
   if (roles.length === 0) return { roles: [] };
 
-  const nodes = await db
-    .select()
-    .from(nodesTable)
-    .where(and(eq(nodesTable.userId, refUser), eq(nodesTable.status, "active")));
+  const nodes = member
+    ? await db
+        .select()
+        .from(nodesTable)
+        .where(and(eq(nodesTable.userId, refUser), eq(nodesTable.status, "active")))
+    : [];
   const [app] = await db.select().from(appsTable).where(eq(appsTable.id, instance.refAppId));
   const onlineSince = Date.now() - NODE_ONLINE_WINDOW_MS;
 

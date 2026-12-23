@@ -18,7 +18,9 @@ export type OrgAction =
   | "close"
   | "decide"
   | "manage_members"
-  | "transfer";
+  | "transfer"
+  /** Accettare la cessione di una squadra: solo il destinatario. */
+  | "accept_transfer";
 
 export type OrgObject =
   | {
@@ -32,6 +34,8 @@ export type OrgObject =
       createdBy: number | null;
       activatedBy: number | null;
       status: string;
+      /** Destinatario di una cessione in attesa (null o assente = nessuna). */
+      transferToUserId?: number | null;
     }
   | {
       type: "run";

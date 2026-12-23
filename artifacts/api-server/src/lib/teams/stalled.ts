@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { db, pendingActionsTable, teamCodeTasksTable, teamInstancesTable, teamTasksTable, teamTurnStepsTable, teamTurnsTable, teamWorksTable } from "@workspace/db";
-import { cyclePausedForTeam } from "../evolution/cycle-team";
+import { teamPaused } from "./pause";
 import { logger } from "../logger";
 import { getPlan } from "./plan";
 import { errName, resumeQueuedTasks } from "./task-runner";
@@ -161,7 +161,7 @@ export async function checkTeam(instanceId: number, now: Date = new Date()): Pro
   const last = turns[0];
   if (!last) return null;
   // Squadra di un ciclo di evoluzione fermato: i turni resterebbero in coda fino a «Riprendi»
-  if (await cyclePausedForTeam(instanceId)) return null;
+  if (await teamPaused(instanceId)) return null;
   // Fallito senza token: il capo non è partito, a meno che Claude Code sul nodo abbia già chiamato strumenti
   if (failedWithoutTokens(last) && !(await turnCalledTools(last.id))) return retryFailedTurn(instanceId, turns, now);
   return checkStalled(instanceId, last, now);

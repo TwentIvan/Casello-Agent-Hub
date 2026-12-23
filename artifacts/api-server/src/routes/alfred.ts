@@ -18,7 +18,7 @@ import {
   SetAlfredSettingsResponse,
   StartAlfredSessionResponse,
 } from "@workspace/api-zod";
-import { currentUserId, sessionOnly, sessionOrEmbed } from "../lib/auth";
+import { currentUserId, orgActor, sessionOnly, sessionOrEmbed } from "../lib/auth";
 import { ModelChoiceError } from "../lib/ai/choice";
 import { AlfredError } from "../lib/alfred/gemini";
 import { getAlfredSettings, setAlfredSettings } from "../lib/alfred/settings";
@@ -107,7 +107,7 @@ export function createAlfredRouter(): IRouter {
       return;
     }
     try {
-      res.json(RunAlfredToolResponse.parse(await runAlfredTool(currentUserId(req), id, name, args)));
+      res.json(RunAlfredToolResponse.parse(await runAlfredTool(orgActor(req), id, name, args)));
     } catch (err) {
       if (!replyAlfredError(res, err)) throw err;
     }

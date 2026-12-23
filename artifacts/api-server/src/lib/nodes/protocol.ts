@@ -5,12 +5,13 @@
 // con SKIP LOCKED. Report e scadenza chiudono il compito con un UPDATE condizionato alla lease: una sola volta.
 
 import { randomBytes } from "node:crypto";
-import { and, asc, count, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import {
   aiAccountsTable,
   aiModelsTable,
   db,
   nodesTable,
+  organizationMembersTable,
   skillVersionsTable,
   skillsTable,
   teamAttachmentsTable,
@@ -34,6 +35,7 @@ import { takePendingNotes } from "../teams/role-links-runtime";
 import { nodeSupportsTaskTools, nodeTaskLinks, taskToolsToken, taskToolsUrl } from "../teams/node-task-tools";
 import { errName, finishTaskExecution, skillTexts, MAX_TASK_DETAIL, MAX_TASK_OUTCOME } from "../teams/task-runner";
 import { TEAM_BUDGET_REACHED, teamCapBlock } from "../teams/team-budget";
+import { skillOfTeam } from "../teams/org-skills";
 
 /** Durata della lease di un compito preso da un nodo. */
 export const LEASE_MS = 15 * 60_000;
@@ -163,7 +165,7 @@ export async function roleNodeSkills(instanceId: number, role: InstanceRole): Pr
       .select({ code: skillsTable.code, kind: skillsTable.kind, version: skillVersionsTable.version, content: skillVersionsTable.content })
       .from(skillVersionsTable)
       .innerJoin(skillsTable, eq(skillVersionsTable.skillId, skillsTable.id))
-      .where(inArray(skillsTable.code, role.skills.map((s) => s.code)));
+      .where(and(inArray(skillsTable.code, role.skills.map((s) => s.code)), skillOfTeam(instanceId)));
     for (const pinned of role.skills) {
       const row = rows.find((r) => r.code === pinned.code && r.version === pinned.version);
       if (row?.kind === "node") names.push(row.content);
@@ -195,7 +197,15 @@ interface Candidate {
 }
 
 /**
- * Compiti `waiting_node` delle squadre attive attivate dall'utente del nodo, dal più vecchio, con le skill del ruolo
+ * Organizzazioni di cui l'utente è membro (sottoquery): un nodo è personale e prende solo il lavoro delle squadre guidate dal suo
+ * utente nelle organizzazioni di cui è ancora membro (spec organizzazioni §6.3). Una squadra senza organizzazione non entra mai.
+ */
+export function memberOrganizations(userId: number) {
+  return db.select({ id: organizationMembersTable.organizationId }).from(organizationMembersTable).where(eq(organizationMembersTable.userId, userId));
+}
+
+/**
+ * Compiti `waiting_node` delle squadre attive guidate dall'utente del nodo (nelle sue organizzazioni), dal più vecchio, con le skill del ruolo
  * tutte dichiarate dal nodo: `eligible` quelli delle squadre entro il tetto di spesa, `capped` quelli delle squadre
  * oltre il tetto (il claim li chiude `blocked`, l'heartbeat non li conta).
  */
@@ -204,7 +214,16 @@ async function eligibleTasks(node: Node): Promise<{ eligible: Candidate[]; cappe
     .select({ task: teamTasksTable, instance: teamInstancesTable })
     .from(teamTasksTable)
     .innerJoin(teamInstancesTable, eq(teamTasksTable.instanceId, teamInstancesTable.id))
-    .where(and(eq(teamTasksTable.status, "waiting_node"), eq(teamInstancesTable.status, "active"), eq(teamInstancesTable.activatedBy, node.userId)))
+    .where(
+      and(
+        eq(teamTasksTable.status, "waiting_node"),
+        eq(teamInstancesTable.status, "active"),
+        eq(teamInstancesTable.activatedBy, node.userId),
+        inArray(teamInstancesTable.organizationId, memberOrganizations(node.userId)),
+        // Squadra in pausa: niente compiti nuovi finché non riprende
+        isNull(teamInstancesTable.pausedAt),
+      ),
+    )
     .orderBy(asc(sql`coalesce(${teamTasksTable.waitingSince}, ${teamTasksTable.createdAt})`), asc(teamTasksTable.id))
     .limit(MAX_CANDIDATES);
 
@@ -303,12 +322,13 @@ type ClaimAttempt = { kind: "claimed"; task: TeamTaskRow } | { kind: "skip" } | 
 async function tryClaim(node: Node, candidate: Candidate): Promise<ClaimAttempt> {
   return db.transaction(async (tx): Promise<ClaimAttempt> => {
     const [instance] = await tx
-      .select({ status: teamInstancesTable.status, activatedBy: teamInstancesTable.activatedBy })
+      .select({ status: teamInstancesTable.status, activatedBy: teamInstancesTable.activatedBy, pausedAt: teamInstancesTable.pausedAt })
       .from(teamInstancesTable)
-      .where(eq(teamInstancesTable.id, candidate.instance.id))
+      .where(and(eq(teamInstancesTable.id, candidate.instance.id), inArray(teamInstancesTable.organizationId, memberOrganizations(node.userId))))
       .for("update")
       .limit(1);
-    if (instance?.status !== "active" || instance.activatedBy !== node.userId) return { kind: "skip" };
+    // Squadra ancora attiva, non in pausa, guidata dall'utente del nodo e in un'organizzazione di cui è ancora membro
+    if (instance?.status !== "active" || instance.activatedBy !== node.userId || instance.pausedAt !== null) return { kind: "skip" };
     const [lockedNode] = await tx
       .select({ status: nodesTable.status, maxConcurrent: nodesTable.maxConcurrent })
       .from(nodesTable)

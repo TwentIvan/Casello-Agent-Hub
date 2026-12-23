@@ -47,11 +47,18 @@ export function can(actor: OrgActor, action: OrgAction, object: OrgObject): OrgD
       if (draft) {
         const own = object.createdBy != null && object.createdBy === me;
         if (!admin && !own) return "hidden";
-        return allow(["view", "edit"], action);
+        // Una bozza la chiude chi la modifica (chi l'ha creata o l'admin)
+        return allow(["view", "edit", "close"], action);
       }
-      const guide = object.activatedBy != null && object.activatedBy === me;
-      if (guide) return allow(["view", "edit", "guide", "close", "transfer"], action);
-      if (admin) return allow(["view", "close", "transfer"], action);
+      // Chi la guida: chi l'ha attivata (o a cui è stata ceduta); una squadra chiusa senza essere mai stata attivata resta di
+      // chi l'ha creata
+      const guideId = object.activatedBy ?? (object.status === "closed" ? object.createdBy : null);
+      const guide = guideId != null && guideId === me;
+      // Destinatario di una cessione in attesa: la vede per decidere e la accetta; da allora la guida lui
+      const recipient = object.status === "active" && object.transferToUserId != null && object.transferToUserId === me;
+      if (guide) return allow(["view", "edit", "guide", "close", "transfer", ...(recipient ? (["accept_transfer"] as const) : [])], action);
+      if (admin) return allow(["view", "close", "transfer", ...(recipient ? (["accept_transfer"] as const) : [])], action);
+      if (recipient) return allow(["view", "accept_transfer"], action);
       return "hidden";
     }
 

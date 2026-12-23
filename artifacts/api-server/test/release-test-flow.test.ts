@@ -234,7 +234,7 @@ beforeAll(async () => {
   ];
   const [inst] = await db
     .insert(teamInstancesTable)
-    .values({ name: "Squadra Mister", refAppId: appId, refType: "piano", refId: String(appId), refTitle: "Piano di Mister", status: "active", roles, createdBy: userId, activatedBy: userId })
+    .values({ name: "Squadra Mister", refAppId: appId, refType: "piano", refId: String(appId), refTitle: "Piano di Mister", status: "active", roles, createdBy: userId, activatedBy: userId, organizationId: await devOrganizationId() })
     .returning();
   instanceId = inst!.id;
   expect(instanceId).toBe(1);

@@ -36,7 +36,7 @@ export const ORG_MESSAGES = {
   proposalNoAdmin: "l'organizzazione non ha un admin che possa decidere la proposta",
   // Squadre: cessione e pausa (lib/teams/instances.ts)
   transferActiveOnly: "si cede solo una squadra attiva",
-  transferSelf: "la squadra la guidi già tu: scegli un altro membro",
+  transferSelf: "la squadra la guida già questo membro: scegline un altro",
   pauseActiveOnly: "si mette in pausa solo una squadra attiva",
   alreadyPaused: "la squadra è già in pausa",
   notPaused: "la squadra non è in pausa",

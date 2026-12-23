@@ -19,6 +19,8 @@ import {
   teamInstancesTable,
   teamTasksTable,
   teamTurnsTable,
+  teamWorksTable,
+  releaseTestsTable,
   usersTable,
   type InstanceRoleData,
 } from "@workspace/db";
@@ -173,6 +175,7 @@ beforeAll(async () => {
   auth = await import("../lib/auth");
   const { default: teamInstancesRouter } = await import("./team-instances");
   const { createTeamChatRouter } = await import("./team-chat");
+  const { createReleaseTestsRouter } = await import("./release-tests");
   const app = express();
   app.use(express.json());
   const inject: RequestHandler = (req, _res, next) => {
@@ -180,7 +183,7 @@ beforeAll(async () => {
     req.session = (typeof id === "string" ? sessionFor(Number(id)) : {}) as Session & Partial<SessionData>;
     next();
   };
-  app.use("/api", inject, auth.requireAuth, teamInstancesRouter, createTeamChatRouter());
+  app.use("/api", inject, auth.requireAuth, teamInstancesRouter, createTeamChatRouter(), createReleaseTestsRouter());
   app.use(errorHandler);
   server = http.createServer(app);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -354,11 +357,16 @@ describe("creazione e salvataggio dentro l'organizzazione", () => {
     expect(withSkill.status).toBe(400);
   });
 
-  it("un membro non modifica né attiva la bozza di un collega; l'admin sì", async () => {
+  it("un membro non modifica né attiva la bozza di un collega; l'admin la modifica ma non la attiva; il creatore la attiva", async () => {
     const draft = await makeTeam(memberA, orgA, appA, "draft");
     expect((await call(memberB, "POST", `/team-instances/${draft.id}/activate`)).status).toBe(404);
     expect((await call(memberB, "PUT", `/team-instances/${draft.id}/budget`, { monthlyBudgetUsd: 3 })).status).toBe(404);
     expect((await call(admin, "PUT", `/team-instances/${draft.id}/budget`, { monthlyBudgetUsd: 3 })).status).toBe(200);
+    // Attivare decide chi guida e paga: solo chi ha creato la bozza
+    expect(await call(admin, "POST", `/team-instances/${draft.id}/activate`)).toEqual({ status: 403, json: { error: ORG_MESSAGES.teamGuide("anna") } });
+    const activated = await call(memberA, "POST", `/team-instances/${draft.id}/activate`);
+    expect(activated.status).toBe(200);
+    expect(activated.json.activatedBy).toBe(memberA);
   });
 });
 
@@ -381,6 +389,52 @@ describe("cessione della squadra", () => {
     expect((await call(memberB, "POST", `/team-instances/${team.id}/messages`, { text: "ciao" })).status).toBe(202);
     expect((await call(memberA, "GET", `/team-instances/${team.id}`)).status).toBe(404);
     expect((await call(memberA, "POST", `/team-instances/${team.id}/transfer/accept`)).status).toBe(404);
+
+    // La nuova guida salva i ruoli con i modelli già scelti dalla guida precedente; un modello nuovo deve essere suo
+    const roles = team.roles as InstanceRoleData[];
+    const saved = await call(memberB, "PUT", `/team-instances/${team.id}`, { name: "Rinominata", roles, localSkills: [] });
+    expect(saved.status).toBe(200);
+    expect(saved.json.name).toBe("Rinominata");
+    const otherModelOfA = await modelOf(memberA);
+    const changed = await call(memberB, "PUT", `/team-instances/${team.id}`, {
+      name: "Rinominata",
+      roles: [{ ...roles[0]!, aiModelId: otherModelOfA }, roles[1]!],
+      localSkills: [],
+    });
+    expect(changed.status).toBe(400);
+    const own = await modelOf(memberB);
+    expect((await call(memberB, "PUT", `/team-instances/${team.id}`, { name: "Rinominata", roles: [{ ...roles[0]!, aiModelId: own }, roles[1]!], localSkills: [] })).status).toBe(200);
+  });
+
+  it("una cessione scritta dopo che la squadra è passata a un'altra guida non vale (gara cessione/accettazione)", async () => {
+    const { transferInstance } = await import("../lib/teams/instances");
+    const team = await makeTeam(memberA, orgA, appA);
+    // A ha controllato il permesso quando guidava; nel frattempo la squadra è passata a B
+    await db.update(teamInstancesTable).set({ activatedBy: memberB }).where(eq(teamInstancesTable.id, team.id));
+    await expect(transferInstance(team.id, admin, { expectedGuide: memberA })).rejects.toMatchObject({ status: 409 });
+    const [row] = await db.select().from(teamInstancesTable).where(eq(teamInstancesTable.id, team.id));
+    expect(row!.transferToUserId).toBeNull();
+  });
+
+  it("accettando, la proposta di piano ancora in coda di chi guidava si rifiuta e il PLAN torna alla versione approvata", async () => {
+    const { getPlan } = await import("../lib/teams/plan");
+    const team = await makeTeam(memberA, orgA, appA);
+    const proposed = await writePlanVersion(
+      team.id,
+      { objective: "Obiettivo nuovo", constraints: [], openPoints: [], manualActions: [], tasks: [] },
+      "proposed",
+    );
+    const [item] = await db
+      .insert(pendingActionsTable)
+      .values({ userId: memberA, number: 1, kind: "plan_change", teamInstanceId: team.id, planVersion: proposed.version, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "Modifica del piano" })
+      .returning();
+    expect((await call(memberA, "POST", `/team-instances/${team.id}/transfer`, { userId: memberB })).status).toBe(200);
+    expect((await call(memberB, "POST", `/team-instances/${team.id}/transfer/accept`)).status).toBe(200);
+    const [after] = await db.select().from(pendingActionsTable).where(eq(pendingActionsTable.id, item!.id));
+    expect(after!.status).toBe("rejected");
+    const plan = await getPlan(team.id);
+    expect(plan.status).toBe("approved");
+    expect(plan.objective).toBe("Chiudere il WI");
   });
 
   it("anche l'admin cede; una nuova cessione sostituisce la precedente", async () => {
@@ -412,6 +466,32 @@ describe("cessione della squadra", () => {
     });
     // Un membro che non la guida non la cede (non la vede)
     expect((await call(memberB, "POST", `/team-instances/${team.id}/transfer`, { userId: memberB })).status).toBe(404);
+  });
+});
+
+describe("collaudi dei lavori", () => {
+  async function seedTest(teamId: number) {
+    const [work] = await db
+      .insert(teamWorksTable)
+      .values({ instanceId: teamId, number: 1, repo: "ivan/alfa", branch: `botcave/lavoro-${teamId}-1`, baseBranch: "main", baseSha: "abc1234" })
+      .returning();
+    const [test] = await db.insert(releaseTestsTable).values({ appId: appA, workId: work!.id, instanceId: teamId, sha: "def5678", status: "done", outcome: "ok", report: "Resoconto" }).returning();
+    return test!.id;
+  }
+
+  it("seguono la visibilità della squadra del lavoro: la guida e l'admin sì, un altro membro no", async () => {
+    const team = await makeTeam(memberA, orgA, appA);
+    const testId = await seedTest(team.id);
+    expect((await call(memberA, "GET", `/release-tests/${testId}`)).status).toBe(200);
+    expect((await call(admin, "GET", `/release-tests/${testId}`)).status).toBe(200);
+    expect(await call(memberB, "GET", `/release-tests/${testId}`)).toEqual({ status: 404, json: { error: ORG_MESSAGES.notFound.team } });
+    expect((await call(memberB, "GET", `/release-tests/${testId}/files/1`)).status).toBe(404);
+    expect((await call(memberB, "POST", `/release-tests/${testId}/relight`)).status).toBe(404);
+    expect((await call(adminB, "GET", `/release-tests/${testId}`)).status).toBe(404);
+    // Elenchi: solo i collaudi delle squadre visibili
+    expect((await call(memberB, "GET", `/release-tests?appId=${appA}`)).json).toEqual([]);
+    expect((await call(memberA, "GET", `/release-tests?appId=${appA}`)).json.map((t: { id: number }) => t.id)).toEqual([testId]);
+    expect((await call(admin, "GET", `/release-tests?appId=${appA}`)).json.map((t: { id: number }) => t.id)).toEqual([testId]);
   });
 });
 

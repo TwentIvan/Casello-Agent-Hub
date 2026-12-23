@@ -17,7 +17,7 @@ import {
   VerifyCollaudoSetupResponse,
 } from "@workspace/api-zod";
 import {
-  appsTable,
+  teamInstancesTable,
   db,
   pendingActionsTable,
   releaseTestFilesTable,
@@ -107,12 +107,15 @@ async function pendingReleaseItem(test: ReleaseTestRow, userId: number): Promise
   return { ok: true, actionId: work.actionId };
 }
 
-/** App del collaudo del percorso (l'organizzazione si controlla sull'App), null se il collaudo non c'è. */
-async function testAppId(req: Request): Promise<number | null> {
+/**
+ * Squadra del lavoro del collaudo del percorso, null se il collaudo non c'è: un collaudo (resoconto, passi, video, link dal vivo)
+ * lo vede chi vede la squadra (chi la guida e l'admin dell'organizzazione, spec organizzazioni §6.2).
+ */
+async function testTeamId(req: Request): Promise<number | null> {
   const id = Number(req.params["id"]);
   if (!Number.isSafeInteger(id) || id < 1 || id > 2_147_483_647) return null;
-  const [row] = await db.select({ appId: releaseTestsTable.appId }).from(releaseTestsTable).where(eq(releaseTestsTable.id, id)).limit(1);
-  return row?.appId ?? null;
+  const [row] = await db.select({ instanceId: releaseTestsTable.instanceId }).from(releaseTestsTable).where(eq(releaseTestsTable.id, id)).limit(1);
+  return row?.instanceId ?? null;
 }
 
 /** PUT /apps/:id/test-recipe: ricetta di avvio del collaudo scritta dall'utente (versione nuova). */
@@ -150,14 +153,15 @@ export function createReleaseTestsRouter(): IRouter {
       ...(workId !== undefined ? [eq(releaseTestsTable.workId, workId)] : []),
       ...(appId !== undefined ? [eq(releaseTestsTable.appId, appId)] : []),
     ];
-    // Solo i collaudi delle App dell'organizzazione: un lavoro o un'App di un'altra organizzazione dà un elenco vuoto
-    const orgApps = db.select({ id: appsTable.id }).from(appsTable).where(orgScope(req, "app"));
-    const rows = await db.select().from(releaseTestsTable).where(and(...conditions, inArray(releaseTestsTable.appId, orgApps))).orderBy(desc(releaseTestsTable.id)).limit(MAX_LIST);
+    // Solo i collaudi delle squadre che l'attore vede (chi le guida, l'admin dell'organizzazione): un lavoro o un'App di
+    // un'altra organizzazione, o di una squadra di un collega, dà un elenco vuoto
+    const visibleTeams = db.select({ id: teamInstancesTable.id }).from(teamInstancesTable).where(orgScope(req, "team"));
+    const rows = await db.select().from(releaseTestsTable).where(and(...conditions, inArray(releaseTestsTable.instanceId, visibleTeams))).orderBy(desc(releaseTestsTable.id)).limit(MAX_LIST);
     const rejects = await autoRejectsByWork(rows);
     res.json(ListReleaseTestsResponse.parse(rows.map((r) => publicTest(r, rejects.get(r.workId) ?? 0))));
   });
 
-  router.get("/release-tests/:id", orgGuard("app", "view", { resolve: testAppId }), async (req, res) => {
+  router.get("/release-tests/:id", orgGuard("team", "view", { resolve: testTeamId }), async (req, res) => {
     const { id } = parseRequest(GetReleaseTestParams, req.params);
     const row = await loadTest(id);
     if (!row) {
@@ -185,7 +189,7 @@ export function createReleaseTestsRouter(): IRouter {
     );
   });
 
-  router.get("/release-tests/:id/files/:fileId", orgGuard("app", "view", { resolve: testAppId }), async (req, res) => {
+  router.get("/release-tests/:id/files/:fileId", orgGuard("team", "view", { resolve: testTeamId }), async (req, res) => {
     const { id, fileId } = parseRequest(GetReleaseTestFileParams, req.params);
     const [file] = await db
       .select()
@@ -204,7 +208,7 @@ export function createReleaseTestsRouter(): IRouter {
     res.send(file.content);
   });
 
-  router.post("/release-tests/:id/relight", orgGuard("app", "use", { resolve: testAppId }), async (req, res) => {
+  router.post("/release-tests/:id/relight", orgGuard("team", "close", { resolve: testTeamId }), async (req, res) => {
     const { id } = parseRequest(RelightReleaseTestParams, req.params);
     const test = await loadTest(id);
     if (!test) {
@@ -243,7 +247,7 @@ export function createReleaseTestsRouter(): IRouter {
     res.status(202).json(ListReleaseTestsResponseItem.parse(publicTest(created, (await autoRejectsByWork([created])).get(created.workId) ?? 0)));
   });
 
-  router.post("/release-tests/:id/send-back", sessionOnly, orgGuard("app", "use", { resolve: testAppId }), async (req, res) => {
+  router.post("/release-tests/:id/send-back", sessionOnly, orgGuard("team", "close", { resolve: testTeamId }), async (req, res) => {
     const { id } = parseRequest(SendBackReleaseTestParams, req.params);
     const test = await loadTest(id);
     if (!test) {

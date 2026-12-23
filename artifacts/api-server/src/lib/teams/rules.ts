@@ -118,7 +118,13 @@ export async function validateRoles(input: ValidateRolesInput): Promise<void> {
 
   // Luogo e modello
   const checkedModels = new Set<string>();
+  const previousRoles = new Map((previous ?? []).map((r) => [r.key, r]));
   for (const role of roles) {
+    // Modello già nello stesso ruolo della versione salvata (stessa key, stesso luogo e stesso capo): resta ammesso anche se non è
+    // dei propri account, come strumenti e skill. Serve a chi riceve una squadra ceduta o all'admin che modifica la bozza di un
+    // membro; un modello nuovo o cambiato deve essere di chi salva.
+    const kept = previousRoles.get(role.key);
+    if (kept && role.aiModelId !== null && kept.aiModelId === role.aiModelId && kept.runsOn === role.runsOn && kept.isLead === role.isLead) continue;
     // Ruolo sul Mac: il modello è facoltativo (senza, Claude Code usa il suo predefinito) e deve essere di un account
     // Claude Code (nodo): il nodo lo passa a `claude --model`.
     if (role.runsOn === "node" && role.aiModelId === null) continue;

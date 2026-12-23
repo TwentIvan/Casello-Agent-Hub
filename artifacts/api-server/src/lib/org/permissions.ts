@@ -47,8 +47,9 @@ export function can(actor: OrgActor, action: OrgAction, object: OrgObject): OrgD
       if (draft) {
         const own = object.createdBy != null && object.createdBy === me;
         if (!admin && !own) return "hidden";
-        // Una bozza la chiude chi la modifica (chi l'ha creata o l'admin)
-        return allow(["view", "edit", "close"], action);
+        // Una bozza la chiude chi la modifica (chi l'ha creata o l'admin); attivarla («guide») decide chi la guida e paga:
+        // solo chi l'ha creata
+        return allow(own ? ["view", "edit", "close", "guide"] : ["view", "edit", "close"], action);
       }
       // Chi la guida: chi l'ha attivata (o a cui è stata ceduta); una squadra chiusa senza essere mai stata attivata resta di
       // chi l'ha creata

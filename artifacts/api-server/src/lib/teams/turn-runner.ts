@@ -37,6 +37,7 @@ import { usableNodeFallback } from "./node-fallback";
 import { teamPaused } from "./pause";
 import { enqueueTurnReason, notifyTurnQueued } from "./turn-queue";
 import { deferAutomaticTurn } from "./turn-throttle";
+import { membership } from "../org/membership";
 
 // Turni del capo: il capo non resta acceso, lavora a turni guidati dagli eventi (richieste, compiti finiti, decisioni
 // sulla coda, attivazione, riavvio). Un turno alla volta per squadra: presa in carico con un UPDATE condizionato
@@ -58,6 +59,7 @@ export const TURN_MESSAGES = {
   teamClosed: "squadra chiusa",
   alreadyActive: "la squadra è già attiva",
   raiseBudget: "Alza il tetto per riprendere.",
+  nodeNotGuide: "il capo usa Claude Code sul Mac di un altro utente: scegli un modello per il capo",
 } as const;
 
 /** Quanti turni falliti prima del modello si risalgono al più per recuperarne i motivi. */
@@ -188,7 +190,8 @@ export async function pumpTurn(instanceId: number): Promise<TeamTurnRow | null> 
           eq(teamTurnsTable.instanceId, instanceId),
           eq(teamTurnsTable.status, "queued"),
           sql`not exists (select 1 from team_turns r where r.instance_id = ${instanceId} and r.status = 'running')`,
-          sql`exists (select 1 from team_instances i where i.id = ${instanceId} and i.status = 'active')`,
+          // Attiva e non in pausa, nella stessa istruzione della presa in carico
+          sql`exists (select 1 from team_instances i where i.id = ${instanceId} and i.status = 'active' and i.paused_at is null)`,
         ),
       )
       .returning();
@@ -610,6 +613,19 @@ async function executeTurn(turn: TeamTurnRow, usage: LoopUsage, abortSignal?: Ab
   const resolved = await resolveOrNull(aiModelId);
   if (resolved?.kind !== "node") return cloudTurn(aiModelId, resolved ?? undefined);
 
+  // Il Mac è personale (spec organizzazioni §6.3): il turno va al nodo solo se il proprietario dell'account Claude Code guida
+  // la squadra ed è ancora membro della sua organizzazione. Dopo una cessione o un'uscita: ripiego cloud dell'account, se c'è
+  if (!(await nodeOwnerGuides(instance, resolved.ownerUserId))) {
+    const fallback = await usableNodeFallback(instance.id, resolved);
+    logger.info({ teamTurnId: turn.id, fallback: fallback !== null }, "Turno del capo non delegato: il Mac non è di chi guida");
+    if (!fallback) {
+      await toolDeps.onStep({ type: "model", ok: false, durationMs: 0, error: TURN_MESSAGES.nodeNotGuide });
+      return { status: "failed", error: TURN_MESSAGES.nodeNotGuide, aiModelId };
+    }
+    await toolDeps.onStep({ type: "model", ok: true, durationMs: 0, note: `Claude Code non disponibile: turno eseguito con ${fallback.name}` });
+    return cloudTurn(fallback.resolved.aiModelId, fallback.resolved);
+  }
+
   const t0 = Date.now();
   // Turno chiuso da altri mentre Claude Code lavora: la delega si interrompe (controllo a ogni chiamata e a intervalli)
   const nodeStop = new AbortController();
@@ -657,6 +673,12 @@ async function executeTurn(turn: TeamTurnRow, usage: LoopUsage, abortSignal?: Ab
 
 /** Tempo massimo di Claude Code per un turno del capo: come il Responsabile di prodotto. */
 export const LEAD_NODE_TIMEOUT_MS = 600_000;
+
+/** Il proprietario dell'account Claude Code guida la squadra ed è ancora membro della sua organizzazione. */
+async function nodeOwnerGuides(instance: TeamInstanceRow, ownerUserId: number | null): Promise<boolean> {
+  if (ownerUserId === null || instance.activatedBy !== ownerUserId || instance.organizationId === null) return false;
+  return (await membership(ownerUserId, instance.organizationId)) !== null;
+}
 
 async function resolveOrNull(aiModelId: number): Promise<ResolvedModel | null> {
   try {

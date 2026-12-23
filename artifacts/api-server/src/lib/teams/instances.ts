@@ -29,6 +29,7 @@ import { emitEvent } from "./events";
 import { membership } from "../org/membership";
 import { ORG_MESSAGES } from "../org/messages";
 import { skillOfOrganization } from "./org-skills";
+import { logger } from "../logger";
 
 // Istanze di squadra: copia di un modello (o squadra da zero) legata a un lavoro, con le skill fissate a
 // una versione e skill specializzate proprie. La validazione legge dal pool e si fa PRIMA di aprire la
@@ -45,7 +46,7 @@ export const INSTANCE_MESSAGES = {
   useActivate: "usa Attiva per avviare la squadra",
   noRoleInstructions: "nessun ruolo ha istruzioni",
   noBackToDraft: "una squadra attiva non torna in bozza: chiudila",
-  transferGone: "cessione non più in attesa: ricarica la squadra",
+  transferGone: "la squadra è cambiata nel frattempo: ricarica la squadra",
   transferredPlan: "squadra ceduta a un altro membro",
   pausedBulletin: "Squadra in pausa: la riprende l'admin o chi la guida.",
 } as const;
@@ -495,19 +496,29 @@ export async function listInstances(filter: InstanceFilter = {}, scope?: SQL): P
  * non la accetta (`acceptTransfer`); una nuova cessione sostituisce la precedente. Squadra non attiva → 409; destinatario che
  * non è membro dell'organizzazione della squadra → 404 come un utente inesistente; chi la guida già → 409.
  */
-export async function transferInstance(id: number, toUserId: number): Promise<InstanceView> {
+export async function transferInstance(id: number, toUserId: number, opts: { expectedGuide?: number | null } = {}): Promise<InstanceView> {
   const row = await getRow(id);
   if (row.status !== "active") throw new InstanceError(409, ORG_MESSAGES.transferActiveOnly);
   if (row.activatedBy === toUserId) throw new InstanceError(409, ORG_MESSAGES.transferSelf);
+  if (opts.expectedGuide !== undefined && row.activatedBy !== opts.expectedGuide) throw new InstanceError(409, INSTANCE_MESSAGES.transferGone);
   if (row.organizationId === null || !Number.isSafeInteger(toUserId) || toUserId < 1 || (await membership(toUserId, row.organizationId)) === null) {
     throw new InstanceError(404, ORG_MESSAGES.memberNotFound);
   }
+  // Con `expectedGuide` (chi guidava quando si è controllato il permesso) la cessione vale solo se la guida non è cambiata nel
+  // frattempo: una cessione partita prima di un'accettazione e scritta dopo non tocca la squadra della nuova guida
+  const expected = opts.expectedGuide === undefined ? row.activatedBy : opts.expectedGuide;
   const updated = await db
     .update(teamInstancesTable)
     .set({ transferToUserId: toUserId, updatedAt: new Date() })
-    .where(and(eq(teamInstancesTable.id, id), eq(teamInstancesTable.status, "active")))
+    .where(
+      and(
+        eq(teamInstancesTable.id, id),
+        eq(teamInstancesTable.status, "active"),
+        expected === null ? isNull(teamInstancesTable.activatedBy) : eq(teamInstancesTable.activatedBy, expected),
+      ),
+    )
     .returning({ id: teamInstancesTable.id });
-  if (updated.length === 0) throw new InstanceError(409, ORG_MESSAGES.transferActiveOnly);
+  if (updated.length === 0) throw new InstanceError(409, INSTANCE_MESSAGES.transferGone);
   return getInstance(id);
 }
 
@@ -525,16 +536,11 @@ export async function acceptTransfer(id: number, userId: number): Promise<Instan
       .where(and(eq(teamInstancesTable.id, id), eq(teamInstancesTable.status, "active"), eq(teamInstancesTable.transferToUserId, userId)))
       .returning({ id: teamInstancesTable.id });
     if (!row) return false;
+    // Merge in coda: si ritirano qui; le proposte di piano dopo il commit, con la decisione di sempre (il PLAN torna com'era)
     await tx
       .update(pendingActionsTable)
       .set({ status: "rejected", decisionNote: INSTANCE_MESSAGES.transferredPlan, decidedAt: now, finishedAt: now })
-      .where(
-        and(
-          eq(pendingActionsTable.teamInstanceId, id),
-          inArray(pendingActionsTable.kind, ["plan", "plan_change", "merge"]),
-          eq(pendingActionsTable.status, "pending"),
-        ),
-      );
+      .where(and(eq(pendingActionsTable.teamInstanceId, id), eq(pendingActionsTable.kind, "merge"), eq(pendingActionsTable.status, "pending")));
     await enqueueTurnReason(
       id,
       { type: "request", text: "La squadra ha una nuova guida: le proposte di piano in attesa sono state ritirate, riproponile se servono.", source: "system" },
@@ -543,6 +549,14 @@ export async function acceptTransfer(id: number, userId: number): Promise<Instan
     return true;
   });
   if (!accepted) throw new InstanceError(409, INSTANCE_MESSAGES.transferGone);
+  // Proposte di piano ancora in coda di chi guidava: rifiutate con la nota, così il PLAN non resta «proposto» senza una voce
+  // da decidere (se c'era una versione approvata torna quella, altrimenti la bozza) e il capo le ripropone alla nuova guida
+  const items = await db
+    .select()
+    .from(pendingActionsTable)
+    .where(and(eq(pendingActionsTable.teamInstanceId, id), inArray(pendingActionsTable.kind, ["plan", "plan_change"]), eq(pendingActionsTable.status, "pending")));
+  const { decidePlanItem } = await import("./plan-decisions");
+  for (const item of items) await decidePlanItem(item, false, INSTANCE_MESSAGES.transferredPlan);
   notifyTurnQueued(id);
   return getInstance(id);
 }
@@ -580,6 +594,9 @@ export async function pauseInstance(id: number, userId: number): Promise<Instanc
   if (cancelled.length > 0) {
     await patchPlan(id, { tasks: cancelled.map((taskId) => ({ id: taskId, status: "failed" as const, outcome: ORG_MESSAGES.teamPaused })) });
   }
+  // Come «Ferma» del ciclo: i collaudi aperti dei lavori della squadra si chiudono (import dinamico: il collaudo importa le squadre);
+  // finché è in pausa lo scheduler non ne avvia altri e il controllo periodico chiude quelli che arrivano
+  await (await import("../collaudo/service")).cancelReleaseTestsQuietly(id);
   return getInstance(id);
 }
 
@@ -602,6 +619,8 @@ export async function resumeInstance(id: number): Promise<InstanceView> {
   notifyTurnQueued(id);
   // Import dinamico: il motore dei compiti importa le squadre
   const { pumpTasks } = await import("./task-runner");
-  void pumpTasks(id).catch(() => undefined);
+  void pumpTasks(id).catch((err: unknown) =>
+    logger.error({ instanceId: id, errName: err instanceof Error ? err.name : "unknown" }, "Ripresa dei compiti della squadra non riuscita"),
+  );
   return getInstance(id);
 }

@@ -439,12 +439,13 @@ export async function startTask(
 async function claimNext(instanceId: number): Promise<TeamTaskRow | null> {
   return db.transaction(async (tx) => {
     const [instance] = await tx
-      .select({ status: teamInstancesTable.status })
+      .select({ status: teamInstancesTable.status, pausedAt: teamInstancesTable.pausedAt })
       .from(teamInstancesTable)
       .where(eq(teamInstancesTable.id, instanceId))
       .for("update")
       .limit(1);
-    if (instance?.status !== "active") return null;
+    // Pausa ricontrollata sotto il lock della squadra: la pausa scrive la stessa riga
+    if (instance?.status !== "active" || instance.pausedAt !== null) return null;
     const [running] = await tx
       .select({ n: count() })
       .from(teamTasksTable)

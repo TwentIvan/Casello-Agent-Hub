@@ -79,6 +79,11 @@ describe("can: squadra in bozza", () => {
     expect(can(admin, "view", theirs)).toBe("allow");
     expect(can(admin, "edit", theirs)).toBe("allow");
   });
+  it("attivarla (guide) è solo di chi l'ha creata, anche rispetto all'admin", () => {
+    expect(can(member, "guide", mine)).toBe("allow");
+    expect(can(admin, "guide", theirs)).toBe("forbidden");
+    expect(can(admin, "guide", { ...theirs, createdBy: admin.userId } as OrgObject)).toBe("allow");
+  });
 });
 
 describe("can: squadra attiva", () => {

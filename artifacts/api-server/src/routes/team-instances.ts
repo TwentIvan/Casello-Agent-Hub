@@ -58,7 +58,11 @@ import {
   UploadTeamAttachmentResponse,
   GetTeamAttachmentParams,
   DeleteTeamAttachmentParams,
+  TransferTeamInstanceParams,
   TransferTeamInstanceBody,
+  AcceptTeamTransferParams,
+  PauseTeamInstanceParams,
+  ResumeTeamInstanceParams,
   TransferTeamInstanceResponse,
   AcceptTeamTransferResponse,
   PauseTeamInstanceResponse,
@@ -242,7 +246,7 @@ router.post("/team-instances/:id/close", orgGuard("team", "close"), async (req, 
 
 // Cessione: la squadra visibile ma non attiva (bozza o chiusa) risponde 409 col messaggio fisso, poi chi la guida o l'admin
 router.post("/team-instances/:id/transfer", orgGuard("team", "view"), async (req, res) => {
-  const { id } = parseRequest(CloseTeamInstanceParams, req.params);
+  const { id } = parseRequest(TransferTeamInstanceParams, req.params);
   const { userId } = parseRequest(TransferTeamInstanceBody, req.body);
   const team = res.locals.orgObject!;
   if (team.type === "team" && team.status !== "active") {
@@ -250,13 +254,15 @@ router.post("/team-instances/:id/transfer", orgGuard("team", "view"), async (req
     return;
   }
   if ((await requireOrgObject(req, res, "team", id, "transfer")) === null) return;
+  // La cessione vale solo se chi guida è ancora quello letto dal controllo del permesso
+  const expectedGuide = team.type === "team" ? team.activatedBy : null;
   await guarded(res, async () => {
-    res.json(TransferTeamInstanceResponse.parse(await transferInstance(id, userId)));
+    res.json(TransferTeamInstanceResponse.parse(await transferInstance(id, userId, { expectedGuide })));
   });
 });
 
 router.post("/team-instances/:id/transfer/accept", orgGuard("team", "accept_transfer"), async (req, res) => {
-  const { id } = parseRequest(CloseTeamInstanceParams, req.params);
+  const { id } = parseRequest(AcceptTeamTransferParams, req.params);
   await guarded(res, async () => {
     res.json(AcceptTeamTransferResponse.parse(await acceptTransfer(id, currentUserId(req))));
   });
@@ -264,14 +270,14 @@ router.post("/team-instances/:id/transfer/accept", orgGuard("team", "accept_tran
 
 // Pausa e ripresa: l'admin o chi la guida (stessa azione della chiusura), senza chiudere la squadra
 router.post("/team-instances/:id/pause", orgGuard("team", "close"), async (req, res) => {
-  const { id } = parseRequest(CloseTeamInstanceParams, req.params);
+  const { id } = parseRequest(PauseTeamInstanceParams, req.params);
   await guarded(res, async () => {
     res.json(PauseTeamInstanceResponse.parse(await pauseInstance(id, currentUserId(req))));
   });
 });
 
 router.post("/team-instances/:id/resume", orgGuard("team", "close"), async (req, res) => {
-  const { id } = parseRequest(CloseTeamInstanceParams, req.params);
+  const { id } = parseRequest(ResumeTeamInstanceParams, req.params);
   await guarded(res, async () => {
     res.json(ResumeTeamInstanceResponse.parse(await resumeInstance(id)));
   });
@@ -392,7 +398,8 @@ const publicTurn = ({ costUsd, reasons, ...rest }: TeamTurnRow) => ({
   costUsd: toNumberOrNull(costUsd),
 });
 
-router.post("/team-instances/:id/activate", orgGuard("team", "edit"), async (req, res) => {
+// Attivare decide chi guida e paga: solo chi ha creato la bozza (l'admin la vede, la modifica e la chiude, ma non la attiva)
+router.post("/team-instances/:id/activate", orgGuard("team", "guide"), async (req, res) => {
   const { id } = parseRequest(ActivateTeamInstanceParams, req.params);
   await guarded(res, async () => {
     res.json(ActivateTeamInstanceResponse.parse(await activateInstance(currentUserId(req), id)));

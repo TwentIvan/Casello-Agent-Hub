@@ -12,6 +12,7 @@ import {
   teamInstancesTable,
   teamTurnStepsTable,
   teamTurnsTable,
+  usersTable,
   type InstanceRoleData,
 } from "@workspace/db";
 import { seedNodeTurnSetup, type NodeTurnSetup } from "../../../test/node-turn-fixture";
@@ -25,7 +26,8 @@ import { listEvents } from "./events";
 import { getPlan } from "./plan";
 import { TASK_MESSAGES, settleTaskExecutions } from "./task-runner";
 import { setOnTurnQueued } from "./turn-queue";
-import { LEAD_NODE_TIMEOUT_MS, activateInstance, pumpTurnInBackground, settleTurnExecutions } from "./turn-runner";
+import { LEAD_NODE_TIMEOUT_MS, TURN_MESSAGES, activateInstance, pumpTurnInBackground, settleTurnExecutions } from "./turn-runner";
+import { addMember, createOrg, removeMemberRow } from "../../../test/org-fixtures";
 
 // Capo con un modello Claude Code (nodo): il turno si delega al nodo dell'account. Il test fa da nodo finto (claimTurn,
 // chiamate agli strumenti dalla voce del registro come /mcp/turn, reportTurn); il ripiego usa un provider finto.
@@ -36,6 +38,7 @@ let fake: FakeProvider;
 let fallbackScript: FakeChatReply[];
 let restoreLoopback: () => void;
 let appId: number;
+let orgId: number;
 const savedKey = process.env["CASELLO_SECRET_KEY"];
 
 const text = (content: string): FakeChatReply => ({ content, toolCalls: [], usage: { prompt_tokens: 10, completion_tokens: 5 } });
@@ -67,7 +70,7 @@ const lead = (aiModelId: number): InstanceRoleData => ({
 async function seedTeam(): Promise<number> {
   const [row] = await db
     .insert(teamInstancesTable)
-    .values({ name: "Squadra WI", refAppId: appId, refType: "wi", refId: "1174", refTitle: "WI 1174", status: "draft", roles: [lead(setup.aiModelId)], createdBy: setup.userId })
+    .values({ name: "Squadra WI", refAppId: appId, refType: "wi", refId: "1174", refTitle: "WI 1174", status: "draft", roles: [lead(setup.aiModelId)], createdBy: setup.userId, organizationId: orgId })
     .returning();
   return row!.id;
 }
@@ -119,7 +122,10 @@ beforeEach(async () => {
   fake = await startFakeProvider({ chatReply: () => fallbackScript.shift() ?? text("fine turno") });
   await pool.query("TRUNCATE users, apps, ai_accounts, team_instances RESTART IDENTITY CASCADE");
   setup = await seedNodeTurnSetup("capo-nodo@example.com", "Mac di Ivan");
-  const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "https://hub.example" }).returning();
+  // Il proprietario del nodo è membro dell'organizzazione della squadra: i turni del capo vanno al suo Mac solo così
+  orgId = await createOrg();
+  await addMember(orgId, setup.userId, "member");
+  const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "https://hub.example", organizationId: orgId }).returning();
   appId = app!.id;
 });
 
@@ -192,6 +198,45 @@ describe("capo con Claude Code (nodo)", () => {
     await settleAll();
     const [turn] = await turns(id);
     expect(turn).toMatchObject({ status: "failed", error: NODE_TURN_MESSAGES.offline("Mac di Ivan") });
+  });
+
+  it("squadra ceduta: il turno non va al Mac del proprietario del modello; senza ripiego failed col messaggio fisso ed evento bloccato", async () => {
+    await markNodeReady();
+    const [other] = await db.insert(usersTable).values({ email: "nuova-guida@example.com" }).returning();
+    await addMember(orgId, other!.id, "member");
+    const id = await seedTeam();
+    // Attivata (o ceduta) a un altro membro: guida lui, il modello del capo resta quello Claude Code del primo
+    await activateInstance(other!.id, id);
+    await settleAll();
+    const [turn] = await turns(id);
+    expect(turn).toMatchObject({ status: "failed", error: TURN_MESSAGES.nodeNotGuide });
+    expect(await db.select().from(nodeTurnsTable)).toHaveLength(0);
+    expect((await listEvents(id)).some((e) => e.type === "bloccato" && e.bulletin.includes(TURN_MESSAGES.nodeNotGuide))).toBe(true);
+  });
+
+  it("squadra ceduta con un ripiego cloud dell'account: il turno gira sul ripiego, non sul Mac", async () => {
+    await markNodeReady();
+    const fallbackId = await seedFallback();
+    fallbackScript.push(text("Turno col ripiego."));
+    const [other] = await db.insert(usersTable).values({ email: "nuova-guida@example.com" }).returning();
+    await addMember(orgId, other!.id, "member");
+    const id = await seedTeam();
+    await activateInstance(other!.id, id);
+    await settleAll();
+    const [turn] = await turns(id);
+    expect(turn).toMatchObject({ status: "done", aiModelId: fallbackId });
+    expect(await db.select().from(nodeTurnsTable)).toHaveLength(0);
+  });
+
+  it("proprietario del nodo uscito dall'organizzazione: il turno non va al suo Mac", async () => {
+    await markNodeReady();
+    const id = await seedTeam();
+    await removeMemberRow(orgId, setup.userId);
+    await activateInstance(setup.userId, id);
+    await settleAll();
+    const [turn] = await turns(id);
+    expect(turn).toMatchObject({ status: "failed", error: TURN_MESSAGES.nodeNotGuide });
+    expect(await db.select().from(nodeTurnsTable)).toHaveLength(0);
   });
 
   it("un compito assegnato al capo con il modello nodo fallisce col messaggio fisso", async () => {

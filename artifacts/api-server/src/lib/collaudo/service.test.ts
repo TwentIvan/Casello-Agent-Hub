@@ -17,7 +17,7 @@ import {
 import { ensureUser } from "../../../test/team-node-fixture";
 import { rejectAction } from "../actions/decide";
 import { enqueueReleaseItem } from "../actions/queue";
-import { closeInstance } from "../teams/instances";
+import { closeInstance, pauseInstance } from "../teams/instances";
 import { requireCollaudoToken } from "./auth";
 import { COLLAUDO_MESSAGES } from "./messages";
 import { report } from "./protocol";
@@ -350,6 +350,23 @@ describe("ciclo di vita del collaudo", () => {
     await db.insert(evolutionCyclesTable).values({ appId: paused.appId, status: "paused", monthlyBudgetUsd: "10", teamInstanceId: paused.instanceId });
     await sweepReleaseTests();
     expect((await testRow(p)).status).toBe("cancelled");
+  });
+
+  it("squadra in pausa: la pausa chiude il collaudo aperto, lo scheduler non avvia i suoi collaudi e il controllo periodico li chiude", async () => {
+    const open = await seedWork("pausa");
+    const id = (await requestReleaseTest(open.workId))!;
+    await pauseInstance(open.instanceId, userId);
+    expect((await testRow(id)).status).toBe("cancelled");
+
+    // Pausa scritta senza passare da pauseInstance: lo scheduler non lancia, il controllo periodico chiude
+    const quiet = await seedWork("pausa-quieta");
+    const q = (await requestReleaseTest(quiet.workId))!;
+    await db.update(teamInstancesTable).set({ pausedAt: new Date() }).where(eq(teamInstancesTable.id, quiet.instanceId));
+    await scheduleReleaseTests();
+    expect(dispatched).not.toContain(q);
+    expect((await testRow(q)).status).toBe("queued");
+    await sweepReleaseTests();
+    expect((await testRow(q)).status).toBe("cancelled");
   });
 
   it("senza COLLAUDO_REPO: saltato «non configurato»", async () => {

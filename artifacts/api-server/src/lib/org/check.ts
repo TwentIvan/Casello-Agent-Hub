@@ -22,8 +22,9 @@ export async function forbiddenMessage(actor: OrgActor, object: LoadedOrgObject,
     case "trigger":
       return action === "edit_secrets" ? ORG_MESSAGES.secretsSessionOnly : ORG_MESSAGES.forbidden;
     case "team": {
-      const guide = object.activatedBy ?? (object.status === "closed" ? object.createdBy : null);
-      if (object.status === "draft" || guide === null || guide === actor.userId) return ORG_MESSAGES.forbidden;
+      // Chi la guida: chi l'ha creata per una bozza, altrimenti chi l'ha attivata (o chi l'ha creata se chiusa senza attivarla)
+      const guide = object.status === "draft" ? object.createdBy : (object.activatedBy ?? (object.status === "closed" ? object.createdBy : null));
+      if (guide === null || guide === actor.userId) return ORG_MESSAGES.forbidden;
       if (action !== "edit" && action !== "guide") return ORG_MESSAGES.forbidden;
       // Chi la guida è della stessa organizzazione (la squadra è visibile all'attore)
       const [u] = await db.select({ name: usersTable.name, email: usersTable.email }).from(usersTable).where(eq(usersTable.id, guide));

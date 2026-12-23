@@ -21,6 +21,7 @@ import {
 } from "@workspace/db";
 import { ORG_MESSAGES } from "../lib/org/messages";
 import { errorHandler } from "../middlewares/error-handler";
+import { resetCatalogProposalLimit } from "../middlewares/rate-limit";
 
 // Cataloghi per organizzazione (spec organizzazioni §6.2, Task 6): elenchi e oggetti filtrati per organizzazione, scritture
 // solo dell'admin, proposte dei membri eseguite dal primo admin che approva. Sessioni finte per più utenti e il vero
@@ -165,6 +166,7 @@ let a: Awaited<ReturnType<typeof makeApp>>;
 let b: Awaited<ReturnType<typeof makeApp>>;
 
 beforeEach(async () => {
+  resetCatalogProposalLimit();
   orgA = await makeOrg("Alfa");
   orgB = await makeOrg("Beta");
   admin1 = await makeUser("admin1", orgA, "admin");
@@ -365,9 +367,9 @@ describe("proposte dei membri", () => {
     const res = await call(admin1, "POST", `/pending-actions/${item!.number}/approve`, {});
     expect(res.json.status).toBe("failed");
     expect(res.json.errorMessage).toBe(ORG_MESSAGES.proposalTargetGone);
-    // La voce dell'altro admin resta da decidere
+    // Il gruppo si è chiuso alla prenotazione: la voce dell'altro admin è decisa (il membro ripropone)
     const [other] = await db.select().from(pendingActionsTable).where(and(eq(pendingActionsTable.userId, admin2), eq(pendingActionsTable.kind, "catalog_change")));
-    expect(other!.status).toBe("pending");
+    expect(other!.status).toBe("rejected");
   });
 
   it("un admin che non lo è più non esegue la voce", async () => {
@@ -382,6 +384,53 @@ describe("proposte dei membri", () => {
     expect(res).toEqual({ status: 409, json: { error: ORG_MESSAGES.catalogAdminOnly } });
     const [agent] = await db.select().from(agentsTable).where(eq(agentsTable.id, a.agent.id));
     expect(agent!.name).not.toBe("x");
+  });
+
+  it("due admin che approvano insieme: una sola esecuzione, un solo oggetto creato", async () => {
+    const proposed = await call(member, "POST", "/catalog-proposals", {
+      method: "POST",
+      path: "/agents",
+      body: { appId: a.app.id, name: `Gemello ${tag}` },
+      summary: "Nuovo agente",
+    });
+    expect(proposed.status).toBe(201);
+    const items = await db.select().from(pendingActionsTable).where(and(eq(pendingActionsTable.organizationId, orgA), eq(pendingActionsTable.kind, "catalog_change")));
+    const byAdmin = (u: number) => items.find((i) => i.userId === u)!.number;
+    const [r1, r2] = await Promise.all([
+      call(admin1, "POST", `/pending-actions/${byAdmin(admin1)}/approve`, {}),
+      call(admin2, "POST", `/pending-actions/${byAdmin(admin2)}/approve`, {}),
+    ]);
+    expect([r1.status, r2.status].sort()).toEqual([200, 409]);
+    const created = await db.select().from(agentsTable).where(eq(agentsTable.name, `Gemello ${tag}`));
+    expect(created).toHaveLength(1);
+    const after = await db.select().from(pendingActionsTable).where(inArray(pendingActionsTable.id, items.map((i) => i.id)));
+    expect(after.map((i) => i.status).sort()).toEqual(["done", "rejected"]);
+  });
+
+  it("limiti: 10 proposte al minuto per utente, al più 10 proposte aperte per autore", async () => {
+    resetCatalogProposalLimit();
+    const propose = (n: number) =>
+      call(member, "POST", "/catalog-proposals", { method: "PATCH", path: `/agents/${a.agent.id}`, body: { name: `N${n}` }, summary: `Proposta ${n}` });
+    for (let i = 0; i < 10; i++) expect((await propose(i)).status).toBe(201);
+    // Undicesima nel minuto: limite di frequenza
+    const tooFast = await propose(10);
+    expect(tooFast).toEqual({ status: 429, json: { error: "Troppe richieste: riprova tra poco" } });
+    // Nuovo minuto: dieci proposte ancora in attesa → 409
+    resetCatalogProposalLimit();
+    expect(await propose(11)).toEqual({ status: 409, json: { error: ORG_MESSAGES.proposalTooManyOpen(10) } });
+    // Un admin ne decide una (rifiuto: l'altra voce del gruppo resta aperta), l'altro anche: il gruppo si chiude e si ripropone
+    const [first] = await db
+      .select()
+      .from(pendingActionsTable)
+      .where(and(eq(pendingActionsTable.userId, admin1), eq(pendingActionsTable.kind, "catalog_change")))
+      .orderBy(pendingActionsTable.id)
+      .limit(1);
+    const group = (first!.argsPublic as { proposalGroup: string }).proposalGroup;
+    for (const item of await db.select().from(pendingActionsTable).where(sql`${pendingActionsTable.argsPublic} ->> 'proposalGroup' = ${group}`)) {
+      expect((await call(item.userId, "POST", `/pending-actions/${item.number}/reject`, {})).status).toBe(200);
+    }
+    expect((await propose(12)).status).toBe(201);
+    resetCatalogProposalLimit();
   });
 
   it("il token agent (Barbara) di un admin non scrive nei cataloghi: propone", async () => {

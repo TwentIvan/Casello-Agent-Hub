@@ -3,6 +3,7 @@ import { ProposeCatalogChangeBody, ProposeCatalogChangeResponse } from "@workspa
 import { proposeCatalogChange } from "../lib/org/catalog-proposals";
 import { actorFor } from "../lib/org/scope";
 import { parseRequest } from "../middlewares/error-handler";
+import { catalogProposalRateLimit } from "../middlewares/rate-limit";
 
 // «Proponi una modifica» (spec organizzazioni §6.2 e §6.5): un membro, o il token `agent` di Barbara, propone agli admin
 // una scrittura su un catalogo. Nessun oggetto nel percorso: l'oggetto della proposta (nel percorso proposto) lo
@@ -11,7 +12,8 @@ import { parseRequest } from "../middlewares/error-handler";
 export function createCatalogProposalsRouter(): IRouter {
   const router: IRouter = Router();
 
-  router.post("/catalog-proposals", async (req, res) => {
+  // 10 proposte al minuto per utente: ognuna accoda una voce a ogni admin
+  router.post("/catalog-proposals", catalogProposalRateLimit, async (req, res) => {
     const body = parseRequest(ProposeCatalogChangeBody, req.body);
     // Il token `agent` vale come un membro sui cataloghi, anche se l'utente è admin
     const actor = actorFor(req, "app", "edit");

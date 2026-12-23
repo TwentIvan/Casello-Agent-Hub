@@ -32,6 +32,8 @@ export const ORG_MESSAGES = {
   proposalDecidedElsewhere: "proposta già decisa da un altro admin",
   proposalNotExecutable: "proposta non più eseguibile",
   proposalDone: (status: number) => `modifica eseguita (HTTP ${status})`,
+  proposalTooManyOpen: (n: number) => `hai già ${n} proposte in attesa di decisione: aspetta che gli admin decidano`,
+  proposalNoAdmin: "l'organizzazione non ha un admin che possa decidere la proposta",
   // Oggetto inesistente, di un'altra organizzazione o non visibile all'attore: stessa risposta (404), mai il nome
   notFound: {
     app: "App non trovata",

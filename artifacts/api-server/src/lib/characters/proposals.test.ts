@@ -21,6 +21,7 @@ import {
   teamTemplateVersionsTable,
   teamTemplatesTable,
   usersTable,
+  organizationMembersTable,
   type InsertAppTool,
 } from "@workspace/db";
 import { encryptSecret } from "../secrets";
@@ -38,6 +39,7 @@ import { subjectHash } from "./subjects/hash";
 import { decideCharacterProposal } from "./proposals";
 import type { Character, ProposalKind, SubjectType } from "./types";
 import { createOrgWithMember } from "../../../test/org-fixtures";
+import { ORG_MESSAGES } from "../org/messages";
 
 // Gli utenti non ripartono da 1 (TRUNCATE senza RESTART IDENTITY): il limite delle decisioni sulla coda è in memoria
 // per id utente, così ogni test ha un contatore nuovo.
@@ -210,6 +212,40 @@ describe("accettare applica e marca accepted", () => {
     await expect(decideCharacterProposal(userId, id, "accept")).rejects.toMatchObject({ status: 400, message: "lo strumento non può essere usato da un innesco" });
     expect(await status(id)).toBe("pending");
     expect(await db.select().from(agentTriggersTable)).toHaveLength(0);
+  });
+
+  it("organizzazione: innesco (404, in attesa) e prompt (stale) sull'agente di un'altra organizzazione, nessuna scrittura", async () => {
+    const other = (await createOrgWithMember("admin")).organizationId;
+    const [foreignApp] = await db.insert(appsTable).values({ name: "Altrui", slug: "altrui", baseUrl: "http://altrui.example", organizationId: other }).returning();
+    const [foreign] = await db.insert(agentsTable).values({ appId: foreignApp!.id, name: "Altrui", role: "area", systemPrompt: "Suo" }).returning();
+    const [foreignTool] = await db
+      .insert(appToolsTable)
+      .values({ appId: foreignApp!.id, name: "leggi", kind: "http", identity: "service", level: "L0", status: "active", paramsSchema: SCHEMA, definition: { method: "GET", path: "/x", paramLocations: {} } } as InsertAppTool)
+      .returning();
+    const trigger = await lucius("agent", String(foreign!.id), "agent_trigger_create", {
+      agentId: foreign!.id,
+      name: "Intruso",
+      toolId: foreignTool!.id,
+      itemsPath: "items",
+      idField: "id",
+    });
+    await expect(decideCharacterProposal(userId, trigger, "accept")).rejects.toMatchObject({ status: 404, message: ORG_MESSAGES.notFound.agent });
+    expect(await status(trigger)).toBe("pending");
+    expect(await db.select().from(agentTriggersTable)).toHaveLength(0);
+    // Scheda di catalogo: come un oggetto sparito (stale), nessuna scrittura
+    const prompt = await lucius("agent", String(foreign!.id), "agent_prompt", { systemPrompt: "Mio" });
+    await expect(decideCharacterProposal(userId, prompt, "accept")).rejects.toMatchObject({ status: 409 });
+    expect(await status(prompt)).toBe("stale");
+    expect((await db.select().from(agentsTable).where(eq(agentsTable.id, foreign!.id)))[0]!.systemPrompt).toBe("Suo");
+  });
+
+  it("organizzazione: un membro crea l'innesco (è suo) ma non accetta le schede dei cataloghi", async () => {
+    await db.update(organizationMembersTable).set({ role: "member" }).where(eq(organizationMembersTable.userId, userId));
+    const payload = { agentId, name: "Mio", toolId: toolA, itemsPath: "items", idField: "id" };
+    const trigger = await lucius("agent", String(agentId), "agent_trigger_create", payload);
+    expect((await decideCharacterProposal(userId, trigger, "accept")).status).toBe("accepted");
+    const prompt = await lucius("agent", String(agentId), "agent_prompt", { systemPrompt: "Nuovo" });
+    await expect(decideCharacterProposal(userId, prompt, "accept")).rejects.toMatchObject({ status: 403, message: ORG_MESSAGES.catalogAdminOnly });
   });
 
   it("accept_skill_create", async () => {

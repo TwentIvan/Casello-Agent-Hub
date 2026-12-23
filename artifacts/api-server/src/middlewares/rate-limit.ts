@@ -561,3 +561,13 @@ export function resetTestRelightLimit(): void {
 
 // Runner di collaudo: scambio del codice monouso, 10 al minuto per IP (route pubblica)
 export const collaudoClaimRateLimit = rateLimit({ limit: 10, windowMs: 60_000 });
+
+// Proposte di modifica dei cataloghi (ognuna accoda una voce a ogni admin dell'organizzazione): 10 al minuto per utente,
+// così un membro o il token di Barbara non riempiono le code degli admin.
+const catalogProposalCounter = fixedWindowCounter({ limit: 10, windowMs: 60_000 });
+export const catalogProposalRateLimit = middlewareFor(catalogProposalCounter, byUser);
+
+/** Solo per i test: azzera il limite delle proposte sui cataloghi. */
+export function resetCatalogProposalLimit(): void {
+  catalogProposalCounter.reset();
+}

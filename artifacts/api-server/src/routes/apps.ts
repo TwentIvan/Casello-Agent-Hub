@@ -339,6 +339,8 @@ export const APP_SECRET_FIELDS = [
   "sourceToken",
   "sourceRepo",
   "sourceInstallationId",
+  // Lasciare la sorgente github azzera repository e installazione
+  "sourceType",
 ] as const;
 
 const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);

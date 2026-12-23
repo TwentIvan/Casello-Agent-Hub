@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { agentsTable, appsTable, db, organizationMembersTable, pendingActionsTable, usersTable, type PendingActionRow } from "@workspace/db";
 import { enqueueCatalogChangeItem, TOO_MANY_PENDING_MESSAGE } from "../actions/queue";
 import type { DecideResult } from "../actions/decide";
@@ -20,7 +20,7 @@ import type { OrgActor, OrgObject } from "./types";
 // «Da confermare» per ciascun admin dell'organizzazione. Il primo admin che approva la esegue: la stessa funzione di
 // servizio della route (mai una richiesta HTTP interna), con lui come attore e con la validazione della route rifatta;
 // le voci degli altri admin si chiudono. Si propongono solo le route di catalogo con azione `edit` elencate qui sotto;
-// le altre route `edit` dei cataloghi stanno in NOT_PROPOSABLE con il motivo. test/org-catalog-proposals-routes.test.ts
+// le altre route `edit` dei cataloghi stanno in NOT_PROPOSABLE con il motivo. src/lib/org/catalog-proposals.test.ts
 // confronta i due elenchi con i middleware `guarded` montati sulle route.
 
 type Method = "POST" | "PUT" | "PATCH" | "DELETE";
@@ -239,6 +239,9 @@ function validationError(route: CatalogProposalRoute, ctx: CatalogCtx): string |
 
 // ── Proposta ────────────────────────────────────────────────────────────────
 
+/** Gruppi di proposte ancora aperti (con almeno una voce in attesa) per autore nell'organizzazione. */
+export const MAX_OPEN_PROPOSALS = 10;
+
 export interface ProposeInput {
   method: string;
   path: string;
@@ -285,6 +288,20 @@ export async function proposeCatalogChange(
     if (denied) return fail(403, denied);
   }
 
+  // Al più MAX_OPEN_PROPOSALS gruppi aperti (con almeno una voce in attesa) per autore: le proposte riempiono le code degli admin
+  const [open] = await db
+    .select({ n: sql<number>`count(distinct ${pendingActionsTable.argsPublic} ->> 'proposalGroup')::int` })
+    .from(pendingActionsTable)
+    .where(
+      and(
+        eq(pendingActionsTable.kind, "catalog_change"),
+        eq(pendingActionsTable.status, "pending"),
+        eq(pendingActionsTable.organizationId, actor.organizationId),
+        sql`(${pendingActionsTable.argsPublic} -> 'proposedBy' ->> 'userId') = ${String(actor.userId)}`,
+      ),
+    );
+  if (Number(open?.n ?? 0) >= MAX_OPEN_PROPOSALS) return fail(409, ORG_MESSAGES.proposalTooManyOpen(MAX_OPEN_PROPOSALS));
+
   const admins = await db
     .select({ userId: organizationMembersTable.userId })
     .from(organizationMembersTable)
@@ -310,6 +327,7 @@ export async function proposeCatalogChange(
     }
     return out;
   });
+  if (admins.length === 0) return fail(409, ORG_MESSAGES.proposalNoAdmin);
   if (numbers.length === 0) return fail(409, TOO_MANY_PENDING_MESSAGE);
   logger.info({ organizationId: actor.organizationId, proposedBy: actor.userId, admins: numbers.length }, "Proposta di modifica del catalogo in coda");
   return { ok: true, numbers, proposalGroup };
@@ -325,12 +343,14 @@ async function finishAction(id: number, set: { status: "done" | "failed"; result
 }
 
 /**
- * Approvazione di una voce `catalog_change` da parte del suo admin (`approveAction`): l'admin deve esserlo ancora; la voce
- * passa a `executing` una volta sola; poi oggetto, permesso, validazione e assenza di segreti si ricontrollano con l'admin
- * come attore e la modifica si esegue con la funzione di servizio della route. Un oggetto sparito o di un'altra
- * organizzazione chiude la voce `failed` col messaggio fisso. A modifica riuscita le voci dello stesso gruppo ancora in
- * attesa (degli altri admin) si chiudono come decise altrove. `channel` = canale da cui l'admin approva (le regole delle
- * route che distinguono la console dai token valgono anche qui).
+ * Approvazione di una voce `catalog_change` da parte del suo admin (`approveAction`): l'admin deve esserlo ancora. La
+ * prenotazione vale per tutto il gruppo, in una transazione: le voci del gruppo si bloccano (FOR UPDATE, per id), la propria
+ * passa a `executing` solo se è ancora `pending` e le gemelle ancora in attesa (degli altri admin) diventano `rejected`
+ * «proposta già decisa da un altro admin» PRIMA dell'esecuzione: due admin che approvano insieme non eseguono due volte (il
+ * secondo riceve 409). Poi oggetto, permesso, validazione e assenza di segreti si ricontrollano con l'admin come attore e la
+ * modifica si esegue con la funzione di servizio della route; un oggetto sparito o di un'altra organizzazione chiude la voce
+ * `failed` col messaggio fisso (il gruppo resta chiuso: il membro ripropone). `channel` = canale da cui l'admin approva (le
+ * regole delle route che distinguono la console dai token valgono anche qui).
  */
 export async function approveCatalogChange(
   userId: number,
@@ -339,12 +359,7 @@ export async function approveCatalogChange(
 ): Promise<DecideResult> {
   const organizationId = action.organizationId;
   if (organizationId === null || (await membership(userId, organizationId)) !== "admin") return failDecide(409, ORG_MESSAGES.catalogAdminOnly);
-  const [claimed] = await db
-    .update(pendingActionsTable)
-    .set({ status: "executing", decidedBy: userId, decidedAt: new Date() })
-    .where(and(eq(pendingActionsTable.id, action.id), eq(pendingActionsTable.status, "pending")))
-    .returning();
-  if (!claimed) return failDecide(409, "azione già decisa");
+  if (!(await claimGroup(userId, action))) return failDecide(409, "azione già decisa");
   const admin: OrgActor = { userId, organizationId, role: "admin", channel };
   let result: CatalogResult;
   try {
@@ -366,11 +381,9 @@ export async function approveCatalogChange(
     return closeWith(action.id, "failed", "errore interno nell'esecuzione dell'azione");
   }
   const okResult = result.status >= 200 && result.status < 300;
-  const out = okResult
-    ? await closeWith(action.id, "done", ORG_MESSAGES.proposalDone(result.status))
-    : await closeWith(action.id, "failed", resultError(result) ?? `HTTP ${result.status}`);
-  if (okResult) await closeSiblings(action);
-  return out;
+  return okResult
+    ? closeWith(action.id, "done", ORG_MESSAGES.proposalDone(result.status))
+    : closeWith(action.id, "failed", resultError(result) ?? `HTTP ${result.status}`);
 }
 
 async function closeWith(id: number, status: "done" | "failed", text: string): Promise<DecideResult> {
@@ -378,19 +391,37 @@ async function closeWith(id: number, status: "done" | "failed", text: string): P
   return row ? { ok: true, action: row } : failDecide(404, "azione non trovata");
 }
 
-/** Le voci dello stesso gruppo degli altri admin, ancora in attesa, si chiudono come già decise. */
-async function closeSiblings(action: PendingActionRow): Promise<void> {
+/**
+ * Prenotazione del gruppo della voce in una transazione: blocca le voci del gruppo in ordine di id, porta la propria da
+ * `pending` a `executing` e le gemelle ancora `pending` a `rejected` (decise altrove). False se la propria non era più in
+ * attesa (già approvata, rifiutata o chiusa da un altro admin che ha approvato prima).
+ */
+async function claimGroup(userId: number, action: PendingActionRow): Promise<boolean> {
   const group = (action.argsPublic as { proposalGroup?: unknown } | null)?.proposalGroup;
-  if (typeof group !== "string") return;
-  await db
-    .update(pendingActionsTable)
-    .set({ status: "rejected", decidedAt: new Date(), decisionNote: ORG_MESSAGES.proposalDecidedElsewhere })
-    .where(
-      and(
-        eq(pendingActionsTable.kind, "catalog_change"),
-        eq(pendingActionsTable.status, "pending"),
-        ne(pendingActionsTable.id, action.id),
-        sql`${pendingActionsTable.argsPublic} ->> 'proposalGroup' = ${group}`,
-      ),
-    );
+  return db.transaction(async (tx) => {
+    const inGroup =
+      typeof group === "string"
+        ? and(eq(pendingActionsTable.kind, "catalog_change"), sql`${pendingActionsTable.argsPublic} ->> 'proposalGroup' = ${group}`)
+        : eq(pendingActionsTable.id, action.id);
+    const rows = await tx
+      .select({ id: pendingActionsTable.id, status: pendingActionsTable.status })
+      .from(pendingActionsTable)
+      .where(inGroup)
+      .orderBy(asc(pendingActionsTable.id))
+      .for("update");
+    if (rows.find((r) => r.id === action.id)?.status !== "pending") return false;
+    const now = new Date();
+    await tx
+      .update(pendingActionsTable)
+      .set({ status: "executing", decidedBy: userId, decidedAt: now })
+      .where(and(eq(pendingActionsTable.id, action.id), eq(pendingActionsTable.status, "pending")));
+    const siblings = rows.filter((r) => r.id !== action.id && r.status === "pending").map((r) => r.id);
+    if (siblings.length > 0) {
+      await tx
+        .update(pendingActionsTable)
+        .set({ status: "rejected", decidedAt: now, decisionNote: ORG_MESSAGES.proposalDecidedElsewhere })
+        .where(and(inArray(pendingActionsTable.id, siblings), eq(pendingActionsTable.status, "pending")));
+    }
+    return true;
+  });
 }

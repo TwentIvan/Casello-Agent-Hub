@@ -249,20 +249,24 @@ async function acceptLucius(
 
   const stale = (): Promise<never> => markStale(proposal.id, CHARACTER_MESSAGES.staleObject);
 
-  if (kind === "agent_trigger_create") return acceptTriggerCreate(userId, proposal, subjectId);
-
-  // Le schede di Lucius scrivono nei cataloghi dell'organizzazione: solo l'admin le accetta (spec organizzazioni §6.2), e
-  // l'oggetto deve essere dell'organizzazione (altrimenti vale come sparito)
-  if ((await membership(userId, organizationId)) !== "admin") throw new CharacterError(403, ORG_MESSAGES.catalogAdminOnly);
-  if (target && target.type !== "skill") {
-    const found = await loadOrgObject(target.type === "agent" ? "agent" : "team_template", Number(target.id));
-    if (found?.organizationId !== organizationId) await stale();
+  // Prima di ogni scrittura: l'oggetto della scheda (agente, modello, App dell'agente nuovo) deve essere dell'organizzazione di
+  // chi accetta, che deve esserne membro. Un oggetto di un'altra organizzazione vale come inesistente: come un oggetto sparito
+  // (scheda `stale` per le schede dei cataloghi, 404 con la scheda in attesa per l'innesco). Vale anche per l'innesco: su un
+  // agente di un'altra organizzazione userebbe a ogni giro il segreto di servizio di quell'App.
+  const role = await membership(userId, organizationId);
+  const inOrg = async (type: "agent" | "team_template" | "app", id: unknown): Promise<boolean> => {
+    const found = typeof id === "number" || (typeof id === "string" && /^\d{1,10}$/.test(id)) ? await loadOrgObject(type, Number(id)) : null;
+    return role !== null && found?.organizationId === organizationId;
+  };
+  if (kind === "agent_trigger_create") {
+    if (!(await inOrg("agent", subjectId))) throw new CharacterError(404, ORG_MESSAGES.notFound.agent);
+    // Gli inneschi sono di chi li crea (spec §6.2): ogni membro li crea sugli agenti dell'organizzazione
+    return acceptTriggerCreate(userId, proposal, subjectId);
   }
-  if (kind === "agent_create") {
-    const appId = (proposal.payload as { appId?: unknown } | null)?.appId;
-    const app = typeof appId === "number" ? await loadOrgObject("app", appId) : null;
-    if (app?.organizationId !== organizationId) await stale();
-  }
+  if (target && target.type !== "skill" && !(await inOrg(target.type === "agent" ? "agent" : "team_template", target.id))) await stale();
+  if (kind === "agent_create" && !(await inOrg("app", (proposal.payload as { appId?: unknown } | null)?.appId))) await stale();
+  // Le schede di Lucius scrivono nei cataloghi dell'organizzazione: solo l'admin le accetta (spec organizzazioni §6.2)
+  if (role !== "admin") throw new CharacterError(403, ORG_MESSAGES.catalogAdminOnly);
 
   // Prima verifica dal pool: un oggetto già cambiato non merita le validazioni
   if (target && (await subjectHash(target.type, target.id)) !== proposal.targetHash) await stale();

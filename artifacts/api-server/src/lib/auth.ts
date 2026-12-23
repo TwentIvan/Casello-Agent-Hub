@@ -19,7 +19,15 @@ import { tokenRateLimit } from "../middlewares/rate-limit";
 import { FOREIGN_ORIGIN_MESSAGE, isForeignWrite } from "./request-origin";
 import { TOKEN_MESSAGES, authenticateApiToken, bearerToken, type TokenScope } from "./api-tokens";
 import { IdentityConflictError, ensureUserByEmail, listIdentities } from "./users";
-import { LoginDeniedError, admitLogin, canEnter, chooseCurrentOrganization, ensureDevMembership } from "./org/membership";
+import {
+  CAN_ENTER_CACHE_MS,
+  LoginDeniedError,
+  admitLogin,
+  canEnterCached,
+  chooseCurrentOrganization,
+  ensureDevMembership,
+  resetCanEnterCache,
+} from "./org/membership";
 
 export interface SessionUser {
   email: string;
@@ -87,8 +95,8 @@ const isProduction = process.env.NODE_ENV === "production";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** Durata assoluta di una sessione dal login: oltre serve un nuovo login, anche se il cookie si rinnova a ogni richiesta. */
 export const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
-/** Per quanto si tiene in memoria l'esito di `canEnter` per un utente con la sessione. */
-export const SESSION_ALLOWED_CACHE_MS = 60_000;
+/** Per quanto si tiene in memoria l'esito di `canEnter` per un utente (sessioni e token: stessa cache, org/membership.ts). */
+export const SESSION_ALLOWED_CACHE_MS = CAN_ENTER_CACHE_MS;
 
 /** Messaggi fissi delle sessioni rifiutate (401). */
 export const SESSION_MESSAGES = {
@@ -97,27 +105,18 @@ export const SESSION_MESSAGES = {
   notAllowed: "account non più abilitato: chiedi l'accesso all'amministratore",
 } as const;
 
-// Esito di canEnter per utente: si rilegge dal DB al più una volta ogni SESSION_ALLOWED_CACHE_MS
-const sessionAllowedCache = new Map<number, { allowed: boolean; checkedAt: number }>();
-const SESSION_ALLOWED_CACHE_MAX = 1_000;
-
-/** Solo per i test: svuota la cache degli utenti ammessi. */
+/** Solo per i test: svuota la cache degli utenti ammessi (la stessa dei token). */
 export function resetSessionAllowedCache(): void {
-  sessionAllowedCache.clear();
+  resetCanEnterCache();
 }
 
 /**
  * L'utente della sessione può ancora entrare (`canEnter`: membro di un'organizzazione, amministratore della piattaforma o
- * chiave d'emergenza ALLOWED_EMAILS su una sua email, anche di un'identità collegata); un utente eliminato no.
+ * chiave d'emergenza ALLOWED_EMAILS su una sua email, anche di un'identità collegata); un utente eliminato no. Esito in cache
+ * per CAN_ENTER_CACHE_MS (`canEnterCached`).
  */
-async function sessionUserAllowed(userId: number): Promise<boolean> {
-  const now = Date.now();
-  const cached = sessionAllowedCache.get(userId);
-  if (cached && now - cached.checkedAt < SESSION_ALLOWED_CACHE_MS) return cached.allowed;
-  const allowed = await canEnter(userId);
-  if (sessionAllowedCache.size >= SESSION_ALLOWED_CACHE_MAX) sessionAllowedCache.clear();
-  sessionAllowedCache.set(userId, { allowed, checkedAt: now });
-  return allowed;
+function sessionUserAllowed(userId: number): Promise<boolean> {
+  return canEnterCached(userId);
 }
 const DEV_USER: SessionUser = { email: "dev@localhost", name: "Sviluppo locale", picture: null };
 

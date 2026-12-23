@@ -508,7 +508,7 @@ export const ListOrganizationMembersResponse = zod.array(ListOrganizationMembers
 
 
 /**
- * Solo l'admin. Se esiste un utente di Botcave con quell'email entra subito; altrimenti si crea (o rinnova) un invito di 7 giorni, accettato al suo primo accesso. Solo con il login.
+ * Solo l'admin. Crea (o rinnova) sempre un invito di 7 giorni, anche se l'email ha già un account: l'utente entra accettandolo al login o rileggendo le sue organizzazioni. La risposta ha sempre `member: null` e non dice se l'account esiste. Solo con il login.
  * @summary Aggiunge un membro all'organizzazione attiva
  */
 export const addOrganizationMemberBodyEmailMin = 3;
@@ -538,7 +538,7 @@ export const AddOrganizationMemberResponse = zod.object({
   "expired": zod.boolean(),
   "createdAt": zod.coerce.date()
 }),zod.null()])
-}).describe('Esattamente uno dei due campi è valorizzato')
+}).describe('Oggi `member` è sempre null (si invita sempre); il campo resta per un\'aggiunta diretta futura')
 
 
 /**
@@ -639,7 +639,7 @@ export const ListPlatformOrganizationsResponse = zod.array(ListPlatformOrganizat
 
 
 /**
- * Solo gli amministratori della piattaforma (per gli altri 404). L'admin entra subito se ha già un account Botcave, altrimenti riceve un invito di 7 giorni. 409 se lo slug è già usato.
+ * Solo gli amministratori della piattaforma (per gli altri 404). Il primo admin riceve sempre un invito admin di 7 giorni (anche se ha già un account: lo accetta al login o rileggendo le sue organizzazioni). Nome di 1..80 caratteri dopo aver tolto gli spazi ai bordi (altrimenti 400). 409 se lo slug è già usato.
  * @summary Crea un'organizzazione con il suo primo admin
  */
 export const createPlatformOrganizationBodyNameMax = 80;
@@ -664,7 +664,7 @@ export const CreatePlatformOrganizationResponse = zod.object({
   "memberCount": zod.number(),
   "createdAt": zod.coerce.date()
 }),
-  "adminInvited": zod.boolean().describe('Vero se il primo admin non aveva un account e ha ricevuto un invito')
+  "inviteId": zod.number().describe('Invito admin del primo admin (accettato al suo login, anche se ha già un account)')
 })
 
 
@@ -711,6 +711,17 @@ export const AddPlatformAdminResponse = zod.object({
   "expiresAt": zod.coerce.date().nullable().describe('Null per gli inviti senza scadenza (semina da ALLOWED_EMAILS)')
 }))
 })
+
+
+/**
+ * Solo gli amministratori della piattaforma (per gli altri 404). 404 se l'invito non è aperto. Non toglie nessun amministratore.
+ * @summary Revoca un invito ad amministratore della piattaforma
+ */
+export const RevokePlatformAdminInviteParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const RevokePlatformAdminInviteResponse = zod.void()
 
 
 /**

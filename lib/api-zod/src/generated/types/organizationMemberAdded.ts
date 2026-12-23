@@ -9,7 +9,7 @@ import type { OrganizationInvite } from './organizationInvite';
 import type { OrganizationMember } from './organizationMember';
 
 /**
- * Esattamente uno dei due campi è valorizzato
+ * Oggi `member` è sempre null (si invita sempre); il campo resta per un'aggiunta diretta futura
  */
 export interface OrganizationMemberAdded {
   member: OrganizationMember | null;

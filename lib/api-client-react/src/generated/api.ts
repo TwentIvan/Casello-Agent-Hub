@@ -2128,7 +2128,7 @@ export const getAddOrganizationMemberUrl = () => {
 }
 
 /**
- * Solo l'admin. Se esiste un utente di Botcave con quell'email entra subito; altrimenti si crea (o rinnova) un invito di 7 giorni, accettato al suo primo accesso. Solo con il login.
+ * Solo l'admin. Crea (o rinnova) sempre un invito di 7 giorni, anche se l'email ha già un account: l'utente entra accettandolo al login o rileggendo le sue organizzazioni. La risposta ha sempre `member: null` e non dice se l'account esiste. Solo con il login.
  * @summary Aggiunge un membro all'organizzazione attiva
  */
 export const addOrganizationMember = async (organizationMemberAdd: OrganizationMemberAdd, options?: RequestInit): Promise<OrganizationMemberAdded> => {
@@ -2640,7 +2640,7 @@ export const getCreatePlatformOrganizationUrl = () => {
 }
 
 /**
- * Solo gli amministratori della piattaforma (per gli altri 404). L'admin entra subito se ha già un account Botcave, altrimenti riceve un invito di 7 giorni. 409 se lo slug è già usato.
+ * Solo gli amministratori della piattaforma (per gli altri 404). Il primo admin riceve sempre un invito admin di 7 giorni (anche se ha già un account: lo accetta al login o rileggendo le sue organizzazioni). Nome di 1..80 caratteri dopo aver tolto gli spazi ai bordi (altrimenti 400). 409 se lo slug è già usato.
  * @summary Crea un'organizzazione con il suo primo admin
  */
 export const createPlatformOrganization = async (platformOrganizationCreate: PlatformOrganizationCreate, options?: RequestInit): Promise<PlatformOrganizationCreated> => {
@@ -2849,6 +2849,77 @@ export const useAddPlatformAdmin = <TError = ErrorType<BadRequestResponse | Unau
         TContext
       > => {
       return useMutation(getAddPlatformAdminMutationOptions(options));
+    }
+
+export const getRevokePlatformAdminInviteUrl = (id: number,) => {
+
+
+
+
+  return `/api/platform/admins/invites/${id}`
+}
+
+/**
+ * Solo gli amministratori della piattaforma (per gli altri 404). 404 se l'invito non è aperto. Non toglie nessun amministratore.
+ * @summary Revoca un invito ad amministratore della piattaforma
+ */
+export const revokePlatformAdminInvite = async (id: number, options?: RequestInit): Promise<void> => {
+
+  return customFetch<void>(getRevokePlatformAdminInviteUrl(id),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+export const getRevokePlatformAdminInviteMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revokePlatformAdminInvite>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof revokePlatformAdminInvite>>, TError,{id: number}, TContext> => {
+
+const mutationKey = ['revokePlatformAdminInvite'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof revokePlatformAdminInvite>>, {id: number}> = (props) => {
+          const {id} = props ?? {};
+
+          return  revokePlatformAdminInvite(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RevokePlatformAdminInviteMutationResult = NonNullable<Awaited<ReturnType<typeof revokePlatformAdminInvite>>>
+
+    export type RevokePlatformAdminInviteMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
+
+    /**
+ * @summary Revoca un invito ad amministratore della piattaforma
+ */
+export const useRevokePlatformAdminInvite = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revokePlatformAdminInvite>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof revokePlatformAdminInvite>>,
+        TError,
+        {id: number},
+        TContext
+      > => {
+      return useMutation(getRevokePlatformAdminInviteMutationOptions(options));
     }
 
 export const getRemovePlatformAdminUrl = (userId: number,) => {

@@ -82,9 +82,11 @@ if (!migrationsDisabled()) {
 }
 
 // Amministratori della piattaforma da ALLOWED_EMAILS (spec organizzazioni §5): promossi se esistono, altrimenti invitati senza
-// scadenza; non toglie mai nessuno. Un errore non ferma l'avvio (la chiave d'emergenza vale comunque al login).
+// scadenza; gli inviti della semina per email tolte dalla variabile si revocano; non toglie mai nessun amministratore.
+// Un errore non ferma l'avvio (la chiave d'emergenza vale comunque al login).
 try {
-  await seedPlatformAdmins(allowedEmailsFromEnv());
+  const { revokedInvites } = await seedPlatformAdmins(allowedEmailsFromEnv());
+  if (revokedInvites > 0) logger.info({ count: revokedInvites }, "Inviti della semina revocati: email non più in ALLOWED_EMAILS");
 } catch (err) {
   logger.error({ errName: err instanceof Error ? err.name : "unknown" }, "Semina degli amministratori della piattaforma non riuscita");
 }

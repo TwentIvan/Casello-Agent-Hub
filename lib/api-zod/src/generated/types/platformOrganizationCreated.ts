@@ -9,6 +9,6 @@ import type { PlatformOrganization } from './platformOrganization';
 
 export interface PlatformOrganizationCreated {
   organization: PlatformOrganization;
-  /** Vero se il primo admin non aveva un account e ha ricevuto un invito */
-  adminInvited: boolean;
+  /** Invito admin del primo admin (accettato al suo login, anche se ha già un account) */
+  inviteId: number;
 }

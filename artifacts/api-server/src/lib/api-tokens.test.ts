@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { db, pool, apiTokensTable, usersTable } from "@workspace/db";
 import { ApiTokenInputError, type TokenScope, authenticateApiToken, createApiToken, listApiTokens, revokeApiToken } from "./api-tokens";
+import { resetCanEnterCache } from "./org/enter-cache";
 
 // Token personali sul Postgres di prova (PGlite del global setup)
 
@@ -11,6 +12,8 @@ const DAY = 86_400_000;
 let userId: number;
 
 beforeEach(async () => {
+  // Gli id degli utenti ripartono da 1 a ogni test: l'esito di canEnter in cache non deve passare da un test all'altro
+  resetCanEnterCache();
   process.env.ALLOWED_EMAILS = "ivan@example.com";
   await pool.query("TRUNCATE users RESTART IDENTITY CASCADE");
   const [user] = await db.insert(usersTable).values({ email: "ivan@example.com" }).returning();
@@ -109,6 +112,8 @@ describe("authenticateApiToken", () => {
   it("null se l'email dell'utente non è più ammessa", async () => {
     const { token } = await createApiToken(userId, "Portatile", 30);
     process.env.ALLOWED_EMAILS = "altro@example.com";
+    // L'esito di canEnter resta in cache 60 s (come per le sessioni): qui si vuole l'effetto subito
+    resetCanEnterCache();
     expect(await authenticateApiToken(token)).toBeNull();
   });
 

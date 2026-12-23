@@ -3,7 +3,7 @@
 // di 7 giorni (gli inviti della semina da ALLOWED_EMAILS non scadono), al più un invito aperto per email e organizzazione:
 // reinvitare rinnova quello aperto. Si accettano al login, per le email verificate dell'utente.
 
-import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import {
   db,
   organizationInvitesTable,
@@ -14,6 +14,7 @@ import {
 import { recordAudit } from "../audit/record";
 import { normalize, type Tx } from "../users";
 import { ORG_MESSAGES } from "./messages";
+import { forgetCanEnter } from "./enter-cache";
 import type { OrgRole } from "./types";
 
 /** Durata di un invito. */
@@ -131,6 +132,39 @@ export async function listOpenPlatformInvites(): Promise<OrganizationInvite[]> {
     .orderBy(desc(organizationInvitesTable.createdAt), desc(organizationInvitesTable.id));
 }
 
+/** Revoca un invito `platform_admin` aperto: falso se non esiste o non è più aperto. Non toglie nessun amministratore. */
+export async function revokePlatformInvite(inviteId: number): Promise<boolean> {
+  const rows = await db
+    .update(organizationInvitesTable)
+    .set({ revokedAt: new Date() })
+    .where(and(eq(organizationInvitesTable.id, inviteId), eq(organizationInvitesTable.kind, "platform_admin"), open()))
+    .returning({ id: organizationInvitesTable.id });
+  return rows.length > 0;
+}
+
+/**
+ * Revoca gli inviti `platform_admin` aperti della semina (senza chi invita e senza scadenza) la cui email non è più tra
+ * quelle date: togliere un'email da ALLOWED_EMAILS ritira il suo invito, ma non toglie un amministratore già entrato.
+ * Restituisce quanti ne ha revocati.
+ */
+export async function revokeStaleSeedInvites(keepEmails: string[]): Promise<number> {
+  const keep = [...new Set(keepEmails.map(normalize).filter(Boolean))];
+  const rows = await db
+    .update(organizationInvitesTable)
+    .set({ revokedAt: new Date() })
+    .where(
+      and(
+        eq(organizationInvitesTable.kind, "platform_admin"),
+        isNull(organizationInvitesTable.invitedBy),
+        gte(organizationInvitesTable.expiresAt, NO_EXPIRY),
+        open(),
+        keep.length > 0 ? notInArray(organizationInvitesTable.email, keep) : undefined,
+      ),
+    )
+    .returning({ id: organizationInvitesTable.id });
+  return rows.length;
+}
+
 /** Revoca un invito aperto dell'organizzazione: falso se non esiste, è di un'altra organizzazione o non è più aperto. */
 export async function revokeInvite(organizationId: number, inviteId: number): Promise<boolean> {
   const rows = await db
@@ -207,6 +241,7 @@ export function auditAcceptedInvites(userId: number, accepted: AcceptedInvite[],
 /** Accetta gli inviti aperti per le email verificate dell'utente e li registra; restituisce quanti ne ha accettati. */
 export async function acceptPendingInvites(userId: number, emails: string[], ip: string | null = null): Promise<number> {
   const accepted = await db.transaction((tx) => acceptPendingInvitesTx(tx, userId, emails));
+  if (accepted.length > 0) forgetCanEnter(userId);
   await auditAcceptedInvites(userId, accepted, ip);
   return accepted.length;
 }

@@ -7,13 +7,21 @@ import { db, organizationMembersTable, organizationsTable, usersTable, type Orga
 import { recordAudit } from "../audit/record";
 import { isUniqueViolation } from "../pg-errors";
 import { normalize } from "../users";
-import { INVITE_TTL_MS, createInvite, createPlatformInvite, listOpenPlatformInvites, normalizeInviteEmail } from "./invites";
-import { findUserIdByEmail, initialOrganizationId } from "./membership";
+import {
+  INVITE_TTL_MS,
+  createInvite,
+  createPlatformInvite,
+  listOpenPlatformInvites,
+  normalizeInviteEmail,
+  revokeStaleSeedInvites,
+} from "./invites";
+import { findUserIdByEmail, forgetCanEnter, initialOrganizationId } from "./membership";
+import { ORG_MESSAGES } from "./messages";
 
 /** Slug già usato da un'altra organizzazione (409). */
 export class SlugTakenError extends Error {
   constructor() {
-    super("slug già usato");
+    super(ORG_MESSAGES.slugTaken);
     this.name = "SlugTakenError";
   }
 }
@@ -43,43 +51,29 @@ export async function listOrganizations(): Promise<PlatformOrganizationView[]> {
 }
 
 /**
- * Crea un'organizzazione con il suo primo admin: membro subito se l'email è di un utente di Botcave, altrimenti un invito
- * admin di 7 giorni. Lancia `SlugTakenError` per uno slug già usato. Nome e slug sono già validati dallo schema.
+ * Crea un'organizzazione con l'invito admin (7 giorni) per il primo admin: anche chi ha già un account entra accettando
+ * l'invito (al login o rileggendo le sue organizzazioni), così la risposta non dice se l'email ha un account. Lancia
+ * `SlugTakenError` per uno slug già usato. Nome (già ripulito) e slug sono validati da chi chiama.
  */
 export async function createOrganization(input: {
   name: string;
   slug: string;
   adminEmail: string;
   createdBy: number;
-}): Promise<{ organization: PlatformOrganizationView; adminInvited: boolean; adminUserId: number | null }> {
+}): Promise<{ organization: PlatformOrganizationView; inviteId: number }> {
   const created = await db
     .transaction(async (tx) => {
-      const [org] = await tx
-        .insert(organizationsTable)
-        .values({ name: input.name.trim(), slug: input.slug, createdBy: input.createdBy })
-        .returning();
-      const adminUserId = await findUserIdByEmail(input.adminEmail, tx);
-      if (adminUserId !== null) {
-        await tx.insert(organizationMembersTable).values({ organizationId: org!.id, userId: adminUserId, role: "admin", addedBy: input.createdBy });
-      } else {
-        await createInvite({ organizationId: org!.id, email: input.adminEmail, role: "admin", invitedBy: input.createdBy }, tx);
-      }
-      return { org: org!, adminUserId };
+      const [org] = await tx.insert(organizationsTable).values({ name: input.name, slug: input.slug, createdBy: input.createdBy }).returning();
+      const invite = await createInvite({ organizationId: org!.id, email: input.adminEmail, role: "admin", invitedBy: input.createdBy }, tx);
+      return { org: org!, inviteId: invite.id };
     })
     .catch((err: unknown) => {
       if (isUniqueViolation(err, "organizations_slug_unique")) throw new SlugTakenError();
       throw err;
     });
   return {
-    organization: {
-      id: created.org.id,
-      name: created.org.name,
-      slug: created.org.slug,
-      memberCount: created.adminUserId !== null ? 1 : 0,
-      createdAt: created.org.createdAt,
-    },
-    adminInvited: created.adminUserId === null,
-    adminUserId: created.adminUserId,
+    organization: { id: created.org.id, name: created.org.name, slug: created.org.slug, memberCount: 0, createdAt: created.org.createdAt },
+    inviteId: created.inviteId,
   };
 }
 
@@ -126,28 +120,33 @@ export async function addPlatformAdmin(email: string, invitedBy: number): Promis
  * contarle: due rimozioni insieme non lasciano la piattaforma senza amministratori.
  */
 export async function removePlatformAdmin(userId: number): Promise<"ok" | "not_found" | "last"> {
-  return db.transaction(async (tx) => {
+  const out = await db.transaction(async (tx) => {
     const admins = await tx
       .select({ id: usersTable.id })
       .from(usersTable)
       .where(eq(usersTable.platformAdmin, true))
       .orderBy(asc(usersTable.id))
       .for("update");
-    if (!admins.some((a) => a.id === userId)) return "not_found";
-    if (admins.length <= 1) return "last";
+    if (!admins.some((a) => a.id === userId)) return "not_found" as const;
+    if (admins.length <= 1) return "last" as const;
     await tx.update(usersTable).set({ platformAdmin: false }).where(eq(usersTable.id, userId));
-    return "ok";
+    return "ok" as const;
   });
+  // Senza organizzazioni l'utente perde sessioni e token subito, non dopo la cache
+  if (out === "ok") forgetCanEnter(userId);
+  return out;
 }
 
 /**
  * Semina all'avvio da ALLOWED_EMAILS: ogni email diventa amministratore della piattaforma (se l'utente esiste, che diventa
- * anche admin dell'organizzazione iniziale se ne è membro) o riceve un invito `platform_admin` senza scadenza. Non toglie
- * mai nessuno. Eventi nel registro solo per i cambi veri.
+ * anche admin dell'organizzazione iniziale se ne è membro) o riceve un invito `platform_admin` senza scadenza; gli inviti
+ * della semina per email non più nella lista si revocano. Non toglie mai nessun amministratore. Eventi nel registro solo per
+ * i cambi veri (la revoca degli inviti non ha un utente da registrare: va nel log).
  */
-export async function seedPlatformAdmins(emails: string[]): Promise<void> {
+export async function seedPlatformAdmins(emails: string[]): Promise<{ revokedInvites: number }> {
   const list = [...new Set(emails.map(normalize).filter((e) => normalizeInviteEmail(e) !== null))];
-  if (list.length === 0) return;
+  const revokedInvites = await revokeStaleSeedInvites(list);
+  if (list.length === 0) return { revokedInvites };
   const initial = await initialOrganizationId();
   for (const email of list) {
     const userId = await findUserIdByEmail(email);
@@ -188,6 +187,7 @@ export async function seedPlatformAdmins(emails: string[]): Promise<void> {
       }
     }
   }
+  return { revokedInvites };
 }
 
 /** Email della variabile ALLOWED_EMAILS (per la semina all'avvio). */

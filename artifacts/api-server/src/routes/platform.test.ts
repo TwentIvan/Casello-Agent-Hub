@@ -145,46 +145,46 @@ describe("non amministratori della piattaforma", () => {
     expect((await call(u, "GET", "/platform/admins")).status).toBe(404);
     expect((await call(u, "POST", "/platform/admins", { email: email("x") })).status).toBe(404);
     expect((await call(u, "DELETE", `/platform/admins/${u}`)).status).toBe(404);
+    expect((await call(u, "DELETE", "/platform/admins/invites/1")).status).toBe(404);
     expect(await myOrgIds()).toEqual([org]);
   });
 });
 
 describe("organizzazioni della piattaforma", () => {
-  it("crea un'organizzazione con un admin esistente (subito membro) e la elenca", async () => {
+  it("crea un'organizzazione: il primo admin riceve sempre un invito admin, anche se ha un account; la elenca", async () => {
     const pa = await makeUser("piattaforma", true);
     const boss = await makeUser("capo");
-    const res = await call(pa, "POST", "/platform/organizations", { name: "Cliente", slug: slug("cliente"), adminEmail: email("CAPO") });
+    const res = await call(pa, "POST", "/platform/organizations", { name: "  Cliente  ", slug: slug("cliente"), adminEmail: email("CAPO") });
     expect(res.status).toBe(201);
-    expect(res.json).toMatchObject({ organization: { name: "Cliente", slug: slug("cliente"), memberCount: 1 }, adminInvited: false });
+    expect(res.json).toMatchObject({ organization: { name: "Cliente", slug: slug("cliente"), memberCount: 0 }, inviteId: expect.any(Number) });
     const orgId = res.json.organization.id as number;
-    const [m] = await db
-      .select()
-      .from(organizationMembersTable)
-      .where(and(eq(organizationMembersTable.organizationId, orgId), eq(organizationMembersTable.userId, boss)));
-    expect(m!.role).toBe("admin");
+    expect(await db.select().from(organizationMembersTable).where(eq(organizationMembersTable.userId, boss))).toHaveLength(0);
+    const [inv] = await db.select().from(organizationInvitesTable).where(eq(organizationInvitesTable.id, res.json.inviteId));
+    expect(inv).toMatchObject({ kind: "member", role: "admin", organizationId: orgId, email: email("capo") });
 
     const list = await call(pa, "GET", "/platform/organizations");
     expect(list.status).toBe(200);
-    expect(list.json.find((o: { id: number }) => o.id === orgId)).toMatchObject({ slug: slug("cliente"), memberCount: 1 });
+    expect(list.json.find((o: { id: number }) => o.id === orgId)).toMatchObject({ slug: slug("cliente"), memberCount: 0 });
 
-    const events = await db.select().from(auditEventsTable).where(and(eq(auditEventsTable.userId, pa), eq(auditEventsTable.action, "platform.org.create")));
-    expect(events).toHaveLength(1);
-    expect(events[0]!.organizationId).toBe(orgId);
+    const events = await db.select().from(auditEventsTable).where(eq(auditEventsTable.organizationId, orgId));
+    expect(events.find((e) => e.action === "platform.org.create")).toBeDefined();
+    expect(events.find((e) => e.action === "org.invite.create")!.objectId).toBe(String(res.json.inviteId));
   });
 
-  it("admin senza account: invito admin di 7 giorni", async () => {
+  it("nome di soli spazi: 400 e nessuna organizzazione", async () => {
     const pa = await makeUser("piattaforma", true);
-    const res = await call(pa, "POST", "/platform/organizations", { name: "Nuova", slug: slug("nuova"), adminEmail: email("ignoto") });
-    expect(res.status).toBe(201);
-    expect(res.json).toMatchObject({ organization: { memberCount: 0 }, adminInvited: true });
-    const [inv] = await db.select().from(organizationInvitesTable).where(eq(organizationInvitesTable.email, email("ignoto")));
-    expect(inv).toMatchObject({ kind: "member", role: "admin", organizationId: res.json.organization.id });
+    const res = await call(pa, "POST", "/platform/organizations", { name: "   ", slug: slug("vuota"), adminEmail: email("a") });
+    expect(res).toEqual({ status: 400, json: { error: ORG_MESSAGES.invalidName } });
+    expect(await myOrgIds()).toEqual([]);
   });
 
   it("slug già usato: 409; slug non valido: 400", async () => {
     const pa = await makeUser("piattaforma", true);
     await makeOrg("presa");
-    expect((await call(pa, "POST", "/platform/organizations", { name: "Doppia", slug: slug("presa"), adminEmail: email("a") })).status).toBe(409);
+    expect(await call(pa, "POST", "/platform/organizations", { name: "Doppia", slug: slug("presa"), adminEmail: email("a") })).toEqual({
+      status: 409,
+      json: { error: ORG_MESSAGES.slugTaken },
+    });
     expect((await call(pa, "POST", "/platform/organizations", { name: "Rotta", slug: "-NO", adminEmail: email("a") })).status).toBe(400);
   });
 });
@@ -206,6 +206,17 @@ describe("amministratori della piattaforma", () => {
     expect(list.json.admins).toHaveLength(2);
     const actions = (await db.select().from(auditEventsTable).where(eq(auditEventsTable.userId, pa))).map((e) => e.action);
     expect(actions.filter((a) => a === "platform.admin.add")).toHaveLength(2);
+  });
+
+  it("revoca un invito ad amministratore: 204 e registro; di nuovo: 404", async () => {
+    const pa = await makeUser("piattaforma", true);
+    const invited = await call(pa, "POST", "/platform/admins", { email: email("invitato") });
+    const inviteId = invited.json.invites.find((i: { email: string }) => i.email === email("invitato")).id as number;
+    expect((await call(pa, "DELETE", `/platform/admins/invites/${inviteId}`)).status).toBe(204);
+    expect((await call(pa, "DELETE", `/platform/admins/invites/${inviteId}`)).status).toBe(404);
+    expect((await call(pa, "GET", "/platform/admins")).json.invites.map((i: { id: number }) => i.id)).not.toContain(inviteId);
+    const events = await db.select().from(auditEventsTable).where(and(eq(auditEventsTable.userId, pa), eq(auditEventsTable.action, "platform.invite.revoke")));
+    expect(events).toHaveLength(1);
   });
 
   it("togliere l'ultimo amministratore della piattaforma: 409 lastPlatformAdmin; con un altro: 204", async () => {

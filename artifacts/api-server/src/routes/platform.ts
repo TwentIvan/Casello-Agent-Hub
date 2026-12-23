@@ -7,11 +7,12 @@ import {
   ListPlatformAdminsResponse,
   ListPlatformOrganizationsResponse,
   RemovePlatformAdminParams,
+  RevokePlatformAdminInviteParams,
 } from "@workspace/api-zod";
 import { currentUserId, sessionOnly } from "../lib/auth";
 import { recordAudit } from "../lib/audit/record";
 import { ORG_MESSAGES } from "../lib/org/messages";
-import { normalizeInviteEmail } from "../lib/org/invites";
+import { normalizeInviteEmail, revokePlatformInvite } from "../lib/org/invites";
 import {
   SlugTakenError,
   addPlatformAdmin,
@@ -46,6 +47,11 @@ export function createPlatformRouter(): IRouter {
 
   router.post("/platform/organizations", async (req, res) => {
     const body = parseRequest(CreatePlatformOrganizationBody, req.body);
+    const name = body.name.trim();
+    if (name.length < 1 || name.length > 80) {
+      res.status(400).json({ error: ORG_MESSAGES.invalidName });
+      return;
+    }
     const adminEmail = normalizeInviteEmail(body.adminEmail);
     if (adminEmail === null) {
       res.status(400).json({ error: ORG_MESSAGES.invalidEmail });
@@ -54,7 +60,7 @@ export function createPlatformRouter(): IRouter {
     const userId = currentUserId(req);
     let created: Awaited<ReturnType<typeof createOrganization>>;
     try {
-      created = await createOrganization({ name: body.name, slug: body.slug, adminEmail, createdBy: userId });
+      created = await createOrganization({ name, slug: body.slug, adminEmail, createdBy: userId });
     } catch (err) {
       if (err instanceof SlugTakenError) {
         res.status(409).json({ error: ORG_MESSAGES.slugTaken });
@@ -65,12 +71,17 @@ export function createPlatformRouter(): IRouter {
     const organizationId = created.organization.id;
     const ip = req.ip ?? null;
     await recordAudit({ userId, action: "platform.org.create", objectType: "organization", objectId: organizationId, via: "session", ip, organizationId });
-    await recordAudit(
-      created.adminUserId !== null
-        ? { userId, action: "org.member.add", objectType: "user", objectId: created.adminUserId, detail: { role: "admin" }, via: "session", ip, organizationId }
-        : { userId, action: "org.invite.create", objectType: "organization_invite", detail: { role: "admin" }, via: "session", ip, organizationId },
-    );
-    res.status(201).json(CreatePlatformOrganizationResponse.parse({ organization: created.organization, adminInvited: created.adminInvited }));
+    await recordAudit({
+      userId,
+      action: "org.invite.create",
+      objectType: "organization_invite",
+      objectId: created.inviteId,
+      detail: { role: "admin" },
+      via: "session",
+      ip,
+      organizationId,
+    });
+    res.status(201).json(CreatePlatformOrganizationResponse.parse(created));
   });
 
   router.get("/platform/admins", async (_req, res) => {
@@ -98,6 +109,23 @@ export function createPlatformRouter(): IRouter {
       });
     }
     res.status(201).json(AddPlatformAdminResponse.parse(await listPlatformAdmins()));
+  });
+
+  router.delete("/platform/admins/invites/:id", async (req, res) => {
+    const { id } = parseRequest(RevokePlatformAdminInviteParams, req.params);
+    if (!(await revokePlatformInvite(id))) {
+      res.status(404).json({ error: ORG_MESSAGES.inviteNotFound });
+      return;
+    }
+    await recordAudit({
+      userId: currentUserId(req),
+      action: "platform.invite.revoke",
+      objectType: "organization_invite",
+      objectId: id,
+      via: "session",
+      ip: req.ip ?? null,
+    });
+    res.status(204).end();
   });
 
   router.delete("/platform/admins/:userId", async (req, res) => {

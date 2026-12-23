@@ -7,6 +7,7 @@ import { agentsTable, aiAccountsTable, aiModelsTable, apiTokensTable, appToolsTa
 import { encryptSecret } from "../lib/secrets";
 import { startFakeGithub, type FakeGithub } from "../../test/fake-github";
 import type { TokenScope } from "../lib/api-tokens";
+import { resetCanEnterCache } from "../lib/org/enter-cache";
 
 // Token personali su /api, sull'app completa (porta 0) con AUTH_DISABLED=true: senza header la
 // richiesta passa come «sessione» di sviluppo, con l'header conta solo il token. L'utente dei token
@@ -116,6 +117,8 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  // Gli id degli utenti ripartono da 1 a ogni test: l'esito di canEnter in cache non deve passare da un test all'altro
+  resetCanEnterCache();
   authFailure.error = null;
   process.env["ALLOWED_EMAILS"] = TOKEN_EMAIL;
   await pool.query("TRUNCATE users CASCADE");
@@ -277,6 +280,8 @@ describe("token personali su /api", () => {
     const token = await tokenWith(["api:read"]);
     expect((await api("GET", "/apps", { token })).status).toBe(200);
     process.env["ALLOWED_EMAILS"] = "altro@example.com";
+    // L'esito di canEnter resta in cache 60 s (come per le sessioni): qui si vuole l'effetto subito
+    resetCanEnterCache();
     const res = await api("GET", "/apps", { token });
     expect(res.status).toBe(401);
     expect(res.json).toEqual({ error: MESSAGES.invalid });

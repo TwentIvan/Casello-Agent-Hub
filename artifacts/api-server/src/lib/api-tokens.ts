@@ -6,7 +6,7 @@ import type { Request } from "express";
 import { createHash, randomBytes } from "node:crypto";
 import { and, desc, eq, isNull, lt, or } from "drizzle-orm";
 import { db, apiTokensTable, usersTable, type ApiToken } from "@workspace/db";
-import { canEnter } from "./org/membership";
+import { canEnterCached } from "./org/membership";
 
 const TOKEN_PREFIX = "cas_";
 /**
@@ -155,7 +155,7 @@ export async function authenticateApiToken(
   if (!found) return null;
   const { token } = found;
   if (token.revokedAt || token.expiresAt.getTime() <= now.getTime()) return null;
-  if (!(await canEnter(token.userId))) return null;
+  if (!(await canEnterCached(token.userId))) return null;
 
   // UPDATE condizionale: due richieste vicine non scrivono entrambe
   const threshold = new Date(now.getTime() - LAST_USED_GRANULARITY_MS);

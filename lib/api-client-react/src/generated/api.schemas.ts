@@ -320,7 +320,7 @@ export interface OrganizationInvite {
 }
 
 /**
- * Esattamente uno dei due campi è valorizzato
+ * Oggi `member` è sempre null (si invita sempre); il campo resta per un'aggiunta diretta futura
  */
 export interface OrganizationMemberAdded {
   member: OrganizationMember | null;
@@ -352,8 +352,8 @@ export interface PlatformOrganizationCreate {
 
 export interface PlatformOrganizationCreated {
   organization: PlatformOrganization;
-  /** Vero se il primo admin non aveva un account e ha ricevuto un invito */
-  adminInvited: boolean;
+  /** Invito admin del primo admin (accettato al suo login, anche se ha già un account) */
+  inviteId: number;
 }
 
 export interface PlatformAdmin {

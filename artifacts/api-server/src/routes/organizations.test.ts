@@ -163,6 +163,29 @@ describe("GET /api/account/organizations", () => {
   });
 });
 
+describe("organizzazione attiva e inviti accettati dopo", () => {
+  it("un invito accettato rileggendo le organizzazioni non cambia l'organizzazione su cui si lavora", async () => {
+    const newer = await makeOrg("Prima-creata");
+    const mine = await makeOrg("Mia-casa");
+    const u = await makeUser("stabile");
+    await addMember(mine, u);
+    await db.insert(organizationInvitesTable).values({
+      kind: "member",
+      organizationId: newer,
+      email: email("stabile"),
+      role: "member",
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    const res = await call(u, "GET", "/account/organizations");
+    expect(res.json).toEqual([
+      expect.objectContaining({ id: newer, current: false }),
+      expect.objectContaining({ id: mine, current: true }),
+    ]);
+    const [row] = await db.select().from(usersTable).where(eq(usersTable.id, u));
+    expect(row!.lastOrganizationId).toBe(mine);
+  });
+});
+
 describe("POST /api/account/organizations/:id/activate", () => {
   it("membro: diventa l'organizzazione attiva e l'ultima usata, con l'evento nel registro", async () => {
     const a = await makeOrg("Uno");
@@ -216,21 +239,37 @@ describe("membri dell'organizzazione attiva", () => {
     expect((await call(member, "POST", "/organizations/current/invites", { email: email("x"), role: "member" })).status).toBe(403);
   });
 
-  it("l'admin aggiunge un utente esistente (subito membro) o un'email nuova (invito)", async () => {
+  it("l'admin invita sempre: anche un utente esistente riceve un invito (nessun dato dell'utente nella risposta), poi lo accetta", async () => {
     const { org, admin } = await team();
     const existing = await makeUser("esiste");
-    const added = await call(admin, "POST", "/organizations/current/members", { email: email("ESISTE"), role: "member" });
-    expect(added.status).toBe(201);
-    expect(added.json.member).toMatchObject({ userId: existing, role: "member" });
-    expect(added.json.invite).toBeNull();
+    const forExisting = await call(admin, "POST", "/organizations/current/members", { email: email("ESISTE"), role: "member" });
+    expect(forExisting.status).toBe(201);
+    expect(forExisting.json.member).toBeNull();
+    expect(forExisting.json.invite).toMatchObject({ email: email("esiste"), role: "member", expired: false });
+    expect(await db.select().from(organizationMembersTable).where(eq(organizationMembersTable.userId, existing))).toHaveLength(0);
 
-    const invited = await call(admin, "POST", "/organizations/current/members", { email: email("nuovo"), role: "admin" });
-    expect(invited.status).toBe(201);
-    expect(invited.json.member).toBeNull();
-    expect(invited.json.invite).toMatchObject({ email: email("nuovo"), role: "admin", expired: false });
+    const forNew = await call(admin, "POST", "/organizations/current/members", { email: email("nuovo"), role: "admin" });
+    expect(forNew.status).toBe(201);
+    // Stessa forma per chi ha un account e per chi no
+    expect(Object.keys(forNew.json).sort()).toEqual(Object.keys(forExisting.json).sort());
+    expect(Object.keys(forNew.json.invite).sort()).toEqual(Object.keys(forExisting.json.invite).sort());
+    expect(forNew.json.member).toBeNull();
+
+    // L'utente esistente (già membro di un'altra organizzazione, così entra) accetta rileggendo le sue organizzazioni,
+    // e quella su cui lavora non cambia
+    const home = await makeOrg("Casa-esiste");
+    await addMember(home, existing);
+    const mine = await call(existing, "GET", "/account/organizations");
+    expect(mine.status).toBe(200);
+    expect(mine.json).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: org, role: "member", current: false }),
+        expect.objectContaining({ id: home, current: true }),
+      ]),
+    );
 
     const events = await db.select().from(auditEventsTable).where(eq(auditEventsTable.organizationId, org));
-    expect(events.map((e) => e.action).sort()).toEqual(["org.invite.create", "org.member.add"]);
+    expect(events.map((e) => e.action).sort()).toEqual(["org.invite.accept", "org.invite.create", "org.invite.create"]);
   });
 
   it("email non valida: 400", async () => {

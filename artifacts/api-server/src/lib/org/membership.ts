@@ -16,7 +16,10 @@ import { recordAudit } from "../audit/record";
 import { candidateEmails, isAllowed, normalize, resolveLoginTx, type LoginIdentity, type Tx } from "../users";
 import { acceptPendingInvitesTx, auditAcceptedInvites } from "./invites";
 import { ORG_MESSAGES } from "./messages";
+import { cachedCanEnter, forgetCanEnter, storeCanEnter } from "./enter-cache";
 import type { OrgRole } from "./types";
+
+export { CAN_ENTER_CACHE_MS, forgetCanEnter, resetCanEnterCache } from "./enter-cache";
 
 type Executor = typeof db | Tx;
 
@@ -107,6 +110,19 @@ export async function canEnter(userId: number, ex: Executor = db): Promise<boole
   return isAllowed((await userEmails(userId, ex)) ?? []);
 }
 
+/**
+ * `canEnter` con l'esito in memoria per CAN_ENTER_CACHE_MS: un utente tolto da tutte le organizzazioni perde sessioni e token
+ * al più dopo 60 s (subito se lo toglie questo processo: `forgetCanEnter`).
+ */
+export async function canEnterCached(userId: number): Promise<boolean> {
+  const now = Date.now();
+  const hit = cachedCanEnter(userId, now);
+  if (hit !== undefined) return hit;
+  const allowed = await canEnter(userId);
+  storeCanEnter(userId, allowed, now);
+  return allowed;
+}
+
 /** Organizzazione iniziale: la prima creata (la migrazione crea «Fantamister»). Null se non ce n'è nessuna. */
 export async function initialOrganizationId(ex: Executor = db): Promise<number | null> {
   const [row] = await ex.select({ id: sql<number | null>`min(${organizationsTable.id})` }).from(organizationsTable);
@@ -127,13 +143,21 @@ export async function chooseCurrentOrganization(userId: number, ex: Executor = d
 /**
  * Ingresso di un login (Google o GitHub), in una transazione: utente dell'identità (trovato o creato), inviti aperti per le
  * email verificate accettati, chiave d'emergenza; se alla fine l'utente non può entrare la transazione si annulla
- * (nessun utente né identità restano) e si lancia `LoginDeniedError`. Gli eventi si scrivono dopo il commit.
+ * (nessun utente né identità restano) e si lancia `LoginDeniedError`. L'organizzazione su cui lavorare si sceglie PRIMA di
+ * accettare gli inviti (l'ultima usata ancora valida, o la prima delle sue) e si salva in `users.last_organization_id`: un
+ * invito accettato ora diventa l'organizzazione attiva solo se l'utente non ne aveva nessuna. Gli eventi si scrivono dopo
+ * il commit.
  */
 export async function admitLogin(identity: LoginIdentity, ip: string | null = null): Promise<User> {
   const emails = candidateEmails(identity);
   const { user, accepted, promoted } = await db.transaction(async (tx) => {
     const user = await resolveLoginTx(tx, identity);
+    const before = await chooseCurrentOrganization(user.id, tx);
     const accepted = await acceptPendingInvitesTx(tx, user.id, emails);
+    const chosen = before ?? (await chooseCurrentOrganization(user.id, tx));
+    if (chosen !== null && chosen !== user.lastOrganizationId) {
+      await tx.update(usersTable).set({ lastOrganizationId: chosen }).where(eq(usersTable.id, user.id));
+    }
     let promoted = false;
     const [fresh] = await tx.select({ platformAdmin: usersTable.platformAdmin }).from(usersTable).where(eq(usersTable.id, user.id));
     // Chiave d'emergenza: entra solo per ALLOWED_EMAILS (né membro né amministratore) → amministratore della piattaforma
@@ -144,6 +168,7 @@ export async function admitLogin(identity: LoginIdentity, ip: string | null = nu
     if (!(await canEnter(user.id, tx))) throw new LoginDeniedError();
     return { user, accepted, promoted };
   });
+  forgetCanEnter(user.id);
   await auditAcceptedInvites(user.id, accepted, ip);
   if (promoted) {
     await recordAudit({
@@ -219,25 +244,6 @@ async function memberView(organizationId: number, userId: number, ex: Executor =
   return row ?? null;
 }
 
-/**
- * Aggiunge un utente esistente come membro (o restituisce il membro com'era, se lo è già). `added` dice se è entrato ora.
- */
-export async function addMember(
-  organizationId: number,
-  userId: number,
-  role: OrgRole,
-  addedBy: number | null,
-): Promise<{ member: MemberView; added: boolean }> {
-  const inserted = await db
-    .insert(organizationMembersTable)
-    .values({ organizationId, userId, role, addedBy })
-    .onConflictDoNothing()
-    .returning({ id: organizationMembersTable.id });
-  const member = await memberView(organizationId, userId);
-  if (!member) throw new Error("membro non trovato dopo l'inserimento");
-  return { member, added: inserted.length > 0 };
-}
-
 /** Conta gli admin con l'organizzazione bloccata: ogni cambio di membri della stessa organizzazione aspetta il precedente. */
 async function lockAndCountAdmins(tx: Tx, organizationId: number): Promise<number> {
   await tx.select({ id: organizationsTable.id }).from(organizationsTable).where(eq(organizationsTable.id, organizationId)).for("update");
@@ -268,7 +274,7 @@ export async function updateMemberRole(organizationId: number, userId: number, r
 
 /** Toglie un membro; non toglie l'ultimo admin. */
 export async function removeMember(organizationId: number, userId: number): Promise<"ok" | "not_found" | "last_admin"> {
-  return db.transaction(async (tx) => {
+  const out = await db.transaction(async (tx) => {
     const admins = await lockAndCountAdmins(tx, organizationId);
     const current = await membership(userId, organizationId, tx);
     if (current === null) return "not_found";
@@ -276,8 +282,11 @@ export async function removeMember(organizationId: number, userId: number): Prom
     await tx
       .delete(organizationMembersTable)
       .where(and(eq(organizationMembersTable.organizationId, organizationId), eq(organizationMembersTable.userId, userId)));
-    return "ok";
+    return "ok" as const;
   });
+  // Senza altre organizzazioni l'utente perde sessioni e token subito, non dopo la cache
+  if (out === "ok") forgetCanEnter(userId);
+  return out;
 }
 
 /** Rende l'organizzazione l'ultima usata dall'utente (solo se ne è membro). */

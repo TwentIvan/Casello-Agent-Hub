@@ -22,9 +22,7 @@ import { can } from "../lib/org/permissions";
 import { ORG_MESSAGES } from "../lib/org/messages";
 import type { OrgAction, OrgActor } from "../lib/org/types";
 import {
-  addMember,
   chooseCurrentOrganization,
-  findUserIdByEmail,
   listMembers,
   listMemberships,
   membership,
@@ -52,7 +50,11 @@ async function currentActor(req: Request): Promise<OrgActor | null> {
     role = chosen !== null ? await membership(userId, chosen) : null;
     organizationId = chosen ?? undefined;
     if (chosen === null || role === null) delete req.session.currentOrganizationId;
-    else req.session.currentOrganizationId = chosen;
+    else {
+      req.session.currentOrganizationId = chosen;
+      // Diventa anche l'ultima usata: un invito accettato dopo non cambia da solo l'organizzazione su cui si lavora
+      await rememberOrganization(userId, chosen);
+    }
   }
   if (role === null || organizationId === undefined) return null;
   return { userId, organizationId, role, channel: "session" };
@@ -92,10 +94,13 @@ export function createOrganizationsRouter(): IRouter {
 
   router.get("/account/organizations", sessionOnly, async (req, res) => {
     const userId = currentUserId(req);
+    // L'organizzazione attiva si fissa PRIMA di accettare gli inviti: uno accettato ora diventa attivo solo se l'utente
+    // non ne aveva nessuna
+    let actor = await currentActor(req);
     // Gli inviti arrivati dopo il login (l'utente ha già un account) si accettano qui, per le sue email verificate
     const emails = await userEmails(userId);
-    if (emails) await acceptPendingInvites(userId, emails, req.ip ?? null);
-    const actor = await currentActor(req);
+    const accepted = emails ? await acceptPendingInvites(userId, emails, req.ip ?? null) : 0;
+    if (actor === null && accepted > 0) actor = await currentActor(req);
     const list = await listMemberships(userId);
     res.json(
       ListAccountOrganizationsResponse.parse(
@@ -130,16 +135,18 @@ export function createOrganizationsRouter(): IRouter {
     if (!actor) return;
     const email = normalizeInviteEmail(body.email);
     if (email === null) return badEmail(res);
-    const audit = { userId: actor.userId, via: "session" as const, ip: req.ip ?? null, organizationId: actor.organizationId };
-    const existing = await findUserIdByEmail(email);
-    if (existing !== null) {
-      const { member, added } = await addMember(actor.organizationId, existing, body.role, actor.userId);
-      if (added) await recordAudit({ ...audit, action: "org.member.add", objectType: "user", objectId: existing, detail: { role: body.role } });
-      res.status(201).json(AddOrganizationMemberResponse.parse({ member, invite: null }));
-      return;
-    }
+    // Sempre un invito, anche per un'email con un account: la risposta non dice se l'account esiste e non porta dati dell'utente
     const invite = await createInvite({ organizationId: actor.organizationId, email, role: body.role, invitedBy: actor.userId });
-    await recordAudit({ ...audit, action: "org.invite.create", objectType: "organization_invite", objectId: invite.id, detail: { role: body.role } });
+    await recordAudit({
+      userId: actor.userId,
+      action: "org.invite.create",
+      objectType: "organization_invite",
+      objectId: invite.id,
+      detail: { role: body.role },
+      via: "session",
+      ip: req.ip ?? null,
+      organizationId: actor.organizationId,
+    });
     res.status(201).json(AddOrganizationMemberResponse.parse({ member: null, invite: inviteView(invite) }));
   });
 

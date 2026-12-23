@@ -22,6 +22,7 @@ import { encryptSecret } from "../src/lib/secrets";
 import type { CatalogTool } from "../src/lib/tools/types";
 import { allowTestLoopback } from "./fake-provider";
 import { startFakeMcp, type FakeMcp } from "./fake-mcp";
+import { resetCanEnterCache } from "../src/lib/org/enter-cache";
 
 // Flusso completo del connettore OAuth sull'app vera: metadati, registrazione, consenso, scambio del codice,
 // uso del cao_ su /mcp (anche approva), rinnovo; poi i casi in cui il token smette di valere.
@@ -70,6 +71,8 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  // Gli id degli utenti ripartono da 1 a ogni test: l'esito di canEnter in cache non deve passare da un test all'altro
+  resetCanEnterCache();
   process.env["ALLOWED_EMAILS"] = "dev@localhost";
   await pool.query("TRUNCATE oauth_clients, apps, users RESTART IDENTITY CASCADE");
   const [u] = await db.insert(usersTable).values({ email: "dev@localhost" }).returning();
@@ -229,6 +232,8 @@ describe("connettore OAuth: flusso completo", () => {
     process.env["ALLOWED_EMAILS"] = "altro@example.com";
     const [dev] = await db.select({ id: usersTable.id }).from(usersTable).where(eq(usersTable.email, "dev@localhost"));
     await db.delete(organizationMembersTable).where(eq(organizationMembersTable.userId, dev!.id));
+    // L'esito di canEnter resta in cache 60 s (come per le sessioni): qui si vuole l'effetto subito
+    resetCanEnterCache();
     expect((await rawMcp(access)).status).toBe(401);
   });
 });

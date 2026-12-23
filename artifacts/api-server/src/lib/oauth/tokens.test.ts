@@ -7,6 +7,7 @@ import { registerClient } from "./clients";
 import { oauthBase } from "./config";
 import { OAuthError } from "./errors";
 import { exchangeCode, refreshTokens, resolveLostRefresh, verifyAccessToken } from "./tokens";
+import { resetCanEnterCache } from "../org/enter-cache";
 
 const CB = "https://claude.ai/api/mcp/auth_callback";
 const VERIFIER = "v".repeat(60);
@@ -30,6 +31,8 @@ afterAll(async () => {
   else process.env["ALLOWED_EMAILS"] = saved;
 });
 beforeEach(async () => {
+  // Gli id degli utenti ripartono da 1 a ogni test: l'esito di canEnter in cache non deve passare da un test all'altro
+  resetCanEnterCache();
   await reset();
   const [u] = await db.insert(usersTable).values({ email: "tok@example.test" }).returning({ id: usersTable.id });
   userId = u!.id;
@@ -181,8 +184,11 @@ describe("verifyAccessToken", () => {
     expect(await verifyAccessToken(t.refresh_token)).toBeNull();
 
     process.env["ALLOWED_EMAILS"] = "altro@example.test";
+    // L'esito di canEnter resta in cache 60 s (come per le sessioni): qui si vuole l'effetto subito
+    resetCanEnterCache();
     expect(await verifyAccessToken(t.access_token)).toBeNull();
     process.env["ALLOWED_EMAILS"] = "tok@example.test";
+    resetCanEnterCache();
     expect(await verifyAccessToken(t.access_token)).not.toBeNull();
 
     await pool.query("UPDATE oauth_tokens SET expires_at = timezone('utc', now()) - interval '1 minute' WHERE kind = 'access'");

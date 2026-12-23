@@ -194,7 +194,7 @@ describe("can: segnalazioni dei bug", () => {
 describe("ORG_MESSAGES", () => {
   it("ha i messaggi fissi attesi, senza punti esclamativi", () => {
     expect(ORG_MESSAGES.teamGuide("Anna")).toContain("Anna");
-    for (const k of ["catalogAdminOnly", "secretsConsoleOnly", "notMember", "invited", "lastAdmin", "lastPlatformAdmin", "decideOwnOnly"] as const) {
+    for (const k of ["catalogAdminOnly", "secretsConsoleOnly", "notMember", "lastAdmin", "lastPlatformAdmin", "decideOwnOnly"] as const) {
       expect(ORG_MESSAGES[k]).toBeTruthy();
       expect(ORG_MESSAGES[k]).not.toContain("!");
     }

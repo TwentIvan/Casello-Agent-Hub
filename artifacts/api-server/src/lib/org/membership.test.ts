@@ -202,6 +202,41 @@ describe("admitLogin", () => {
   });
 });
 
+describe("admitLogin: organizzazione su cui lavorare", () => {
+  it("un invito accettato al login non sostituisce l'organizzazione dell'utente; l'ultima usata si salva", async () => {
+    const invitedOrg = await makeOrg("Invitata"); // id più basso: senza la regola sarebbe la «prima»
+    const home = await makeOrg("Casa");
+    const u = await makeUser("abituale");
+    await addMember(home, u);
+    await createInvite({ organizationId: invitedOrg, email: email("abituale"), role: "member", invitedBy: null });
+    await admitLogin(google("sub-abituale", email("abituale")));
+    expect(await membership(u, invitedOrg)).toBe("member");
+    const [row] = await db.select().from(usersTable).where(eq(usersTable.id, u));
+    expect(row!.lastOrganizationId).toBe(home);
+    expect(await chooseCurrentOrganization(u)).toBe(home);
+  });
+
+  it("senza organizzazioni: quella dell'invito accettato diventa l'attiva", async () => {
+    const o = await makeOrg("Primo-invito");
+    await createInvite({ organizationId: o, email: email("debutto"), role: "member", invitedBy: null });
+    const user = await admitLogin(google("sub-debutto", email("debutto")));
+    const [row] = await db.select().from(usersTable).where(eq(usersTable.id, user.id));
+    expect(row!.lastOrganizationId).toBe(o);
+  });
+
+  it("l'ultima usata ancora valida resta quella scelta", async () => {
+    const a = await makeOrg("Uno");
+    const b = await makeOrg("Due");
+    const u = await makeUser("fedele");
+    await addMember(a, u);
+    await addMember(b, u);
+    await db.update(usersTable).set({ lastOrganizationId: b }).where(eq(usersTable.id, u));
+    await admitLogin(google("sub-fedele", email("fedele")));
+    const [row] = await db.select().from(usersTable).where(eq(usersTable.id, u));
+    expect(row!.lastOrganizationId).toBe(b);
+  });
+});
+
 describe("chooseCurrentOrganization", () => {
   it("l'ultima usata se ancora membro, altrimenti la prima; null senza organizzazioni", async () => {
     const a = await makeOrg("Prima");
@@ -247,6 +282,31 @@ describe("seedPlatformAdmins", () => {
     // Al primo accesso l'invito si accetta
     const user = await admitLogin(google("sub-futuro", email("futuro")));
     const [row] = await db.select().from(usersTable).where(eq(usersTable.id, user.id));
+    expect(row!.platformAdmin).toBe(true);
+  });
+
+  it("revoca gli inviti della semina per email non più nella lista, non quelli dati dalla console né gli amministratori", async () => {
+    await seedPlatformAdmins([email("via"), email("resta-inv")]);
+    // Invito dato dalla console (con chi invita e una scadenza): la semina non lo tocca
+    const pa = await makeUser("chi-invita");
+    await db.insert(organizationInvitesTable).values({
+      kind: "platform_admin",
+      email: email("console"),
+      role: "member",
+      invitedBy: pa,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    const admin = await makeUser("gia-admin");
+    await db.update(usersTable).set({ platformAdmin: true }).where(eq(usersTable.id, admin));
+
+    const out = await seedPlatformAdmins([email("resta-inv")]);
+    expect(out.revokedInvites).toBeGreaterThanOrEqual(1);
+    const open = async (e: string) =>
+      (await db.select().from(organizationInvitesTable).where(eq(organizationInvitesTable.email, e))).filter((i) => i.revokedAt === null);
+    expect(await open(email("via"))).toHaveLength(0);
+    expect(await open(email("resta-inv"))).toHaveLength(1);
+    expect(await open(email("console"))).toHaveLength(1);
+    const [row] = await db.select().from(usersTable).where(eq(usersTable.id, admin));
     expect(row!.platformAdmin).toBe(true);
   });
 

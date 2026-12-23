@@ -143,6 +143,23 @@ describe("OAuth: ambito embed", () => {
     expect(await pool.query("SELECT 1 FROM oauth_grants").then((r) => r.rows)).toHaveLength(0);
   });
 
+  it("un'App con la stessa origine in un'altra organizzazione (id più basso) non sposta il consenso: collegamento nell'organizzazione dell'utente", async () => {
+    const [host] = await db.select().from(appsTable).where(eq(appsTable.slug, "thu"));
+    const mine = host!.organizationId!;
+    // Ricrea l'App ospite dopo quella di un'altra organizzazione con la stessa origine
+    await db.delete(appsTable).where(eq(appsTable.slug, "thu"));
+    await db.insert(appsTable).values({ name: "Altrui", slug: "altrui", baseUrl: ORIGIN, organizationId: await createOrg() });
+    await db.insert(appsTable).values({ name: "The Hub Up", slug: "thu", baseUrl: ORIGIN, organizationId: mine });
+    const verifier = randomBytes(32).toString("base64url");
+    const { code } = await embedConsent(verifier);
+    const tok = await token({ grant_type: "authorization_code", code, redirect_uri: EMBED_CB, client_id: EMBED_CLIENT, code_verifier: verifier });
+    const access = ((await tok.json()) as { access_token: string }).access_token;
+    const { rows } = await pool.query("SELECT organization_id FROM oauth_grants");
+    expect(rows[0].organization_id).toBe(mine);
+    const status = await fetch(`${base}/api/embed/status?page=task`, { headers: { authorization: `Bearer ${access}` } });
+    expect(status.status).toBe(200);
+  });
+
   it("scope=mcp con un client embed: invalid_scope con redirect", async () => {
     const res = await fetch(`${base}/oauth/authorize?${authorizeQs({ scope: "mcp" }, randomBytes(32).toString("base64url"))}`, { redirect: "manual" });
     expect(res.status).toBe(302);

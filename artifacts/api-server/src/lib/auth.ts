@@ -462,11 +462,11 @@ export const requireAuth: RequestHandler = async (req, res, next) => {
           res.status(401).json({ error: TOKEN_MESSAGES.invalid });
           return;
         }
-        // Organizzazione del pannello: quella dell'App ospite, la stessa fissata al consenso, e l'utente deve esserne
-        // ancora membro; App sparita, senza organizzazione o passata ad altra, o utente non più membro → 404, come
-        // un'App che non c'è
-        const host = await embedHostApp(embedOrigin);
-        if (!host || host.organizationId === null || host.organizationId !== access.organizationId || access.role === null) {
+        // Organizzazione del pannello: quella fissata al consenso; l'utente deve esserne ancora membro e l'App ospite si cerca
+        // solo lì (un'App con la stessa origine in un'altra organizzazione non conta); App sparita o utente non più
+        // membro → 404, come un'App che non c'è
+        const host = access.role === null ? null : await embedHostApp(embedOrigin, access.organizationId);
+        if (!host || access.role === null) {
           res.status(404).json({ error: HOST_APP_NOT_FOUND });
           return;
         }

@@ -60,6 +60,16 @@ beforeAll(async () => {
   app.get("/protetta", injectSession, auth.requireAuth, reply);
   app.get("/platform/organizations", injectSession, auth.requireAuth, reply);
   app.get("/auth/me", injectSession, auth.requireAuth, reply);
+  // App ospite della richiesta (come lo stato del pannello e la chat del Responsabile)
+  app.get("/app-ospite", injectSession, auth.requireAuth, async (req, res) => {
+    const { requireHostApp } = await import("./embed/host-app");
+    try {
+      const host = await requireHostApp(req, undefined);
+      res.json({ slug: host.slug, organizationId: host.organizationId });
+    } catch (err) {
+      res.status((err as { status?: number }).status ?? 500).json({ error: (err as Error).message });
+    }
+  });
   server = http.createServer(app);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -311,7 +321,7 @@ describe("pannello incorporato", () => {
   it("organizzazione dell'App ospite: req.auth la porta, canale embed", async () => {
     const { organizationId, userId } = await createOrgWithMember("member");
     await db.insert(appsTable).values({ name: "Ospite", slug: "ospite", baseUrl: `${ORIGIN}/app`, organizationId });
-    expect(await authorize.embedGrantOrganization(`embed:${ORIGIN}`, userId)).toBe(organizationId);
+    expect(await authorize.embedGrantOrganization(`embed:${ORIGIN}`, userId, organizationId)).toBe(organizationId);
     const raw = await oauthAccess({ userId, organizationId, kind: "embed" });
     const res = await get("/protetta", raw);
     expect(res.status).toBe(200);
@@ -330,7 +340,7 @@ describe("pannello incorporato", () => {
     const res = await get("/protetta", raw);
     expect(res.status).toBe(404);
     expect(res.json).toEqual({ error: "App non trovata" });
-    expect(await authorize.embedGrantOrganization(`embed:${ORIGIN}`, userId)).toBeNull();
+    expect(await authorize.embedGrantOrganization(`embed:${ORIGIN}`, userId, null)).toBeNull();
   });
 
   it("App ospite in un'altra organizzazione o assente: 404", async () => {
@@ -341,5 +351,68 @@ describe("pannello incorporato", () => {
     await addMember(foreign, userId, "member");
     await db.insert(appsTable).values({ name: "Ospite", slug: "ospite", baseUrl: ORIGIN, organizationId: foreign });
     expect((await get("/protetta", raw)).status).toBe(404);
+  });
+
+  describe("App con la stessa origine in due organizzazioni", () => {
+    for (const bFirst of [true, false]) {
+      it(`membro solo di A: consente e lavora con l'App di A (App di B con id ${bFirst ? "più basso" : "più alto"})`, async () => {
+        const a = await createOrgWithMember("member");
+        const b = await createOrgWithMember("admin");
+        const insertB = () => db.insert(appsTable).values({ name: "Di B", slug: "ospite-b", baseUrl: ORIGIN, organizationId: b.organizationId });
+        const insertA = () => db.insert(appsTable).values({ name: "Di A", slug: "ospite-a", baseUrl: `${ORIGIN}/a`, organizationId: a.organizationId });
+        if (bFirst) {
+          await insertB();
+          await insertA();
+        } else {
+          await insertA();
+          await insertB();
+        }
+        // Nessuna organizzazione attiva che abbia l'App: si cerca tra quelle dell'utente
+        expect(await authorize.embedGrantOrganization(`embed:${ORIGIN}`, a.userId, null)).toBe(a.organizationId);
+        expect(await authorize.embedGrantOrganization(`embed:${ORIGIN}`, a.userId, a.organizationId)).toBe(a.organizationId);
+        const raw = await oauthAccess({ userId: a.userId, organizationId: a.organizationId, kind: "embed" });
+        const res = await get("/protetta", raw);
+        expect(res.status).toBe(200);
+        expect(res.json).toMatchObject({ organizationId: a.organizationId });
+        expect((await get("/app-ospite", raw)).json).toEqual({ slug: "ospite-a", organizationId: a.organizationId });
+      });
+    }
+
+    it("membro di A e di B: il collegamento va all'organizzazione attiva, se ha l'App; altrimenti alla prima per id che ce l'ha", async () => {
+      const a = await createOrgWithMember("member");
+      const b = await createOrg();
+      await addMember(b, a.userId, "member");
+      const c = await createOrg();
+      await addMember(c, a.userId, "member");
+      await db.insert(appsTable).values([
+        { name: "Di B", slug: "ospite-b", baseUrl: ORIGIN, organizationId: b },
+        { name: "Di A", slug: "ospite-a", baseUrl: ORIGIN, organizationId: a.organizationId },
+      ]);
+      expect(await authorize.embedGrantOrganization(`embed:${ORIGIN}`, a.userId, a.organizationId)).toBe(a.organizationId);
+      expect(await authorize.embedGrantOrganization(`embed:${ORIGIN}`, a.userId, b)).toBe(b);
+      // C attiva ma senza l'App: la prima per id tra le sue che ce l'ha (A, creata prima di B)
+      expect(await authorize.embedGrantOrganization(`embed:${ORIGIN}`, a.userId, c)).toBe(Math.min(a.organizationId, b));
+      const rawB = await oauthAccess({ userId: a.userId, organizationId: b, kind: "embed" });
+      expect((await get("/app-ospite", rawB)).json).toEqual({ slug: "ospite-b", organizationId: b });
+    });
+
+    it("un'App con la stessa origine creata in B dopo il consenso non cambia nulla per il collegamento di A", async () => {
+      const a = await createOrgWithMember("member");
+      const b = await createOrgWithMember("admin");
+      await addMember(b.organizationId, a.userId, "member");
+      await db.insert(appsTable).values({ name: "Di A", slug: "ospite-a", baseUrl: ORIGIN, organizationId: a.organizationId });
+      const raw = await oauthAccess({ userId: a.userId, organizationId: a.organizationId, kind: "embed" });
+      await db.insert(appsTable).values({ name: "Di B", slug: "ospite-b", baseUrl: ORIGIN, organizationId: b.organizationId });
+      expect((await get("/protetta", raw)).json).toMatchObject({ organizationId: a.organizationId });
+      expect((await get("/app-ospite", raw)).json).toEqual({ slug: "ospite-a", organizationId: a.organizationId });
+      // A ricrea la sua App (ora con id più alto di quella di B): il collegamento resta su A e sulla sua App
+      await db.delete(appsTable).where(eq(appsTable.slug, "ospite-a"));
+      await db.insert(appsTable).values({ name: "Di A", slug: "ospite-a2", baseUrl: ORIGIN, organizationId: a.organizationId });
+      expect((await get("/protetta", raw)).json).toMatchObject({ organizationId: a.organizationId });
+      expect((await get("/app-ospite", raw)).json).toEqual({ slug: "ospite-a2", organizationId: a.organizationId });
+      // App di A tolta: 404, mai l'App di B
+      await db.delete(appsTable).where(eq(appsTable.slug, "ospite-a2"));
+      expect((await get("/protetta", raw)).status).toBe(404);
+    });
   });
 });

@@ -228,7 +228,7 @@ export function createCharactersRouter(): IRouter {
       // Con il pannello incorporato `host.app` lo scrive la pagina ospite: lo slug vero è quello dell'App del token
       if (page?.host && req.auth?.kind === "token" && req.auth.via === "embed") {
         // Origine senza App registrata: nessun nome canonico, il contesto della pagina ospite si toglie invece di dare errore
-        const hostApp = req.auth.embedOrigin === undefined ? null : await embedHostApp(req.auth.embedOrigin);
+        const hostApp = req.auth.embedOrigin === undefined ? null : await embedHostApp(req.auth.embedOrigin, req.auth.organizationId);
         page = hostApp ? { ...page, host: { ...page.host, app: hostApp.slug } } : null;
       }
       const conv = await getConversation(userId, id);

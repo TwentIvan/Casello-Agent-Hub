@@ -5,7 +5,7 @@ import { sameResource, scopeAllowed } from "./config";
 import { embedCallbackUri, originOfEmbedClient } from "../embed/origins";
 import { downloadClientDocument, redirectMatches, resolveClient, saveDocumentClient, type DocumentDownloader } from "./clients";
 import { embedHostApp } from "../embed/host-app";
-import { membership } from "../org/membership";
+import { listMemberships } from "../org/membership";
 
 export const CODE_TTL_MS = 10 * 60 * 1000;
 export const CONNECTOR_SCOPES = ["mcp", "api:write"];
@@ -144,14 +144,22 @@ async function documentClientRowId(p: AuthorizeParams, deps: AuthorizeDeps): Pro
 }
 
 /**
- * Organizzazione di un collegamento del pannello incorporato: quella dell'App ospite (prima App con il `base_url`
- * dell'origine del client), se l'utente ne è membro; altrimenti null (App mancante, senza organizzazione o non sua).
+ * Organizzazione di un collegamento del pannello incorporato. L'App ospite (un'App con il `base_url` dell'origine del
+ * client) si cerca sempre dentro un'organizzazione dell'utente: prima quella attiva, poi le altre sue in ordine di id; la
+ * prima che ne ha una dà l'organizzazione. Null se nessuna delle sue ha un'App con quell'origine (o l'origine non vale).
+ * Le App con la stessa origine di organizzazioni di cui l'utente non è membro non contano mai.
  */
-export async function embedGrantOrganization(clientId: string, userId: number): Promise<number | null> {
+export async function embedGrantOrganization(clientId: string, userId: number, activeOrganizationId: number | null): Promise<number | null> {
   const origin = originOfEmbedClient(clientId);
-  const app = origin === null ? null : await embedHostApp(origin);
-  if (!app || app.organizationId === null) return null;
-  return (await membership(userId, app.organizationId)) === null ? null : app.organizationId;
+  if (origin === null) return null;
+  const mine = (await listMemberships(userId)).map((m) => m.organizationId);
+  const order = activeOrganizationId !== null && mine.includes(activeOrganizationId)
+    ? [activeOrganizationId, ...mine.filter((id) => id !== activeOrganizationId)]
+    : mine;
+  for (const organizationId of order) {
+    if (await embedHostApp(origin, organizationId)) return organizationId;
+  }
+  return null;
 }
 
 /**

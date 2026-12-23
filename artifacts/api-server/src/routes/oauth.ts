@@ -68,19 +68,20 @@ function saveSession(req: Request): Promise<void> {
 }
 
 /**
- * Organizzazione a cui legare il collegamento: per il pannello incorporato quella dell'App ospite (l'utente deve esserne
- * membro), per l'app Claude quella attiva della sessione. Null con il messaggio da mostrare se non ce n'è una.
+ * Organizzazione a cui legare il collegamento: per il pannello incorporato la prima, tra quella attiva e poi le altre
+ * dell'utente per id, che ha un'App con l'origine del client (`embedGrantOrganization`); per l'app Claude quella attiva della
+ * sessione. Il messaggio da mostrare se non ce n'è una.
  */
 async function grantOrganization(
   req: Request,
   userId: number,
   params: AuthorizeParams,
 ): Promise<{ organizationId: number } | { error: string }> {
+  const org = await resolveSessionOrganization(req, userId);
   if (params.clientKind === "embed") {
-    const organizationId = await embedGrantOrganization(params.clientId, userId);
+    const organizationId = await embedGrantOrganization(params.clientId, userId, org?.organizationId ?? null);
     return organizationId === null ? { error: ORG_MESSAGES.embedNotMember } : { organizationId };
   }
-  const org = await resolveSessionOrganization(req, userId);
   return org === null ? { error: ORG_MESSAGES.noOrganization } : { organizationId: org.organizationId };
 }
 

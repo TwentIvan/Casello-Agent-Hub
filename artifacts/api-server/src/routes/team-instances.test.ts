@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { db, pool, aiAccountsTable, aiModelsTable, appsTable, usersTable } from "@workspace/db";
 import { encryptSecret } from "../lib/secrets";
+import { asMember } from "../../test/org-fixtures";
 
 // Route delle squadre (istanze) sull'app completa senza login (AUTH_DISABLED=true)
 
@@ -240,8 +241,8 @@ describe("route delle squadre", () => {
   });
 
   it("con un token: GET con api:read, scrittura solo con api:write", async () => {
-    const rt = (await createApiToken(userId, "lettura", 30, ["api:read"])).token;
-    const wt = (await createApiToken(userId, "scrittura", 30, ["api:write"])).token;
+    const rt = (await createApiToken(await asMember(userId), "lettura", 30, ["api:read"])).token;
+    const wt = (await createApiToken(await asMember(userId), "scrittura", 30, ["api:write"])).token;
     const body = { name: "S", ref: { appId, type: "wi", id: "1" }, roles: [role()] };
     expect((await api("GET", "/team-instances", undefined, rt)).status).toBe(200);
     expect((await api("POST", "/team-instances", body, rt)).status).toBe(403);
@@ -253,7 +254,7 @@ describe("concessione del merge: solo l'utente", () => {
   const DENIED = "il token non ha l'ambito per questa operazione: solo l'utente concede il merge a un ruolo";
   const dev = (over: Record<string, unknown> = {}) => role({ key: "dev", name: "Sviluppo", isLead: false, ...over });
   const body = (roles: unknown[]) => ({ name: "Squadra", roles, localSkills: [] });
-  const agentToken = async () => (await createApiToken(userId, "Agente", 30, ["agent"])).token;
+  const agentToken = async () => (await createApiToken(await asMember(userId), "Agente", 30, ["agent"])).token;
 
   beforeEach(async () => {
     // Un ruolo con il codice vuole l'App collegata a GitHub tramite installazione

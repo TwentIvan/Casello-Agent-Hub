@@ -14,6 +14,7 @@ import {
 } from "@workspace/db";
 import { encryptSecret } from "../lib/secrets";
 import { nodeModelFor } from "../../test/node-turn-fixture";
+import { asMember } from "../../test/org-fixtures";
 
 // Modello del centralino dell'utente, sull'app completa senza login (AUTH_DISABLED=true: l'utente corrente è dev@localhost). Account e
 // modelli si inseriscono a mano; nessuna chiamata ai provider (indirizzi https finti, mai contattati).
@@ -143,7 +144,7 @@ describe("modello del centralino", () => {
       process.env["ALLOWED_EMAILS"] = "token@example.com";
       const [user] = await db.insert(usersTable).values({ email: "token@example.com", name: "Token" }).returning();
       const model = await modelOf(user!.id, "del-token");
-      const { token } = await createApiToken(user!.id, "Script", 30, ["api:read", "api:write"]);
+      const { token } = await createApiToken(await asMember(user!.id), "Script", 30, ["api:read", "api:write"]);
       const put = await api("PUT", "/account/centralino-model", { aiModelId: model }, token);
       expect(put.status).toBe(403);
       expect(put.json).toEqual({ error: "operazione disponibile solo con il login" });

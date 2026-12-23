@@ -27,6 +27,7 @@ import { startRun } from "../src/lib/run-executor";
 import { pageActionsHash } from "../src/lib/apps/page-actions";
 import { encryptSecret } from "../src/lib/secrets";
 import { allowTestLoopback, startFakeProvider, type FakeProvider } from "./fake-provider";
+import { ensureMember } from "./org-fixtures";
 
 // Prova di flusso del riordino del plugin: pannello incorporato collegato → stato con le azioni della pagina → clic su
 // un'azione → run del Responsabile con l'azione nell'input → voce in «Da confermare». Più: scheda `page_actions` di Lucius,
@@ -101,6 +102,8 @@ beforeEach(async () => {
   resetEmbedStatusLimits();
   const [user] = await db.insert(usersTable).values({ email: "dev@localhost", name: "Ivan" }).returning();
   userId = user!.id;
+  // Il pannello lavora nell'organizzazione dell'App ospite, di cui l'utente è membro
+  const organizationId = await ensureMember(userId);
   const [account] = await db
     .insert(aiAccountsTable)
     .values({ userId, name: "Account", provider: "custom", baseUrl: fake.baseUrl, allowPrivateNetwork: true, apiKeyEnc: encryptSecret("k"), status: "ok" })
@@ -109,14 +112,14 @@ beforeEach(async () => {
   modelId = model!.id;
   await db.update(usersTable).set({ alfredChatAiModelId: modelId, luciusAiModelId: modelId }).where(eq(usersTable.id, userId));
 
-  const [casello] = await db.insert(appsTable).values({ name: "Botcave", slug: "casello", baseUrl: "http://casello.example" }).returning();
+  const [casello] = await db.insert(appsTable).values({ name: "Botcave", slug: "casello", baseUrl: "http://casello.example", organizationId }).returning();
   const [caselloLead] = await db
     .insert(agentsTable)
     .values({ appId: casello!.id, name: "Responsabile", role: "general", status: "active", aiModelId: modelId })
     .returning();
   caselloLeadId = caselloLead!.id;
 
-  const [thu] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "thu", baseUrl: HUB, pageActions: TASK_ACTIONS }).returning();
+  const [thu] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "thu", baseUrl: HUB, pageActions: TASK_ACTIONS, organizationId }).returning();
   thuId = thu!.id;
   const [lead] = await db
     .insert(agentsTable)
@@ -289,19 +292,14 @@ describe("plugin: azioni della pagina", () => {
     expect(run!.input).toContain(`<dati>app thu, pagina task, id 7, "T"</dati>`);
   });
 
-  it("Alfred dal pannello di un'origine senza App registrata: 202 e contesto della pagina tolto, non 500", async () => {
+  it("pannello di un'origine senza più un'App registrata: 404 su ogni route (nessuna organizzazione), nessun turno", async () => {
     const t = await embedToken();
     const id = (await api("GET", "/characters/alfred/thread", undefined, t)).json.id as number;
     // Il token resta quello dell'origine ammessa, ma nessuna App ha più quel base_url
     await db.update(appsTable).set({ baseUrl: "https://altro.example" }).where(eq(appsTable.id, thuId));
     const sent = await api("POST", `/character-conversations/${id}/messages`, { content: "Ciao", pageContext: HOST_PAGE }, t);
-    expect(sent.status).toBe(202);
-    expect(sent.json.pageContext ?? null).toBeNull();
-    for (let i = 0; i < 100; i++) {
-      const d = await api("GET", `/character-conversations/${id}`, undefined, t);
-      if (d.json?.turnStatus === "idle") break;
-      await new Promise((r) => setTimeout(r, 50));
-    }
+    expect(sent.status).toBe(404);
+    expect(sent.json).toEqual({ error: "App non trovata" });
   });
 
   it("conversazione del Responsabile senza App: irraggiungibile dal pannello (404)", async () => {

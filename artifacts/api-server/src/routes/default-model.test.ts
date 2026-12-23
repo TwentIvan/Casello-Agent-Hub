@@ -13,6 +13,7 @@ import {
   usersTable,
 } from "@workspace/db";
 import { encryptSecret } from "../lib/secrets";
+import { asMember } from "../../test/org-fixtures";
 
 // Modello predefinito dell'utente e ripiego «scelto → predefinito → nessuno» per gli agenti che Casello
 // crea, sull'app completa senza login (AUTH_DISABLED=true: l'utente corrente è dev@localhost). Account e
@@ -144,7 +145,7 @@ describe("modello predefinito dell'utente", () => {
       process.env["ALLOWED_EMAILS"] = "token@example.com";
       const [user] = await db.insert(usersTable).values({ email: "token@example.com", name: "Token" }).returning();
       const model = await modelOf(user!.id, "del-token");
-      const { token } = await createApiToken(user!.id, "Script", 30, ["api:read", "api:write"]);
+      const { token } = await createApiToken(await asMember(user!.id), "Script", 30, ["api:read", "api:write"]);
       const put = await api("PUT", "/account/default-model", { aiModelId: model }, token);
       expect(put.status).toBe(403);
       expect(put.json).toEqual({ error: "operazione disponibile solo con il login" });

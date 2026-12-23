@@ -8,12 +8,14 @@ import { oauthBase } from "./config";
 import { OAuthError } from "./errors";
 import { exchangeCode, refreshTokens, resolveLostRefresh, verifyAccessToken } from "./tokens";
 import { resetCanEnterCache } from "../org/enter-cache";
+import { addMember, ensureMember, removeMemberRow } from "../../../test/org-fixtures";
 
 const CB = "https://claude.ai/api/mcp/auth_callback";
 const VERIFIER = "v".repeat(60);
 const CHALLENGE = createHash("sha256").update(VERIFIER).digest("base64url");
 
 let userId: number;
+let organizationId: number;
 let clientId: string;
 let clientRowId: number;
 const saved = process.env["ALLOWED_EMAILS"];
@@ -36,6 +38,7 @@ beforeEach(async () => {
   await reset();
   const [u] = await db.insert(usersTable).values({ email: "tok@example.test" }).returning({ id: usersTable.id });
   userId = u!.id;
+  organizationId = await ensureMember(userId, "member");
   const reg = await registerClient({ redirect_uris: [CB], client_name: "Claude" });
   clientId = (reg.body as { client_id: string }).client_id;
   const [row] = await pool.query("SELECT id FROM oauth_clients WHERE client_id = $1", [clientId]).then((r) => r.rows);
@@ -46,7 +49,7 @@ function params(over: Partial<AuthorizeParams> = {}): AuthorizeParams {
   return { clientId, clientRowId, clientName: "Claude", clientKind: "dcr", displayHost: "claude.ai", redirectUri: CB, codeChallenge: CHALLENGE, state: "s", ...over };
 }
 async function getCode(): Promise<string> {
-  const url = new URL(await approve(userId, params()));
+  const url = new URL(await approve(userId, organizationId, params()));
   return url.searchParams.get("code")!;
 }
 function form(code: string, over: Record<string, unknown> = {}) {
@@ -177,18 +180,17 @@ describe("rinnovo", () => {
 });
 
 describe("verifyAccessToken", () => {
-  it("scaduto, revocato o utente fuori da ALLOWED_EMAILS → null", async () => {
+  it("scaduto, revocato o utente fuori dall'organizzazione del collegamento → null", async () => {
     const t = await exchangeCode(form(await getCode()));
-    expect(await verifyAccessToken(t.access_token)).toMatchObject({ userId });
+    expect(await verifyAccessToken(t.access_token)).toMatchObject({ userId, organizationId, role: "member" });
     expect(await verifyAccessToken("cao_sconosciuto")).toBeNull();
     expect(await verifyAccessToken(t.refresh_token)).toBeNull();
 
-    process.env["ALLOWED_EMAILS"] = "altro@example.test";
-    // L'esito di canEnter resta in cache 60 s (come per le sessioni): qui si vuole l'effetto subito
-    resetCanEnterCache();
+    await removeMemberRow(organizationId, userId);
     expect(await verifyAccessToken(t.access_token)).toBeNull();
-    process.env["ALLOWED_EMAILS"] = "tok@example.test";
-    resetCanEnterCache();
+    // Il rinnovo non vale più: niente token nuovi fuori dall'organizzazione
+    await rejects(refreshTokens({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: clientId }), "invalid_grant");
+    await addMember(organizationId, userId, "member");
     expect(await verifyAccessToken(t.access_token)).not.toBeNull();
 
     await pool.query("UPDATE oauth_tokens SET expires_at = timezone('utc', now()) - interval '1 minute' WHERE kind = 'access'");

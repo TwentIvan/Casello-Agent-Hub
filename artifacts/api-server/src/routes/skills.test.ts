@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { pool } from "@workspace/db";
 import { createSkill, updateSkill } from "../lib/teams/skills";
+import { asMember } from "../../test/org-fixtures";
 
 // Catalogo delle skill sull'app completa senza login (AUTH_DISABLED=true), più la libreria
 // direttamente per le transazioni e la concorrenza.
@@ -209,8 +210,8 @@ describe("catalogo delle skill", () => {
     await api("POST", "/skills", newSkill());
     const { rows } = await pool.query("INSERT INTO users (email, name) VALUES ('dev@localhost','Dev') ON CONFLICT (email) DO UPDATE SET name='Dev' RETURNING id");
     const userId = rows[0].id as number;
-    const read = (await createApiToken(userId, "lettura", 30, ["api:read"])).token;
-    const write = (await createApiToken(userId, "scrittura", 30, ["api:write"])).token;
+    const read = (await createApiToken(await asMember(userId), "lettura", 30, ["api:read"])).token;
+    const write = (await createApiToken(await asMember(userId), "scrittura", 30, ["api:write"])).token;
     expect((await api("GET", "/skills", undefined, read)).status).toBe(200);
     expect((await api("POST", "/skills", newSkill({ code: "x.y" }), read)).status).toBe(403);
     expect((await api("POST", "/skills", newSkill({ code: "x.y" }), write)).status).toBe(201);

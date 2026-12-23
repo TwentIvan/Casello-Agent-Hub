@@ -35,6 +35,7 @@ import { activateInstance } from "../teams/turn-runner";
 import { setCentralinoModel } from "../ai/default-model";
 import { actionDecideRateLimit, consumeActionDecision, consumeTeamMessage, teamMessageRateLimit } from "../../middlewares/rate-limit";
 import { mcpRouter } from "./server";
+import { ensureMember } from "../../../test/org-fixtures";
 
 // Strumenti del centralino su /mcp: dati solo dell'utente del token, coda delle conferme, messaggi al capo.
 
@@ -120,6 +121,8 @@ beforeEach(async () => {
   const [o] = await db.insert(usersTable).values({ email: "altro@example.com" }).returning();
   userId = u!.id;
   otherId = o!.id;
+  await ensureMember(userId);
+  await ensureMember(otherId);
   // Il limite dei messaggi al capo è per utente in memoria: ogni test ha utenti nuovi (nessun RESTART IDENTITY)
   // Decidere la coda dal centralino vuole anche l'ambito api:write
   token = (await createApiToken(userId, "Mac", 30, ["mcp", "api:write"])).token;

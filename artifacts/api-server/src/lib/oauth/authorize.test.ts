@@ -5,6 +5,7 @@ import { db, oauthClientsTable, oauthGrantsTable, pool, usersTable } from "@work
 import { AuthorizePageError, approve, validateAuthorizeRequest } from "./authorize";
 import type { DocumentDownloader } from "./clients";
 import { exchangeCode } from "./tokens";
+import { ensureMember } from "../../../test/org-fixtures";
 
 // Client documento (client_id = URL https): alla pagina di consenso si scarica e si valida ma non si salva; la riga in
 // oauth_clients nasce solo al consenso. Così aprire la pagina non riempie il tetto dei 1 000 client.
@@ -15,6 +16,7 @@ const VERIFIER = "v".repeat(60);
 const CHALLENGE = createHash("sha256").update(VERIFIER).digest("base64url");
 const savedEmails = process.env["ALLOWED_EMAILS"];
 let userId: number;
+let organizationId: number;
 
 const docFetch =
   (body: object): DocumentDownloader =>
@@ -29,6 +31,7 @@ function query(clientId: string, over: Record<string, string> = {}): Record<stri
 async function reset() {
   await pool.query("TRUNCATE oauth_clients RESTART IDENTITY CASCADE");
   await pool.query("DELETE FROM users WHERE email = 'auth-doc@example.test'");
+  if (organizationId !== undefined) await pool.query("DELETE FROM organizations WHERE id = $1", [organizationId]);
 }
 
 beforeAll(() => {
@@ -43,6 +46,7 @@ beforeEach(async () => {
   await reset();
   const [u] = await db.insert(usersTable).values({ email: "auth-doc@example.test" }).returning({ id: usersTable.id });
   userId = u!.id;
+  organizationId = await ensureMember(userId, "member");
 });
 
 describe("client documento: si salva solo al consenso", () => {
@@ -57,7 +61,7 @@ describe("client documento: si salva solo al consenso", () => {
 
   it("consenso: la riga nasce, il collegamento è suo e il codice si scambia col client_id documento", async () => {
     const p = await validateAuthorizeRequest(query(DOC_URL), { download: docFetch(DOC) });
-    const url = new URL(await approve(userId, p, { download: docFetch(DOC) }));
+    const url = new URL(await approve(userId, organizationId, p, { download: docFetch(DOC) }));
     const [row] = await db.select().from(oauthClientsTable).where(eq(oauthClientsTable.clientId, DOC_URL));
     expect(row).toMatchObject({ kind: "metadata", name: "App di prova", redirectUris: [CB] });
     const [grant] = await db.select().from(oauthGrantsTable);
@@ -77,15 +81,15 @@ describe("client documento: si salva solo al consenso", () => {
     };
     const again = await validateAuthorizeRequest(query(DOC_URL), { download: boom });
     expect(again.clientRowId).toBe(row!.id);
-    await approve(userId, again, { download: boom });
+    await approve(userId, organizationId, again, { download: boom });
     expect(await db.select().from(oauthClientsTable)).toHaveLength(1);
   });
 
   it("documento cambiato tra pagina e consenso (ritorno non più ammesso o documento sparito): nessuna riga, nessun collegamento", async () => {
     const p = await validateAuthorizeRequest(query(DOC_URL), { download: docFetch(DOC) });
     const other = { ...DOC, redirect_uris: ["http://localhost:4000/callback"] };
-    await expect(approve(userId, p, { download: docFetch(other) })).rejects.toBeInstanceOf(AuthorizePageError);
-    await expect(approve(userId, p, { download: async () => null })).rejects.toBeInstanceOf(AuthorizePageError);
+    await expect(approve(userId, organizationId, p, { download: docFetch(other) })).rejects.toBeInstanceOf(AuthorizePageError);
+    await expect(approve(userId, organizationId, p, { download: async () => null })).rejects.toBeInstanceOf(AuthorizePageError);
     expect(await db.select().from(oauthClientsTable)).toHaveLength(0);
     expect(await db.select().from(oauthGrantsTable)).toHaveLength(0);
   });
@@ -97,7 +101,7 @@ describe("client documento: si salva solo al consenso", () => {
     );
     // Con 999 client il documento passa e, al consenso, diventa il millesimo
     const p = await validateAuthorizeRequest(query(DOC_URL), { download: docFetch(DOC) });
-    await approve(userId, p, { download: docFetch(DOC) });
+    await approve(userId, organizationId, p, { download: docFetch(DOC) });
     const newId = "https://nuovo.example.com/m.json";
     await expect(validateAuthorizeRequest(query(newId), { download: docFetch({ ...DOC, client_id: newId }) })).rejects.toBeInstanceOf(
       AuthorizePageError,

@@ -2,7 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { and, eq, gt, isNull, lt, or, sql } from "drizzle-orm";
 import { db, oauthClientsTable, oauthCodesTable, oauthGrantsTable, oauthTokensTable, usersTable } from "@workspace/db";
 import type { TokenScope } from "../api-tokens";
-import { canEnterCached } from "../org/membership";
+import { membershipCached } from "../org/membership";
+import type { OrgRole } from "../org/types";
 import { originOfEmbedClient, embedAllowedOrigins } from "../embed/origins";
 import { sha256Hex } from "./authorize";
 import { sameResource } from "./config";
@@ -169,6 +170,7 @@ export async function refreshTokens(form: Record<string, unknown>): Promise<Toke
       grantClientRowId: oauthGrantsTable.clientRowId,
       revokedAt: oauthGrantsTable.revokedAt,
       userId: oauthGrantsTable.userId,
+      organizationId: oauthGrantsTable.organizationId,
       clientKind: oauthClientsTable.kind,
       clientId: oauthClientsTable.clientId,
     })
@@ -180,7 +182,8 @@ export async function refreshTokens(form: Record<string, unknown>): Promise<Toke
   if (!row || row.kind !== "refresh" || row.grantClientRowId !== clientRowId || row.revokedAt !== null) throw invalidGrant();
 
   if (row.usedAt !== null) return handleReuse(row.grantId, row.usedAt); // riuso: tolleranza o probabile furto
-  if (row.expiresAt.getTime() <= Date.now() || !(await canEnterCached(row.userId))) throw invalidGrant();
+  // Il collegamento vale solo finché l'utente è membro della sua organizzazione (righe senza organizzazione: mai)
+  if (row.expiresAt.getTime() <= Date.now() || !(await grantRole(row.userId, row.organizationId))) throw invalidGrant();
 
   const out = await db.transaction(async (tx) => {
     const won = await tx
@@ -196,15 +199,26 @@ export async function refreshTokens(form: Record<string, unknown>): Promise<Toke
   return out;
 }
 
-/** Verifica un token d'accesso `cao_…` (con il `client_id` del suo client): null se sconosciuto, scaduto, revocato o utente non più ammesso. */
+/** Ruolo dell'utente nell'organizzazione del collegamento (in cache per 60 s); null senza organizzazione o se non ne è membro. */
+async function grantRole(userId: number, organizationId: number | null): Promise<OrgRole | null> {
+  return organizationId === null ? null : membershipCached(userId, organizationId);
+}
+
+/**
+ * Verifica un token d'accesso `cao_…` (con il `client_id` del suo client): null se sconosciuto, scaduto, revocato, senza
+ * organizzazione o, per l'app Claude, se l'utente non è più membro dell'organizzazione del collegamento (fissata al
+ * consenso). Per il pannello incorporato `role` è null se l'utente non ne è membro: decide `requireAuth` (404, come
+ * un'App ospite che non c'è).
+ */
 export async function verifyAccessToken(
   raw: string,
-): Promise<{ userId: number; grantId: number; scopes: TokenScope[]; clientId: string } | null> {
+): Promise<{ userId: number; grantId: number; scopes: TokenScope[]; clientId: string; organizationId: number; role: OrgRole | null } | null> {
   if (!raw.startsWith("cao_")) return null;
   const [row] = await db
     .select({
       grantId: oauthGrantsTable.id,
       userId: oauthGrantsTable.userId,
+      organizationId: oauthGrantsTable.organizationId,
       scopes: oauthGrantsTable.scopes,
       lastUsedAt: oauthGrantsTable.lastUsedAt,
       clientKind: oauthClientsTable.kind,
@@ -222,7 +236,9 @@ export async function verifyAccessToken(
         isNull(oauthGrantsTable.revokedAt),
       ),
     );
-  if (!row || !(await canEnterCached(row.userId))) return null;
+  if (!row || row.organizationId === null) return null;
+  const role = await grantRole(row.userId, row.organizationId);
+  if (role === null && row.clientKind !== "embed") return null;
 
   // Un collegamento embed vale solo finché l'origine del suo client è ammessa: poi si revoca alla prima richiesta
   if (row.clientKind === "embed") {
@@ -248,5 +264,12 @@ export async function verifyAccessToken(
         ),
       );
   }
-  return { userId: row.userId, grantId: row.grantId, scopes: row.scopes as TokenScope[], clientId: row.clientId };
+  return {
+    userId: row.userId,
+    grantId: row.grantId,
+    scopes: row.scopes as TokenScope[],
+    clientId: row.clientId,
+    organizationId: row.organizationId,
+    role,
+  };
 }

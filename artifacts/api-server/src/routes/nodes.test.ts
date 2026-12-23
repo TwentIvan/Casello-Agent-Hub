@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { apiTokensTable, db, nodesTable, pool, usersTable } from "@workspace/db";
+import { asMember } from "../../test/org-fixtures";
 
 // Nodi locali e token d'ambito `node`, sull'app completa (porta 0) con AUTH_DISABLED=true: senza header la
 // richiesta passa come «sessione» di sviluppo (dev@localhost), con l'header conta solo il token.
@@ -131,7 +132,7 @@ describe("nodi registrati", () => {
     expect((await api("POST", "/node/heartbeat")).status).toBe(403);
     const userId = await devUserId();
     for (const scopes of [["mcp"], ["api:read"], ["api:write"]] as const) {
-      const { token } = await createApiToken(userId, "Script", 30, [...scopes]);
+      const { token } = await createApiToken(await asMember(userId), "Script", 30, [...scopes]);
       const res = await api("POST", "/node/heartbeat", { token, body: HEARTBEAT });
       expect(res.status, scopes.join()).toBe(403);
       expect(res.json).toEqual({ error: MSG.scope });
@@ -168,7 +169,7 @@ describe("nodi registrati", () => {
   it("POST /account/tokens con scopes node → 400; token personali non si gestiscono con un token", async () => {
     const res = await api("POST", "/account/tokens", { body: { name: "X", expiresInDays: 30, scopes: ["node"] } });
     expect(res.status).toBe(400);
-    const { token } = await createApiToken(await devUserId(), "Script", 30, ["api:write"]);
+    const { token } = await createApiToken(await asMember(await devUserId()), "Script", 30, ["api:write"]);
     for (const [method, path, body] of [["GET", "/account/nodes"], ["POST", "/account/nodes", { name: "Z" }]] as const) {
       const out = await api(method, path, { token, body });
       expect(out.status, path).toBe(403);
@@ -222,7 +223,7 @@ describe("cartelle del nodo", () => {
     const { node } = await createNode(otherUserId, "Altrui");
     expect((await api("GET", `/account/nodes/${node.id}/folders`)).status).toBe(404);
     const mine = await createNode(await devUserId(), "Mio");
-    const { token } = await createApiToken(await devUserId(), "Script", 30, ["api:read"]);
+    const { token } = await createApiToken(await asMember(await devUserId()), "Script", 30, ["api:read"]);
     const res = await api("GET", `/account/nodes/${mine.node.id}/folders`, { token });
     expect(res.status).toBe(403);
     expect(res.json).toEqual({ error: MSG.sessionOnly });

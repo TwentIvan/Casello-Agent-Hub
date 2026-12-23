@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { db, agentsTable, appsTable, pendingActionsTable, runsTable, usersTable } from "@workspace/db";
 import { publishRunChange, runChangeListenerCount } from "../lib/live/events";
+import { asMember } from "../../test/org-fixtures";
 
 // Aggiornamenti in tempo reale (issue #108) sull'app completa senza login (AUTH_DISABLED=true: utente dev@localhost).
 // Nessuno scheduler delle run: le run inserite a mano restano nello stato scelto.
@@ -194,7 +195,7 @@ describe("GET /api/live", () => {
 
   it("con un token personale → 403 (solo login); l'attività degli agenti vale anche con api:read", async () => {
     const { createApiToken } = await import("../lib/api-tokens");
-    const { token } = await createApiToken(await devUserId(), "live", 1, ["api:read"]);
+    const { token } = await createApiToken(await asMember(await devUserId()), "live", 1, ["api:read"]);
     const auth = { authorization: `Bearer ${token}` };
     const res = await api("GET", "/live", auth);
     expect(res.status).toBe(403);

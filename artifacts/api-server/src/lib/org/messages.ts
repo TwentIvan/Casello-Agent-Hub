@@ -15,4 +15,9 @@ export const ORG_MESSAGES = {
   memberNotFound: "membro non trovato",
   inviteNotFound: "invito non trovato",
   platformAdminNotFound: "amministratore non trovato",
+  noOrganization: "non fai parte di nessuna organizzazione: chiedi un invito",
+  embedNotMember: "questa app non appartiene a un'organizzazione di cui fai parte",
+  runsTokenApp: "un token con l'ambito runs va legato a un'App: sceglila",
+  tokenAppOnlyRuns: "l'App si sceglie solo per un token con l'ambito runs",
+  tokenAppNotFound: "App non trovata nell'organizzazione",
 } as const;

@@ -462,7 +462,8 @@ paths:
       summary: Crea un token personale
       description: >-
         Il valore del token (prefisso cas_) compare solo in questa risposta: a riposo resta solo
-        l'hash.
+        l'hash. Il token è legato all'organizzazione attiva della sessione e vale finché l'utente ne è membro;
+        con l'ambito runs va legato anche a un'App di quell'organizzazione (appId).
       requestBody:
         required: true
         content:
@@ -13271,6 +13272,12 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ApiTokenScope"
+        organizationId:
+          type: ["integer", "null"]
+          description: Organizzazione a cui il token è legato (quella attiva alla creazione); null per i token di prima delle organizzazioni, che non valgono
+        appId:
+          type: ["integer", "null"]
+          description: App a cui è legato un token d'ambito runs; null per gli altri
 
     ApiTokenScope:
       type: string
@@ -13294,6 +13301,9 @@ components:
           description: Almeno uno, senza ripetizioni; se omesso vale solo mcp
           items:
             $ref: "#/components/schemas/ApiTokenScope"
+        appId:
+          type: ["integer", "null"]
+          description: App dell'organizzazione attiva a cui legare il token; obbligatoria con l'ambito runs (altrimenti 400), non ammessa senza
 
     ApiTokenCreated:
       type: object

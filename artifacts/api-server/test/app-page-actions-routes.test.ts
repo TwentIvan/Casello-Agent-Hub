@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { appsTable, db, pool, usersTable } from "@workspace/db";
 import { createApiToken } from "../src/lib/api-tokens";
+import { asMember } from "./org-fixtures";
 
 // PUT /api/apps/:id/page-actions: sessione sì, token agent e api:read no.
 
@@ -67,7 +68,7 @@ describe("PUT /apps/:id/page-actions", () => {
   it("token agent e api:read → 403", async () => {
     const [user] = await db.select().from(usersTable).where(eq(usersTable.email, "dev@localhost"));
     for (const scopes of [["agent"], ["api:read"]] as const) {
-      const { token } = await createApiToken(user!.id, "t", 1, [...scopes]);
+      const { token } = await createApiToken(await asMember(user!.id), "t", 1, [...scopes]);
       const r = await put({ actions }, { authorization: `Bearer ${token}` });
       expect(r.status).toBe(403);
       expect(r.json.error).toBe(DENIED);

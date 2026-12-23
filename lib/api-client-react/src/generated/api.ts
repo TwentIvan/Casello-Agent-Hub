@@ -1525,7 +1525,7 @@ export const getCreateApiTokenUrl = () => {
 }
 
 /**
- * Il valore del token (prefisso cas_) compare solo in questa risposta: a riposo resta solo l'hash.
+ * Il valore del token (prefisso cas_) compare solo in questa risposta: a riposo resta solo l'hash. Il token è legato all'organizzazione attiva della sessione e vale finché l'utente ne è membro; con l'ambito runs va legato anche a un'App di quell'organizzazione (appId).
  * @summary Crea un token personale
  */
 export const createApiToken = async (apiTokenCreate: ApiTokenCreate, options?: RequestInit): Promise<ApiTokenCreated> => {

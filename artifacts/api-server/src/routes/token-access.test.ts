@@ -8,6 +8,7 @@ import { encryptSecret } from "../lib/secrets";
 import { startFakeGithub, type FakeGithub } from "../../test/fake-github";
 import type { TokenScope } from "../lib/api-tokens";
 import { resetCanEnterCache } from "../lib/org/enter-cache";
+import { ensureMember, removeMemberRow } from "../../test/org-fixtures";
 
 // Token personali su /api, sull'app completa (porta 0) con AUTH_DISABLED=true: senza header la
 // richiesta passa come «sessione» di sviluppo, con l'header conta solo il token. L'utente dei token
@@ -59,6 +60,7 @@ let base: string;
 let server: http.Server;
 let gh: FakeGithub;
 let userId: number;
+let organizationId: number;
 let createApiToken: typeof import("../lib/api-tokens").createApiToken;
 let revokeApiToken: typeof import("../lib/api-tokens").revokeApiToken;
 
@@ -79,8 +81,17 @@ async function api(method: string, path: string, opts: { token?: string; auth?: 
   return { status: res.status, text, json: isJson && text ? JSON.parse(text) : undefined };
 }
 
+/** Token dell'utente nella sua organizzazione; con l'ambito runs legato a un'App nuova di quell'organizzazione. */
 async function tokenWith(scopes: TokenScope[], days = 30): Promise<string> {
-  return (await createApiToken(userId, "Script", days, scopes)).token;
+  let appId: number | null = null;
+  if (scopes.includes("runs")) {
+    const [app] = await db
+      .insert(appsTable)
+      .values({ name: "Ospite", slug: `ospite-${Math.random().toString(36).slice(2, 8)}`, baseUrl: "http://ospite.example.com", organizationId })
+      .returning();
+    appId = app!.id;
+  }
+  return (await createApiToken(userId, "Script", days, scopes, { appId })).token;
 }
 
 beforeAll(async () => {
@@ -124,6 +135,7 @@ beforeEach(async () => {
   await pool.query("TRUNCATE users CASCADE");
   const [user] = await db.insert(usersTable).values({ email: TOKEN_EMAIL, name: "Token" }).returning();
   userId = user!.id;
+  organizationId = await ensureMember(userId);
 });
 
 /** Agente attivo con un modello dell'utente dei token (le run partono in background e falliscono: nessun provider raggiungibile). */
@@ -276,12 +288,10 @@ describe("token personali su /api", () => {
     }
   });
 
-  it("utente tolto da ALLOWED_EMAILS → 401", async () => {
+  it("utente tolto dall'organizzazione del token → 401", async () => {
     const token = await tokenWith(["api:read"]);
     expect((await api("GET", "/apps", { token })).status).toBe(200);
-    process.env["ALLOWED_EMAILS"] = "altro@example.com";
-    // L'esito di canEnter resta in cache 60 s (come per le sessioni): qui si vuole l'effetto subito
-    resetCanEnterCache();
+    await removeMemberRow(organizationId, userId);
     const res = await api("GET", "/apps", { token });
     expect(res.status).toBe(401);
     expect(res.json).toEqual({ error: MESSAGES.invalid });

@@ -2,8 +2,10 @@ import { createHash, randomBytes } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
 import { db, pool, appsTable, usersTable, characterConversationsTable } from "@workspace/db";
 import { ensureEmbedClients } from "../src/lib/embed/clients";
+import { ensureMember } from "./org-fixtures";
 
 // Token `cao_` con ambito embed su /api (lettura e scrittura, ma non le route solo-login) e sessioni di Alfred; mai su /mcp.
 
@@ -48,7 +50,13 @@ afterAll(async () => {
 beforeEach(async () => {
   process.env["EMBED_ALLOWED_ORIGINS"] = ORIGIN;
   await pool.query("TRUNCATE oauth_clients, apps, users RESTART IDENTITY CASCADE");
-  await db.insert(usersTable).values({ email: "dev@localhost" });
+  const [dev] = await db.insert(usersTable).values({ email: "dev@localhost" }).returning();
+  // Il pannello lavora nell'organizzazione dell'App ospite (l'App con l'origine del client), di cui l'utente è membro
+  const organizationId = await ensureMember(dev!.id);
+  await db.insert(appsTable).values([
+    { name: "Botcave", slug: "casello", baseUrl: "http://casello.example", organizationId },
+    { name: "The Hub Up", slug: "thu", baseUrl: ORIGIN, organizationId },
+  ]);
   await ensureEmbedClients();
 });
 
@@ -153,18 +161,15 @@ describe("token embed su /api", () => {
 
   it("chat con il Responsabile: ammessa solo per l'App ospite", async () => {
     const t = await embedToken();
-    // Nessuna App con l'origine del client: 404
-    expect((await call("GET", "/api/lead-chat", t)).status).toBe(404);
-    await db.insert(appsTable).values([
-      { name: "Botcave", slug: "casello", baseUrl: "http://casello.example" },
-      { name: "The Hub Up", slug: "thu", baseUrl: ORIGIN },
-    ]);
     const avail = await call("GET", "/api/lead-chat", t);
     expect(avail.status).toBe(200);
     expect(await avail.json()).toMatchObject({ available: false, appSlug: "thu" });
     expect((await call("GET", "/api/lead-conversations", t)).status).toBe(200);
     expect((await call("POST", "/api/lead-conversations", t, {})).status).toBe(409);
     expect((await call("GET", "/api/lead-chat?app=casello", t)).status).toBe(404);
+    // App ospite sparita: il pannello non ha più un'organizzazione, 404 su ogni route
+    await db.delete(appsTable).where(eq(appsTable.slug, "thu"));
+    expect((await call("GET", "/api/lead-chat", t)).status).toBe(404);
   });
 
   it("/mcp rifiuta il token embed", async () => {

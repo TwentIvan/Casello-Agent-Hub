@@ -17,6 +17,7 @@ import {
   teamWorksTable,
 } from "@workspace/db";
 import { ensureUser } from "../../test/team-node-fixture";
+import { asMember } from "../../test/org-fixtures";
 
 // Route del collaudo su un'app Express vera (porta 0), senza login (AUTH_DISABLED=true: utente di sviluppo). Senza
 // COLLAUDO_REPO ogni richiesta di collaudo nasce `skipped`: niente lancio né runner.
@@ -288,7 +289,7 @@ describe("Riaccendi", () => {
   it("il token agent non può (403) e nulla cambia", async () => {
     const { testId, workId } = await seed();
     const agent = await ensureUser(AGENT_EMAIL);
-    const { token } = await createApiToken(agent, "Agente", 30, ["agent"]);
+    const { token } = await createApiToken(await asMember(agent), "Agente", 30, ["agent"]);
     const res = await api("POST", `/release-tests/${testId}/relight`, undefined, token);
     expect(res.status).toBe(403);
     expect(await db.select().from(releaseTestsTable).where(eq(releaseTestsTable.workId, workId))).toHaveLength(1);
@@ -383,7 +384,7 @@ describe("ricetta di avvio", () => {
   it("il token agent legge ma non scrive", async () => {
     const { appId } = await seed();
     const agent = await ensureUser(AGENT_EMAIL);
-    const { token } = await createApiToken(agent, "Agente", 30, ["agent"]);
+    const { token } = await createApiToken(await asMember(agent), "Agente", 30, ["agent"]);
     expect((await api("GET", `/apps/${appId}/test-recipe`, undefined, token)).status).toBe(200);
     expect((await api("PUT", `/apps/${appId}/test-recipe`, { recipe }, token)).status).toBe(403);
   });
@@ -434,7 +435,7 @@ describe("«Da confermare» e configurazione", () => {
     expect(ok.json).toEqual({ repo: null, installed: false, workflow: false, actionsWrite: false });
     expect((await api("POST", "/collaudo/setup/verify")).json).toMatchObject({ repo: null });
     const agent = await ensureUser(AGENT_EMAIL);
-    const { token } = await createApiToken(agent, "Script", 30, ["api:write"]);
+    const { token } = await createApiToken(await asMember(agent), "Script", 30, ["api:write"]);
     expect((await api("GET", "/collaudo/setup", undefined, token)).status).toBe(403);
     expect((await api("POST", "/collaudo/setup/verify", undefined, token)).status).toBe(403);
   });

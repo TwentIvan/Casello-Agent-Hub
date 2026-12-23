@@ -5,8 +5,10 @@
 import type { Request } from "express";
 import { createHash, randomBytes } from "node:crypto";
 import { and, desc, eq, isNull, lt, or } from "drizzle-orm";
-import { db, apiTokensTable, usersTable, type ApiToken } from "@workspace/db";
-import { canEnterCached } from "./org/membership";
+import { db, apiTokensTable, appsTable, usersTable, type ApiToken } from "@workspace/db";
+import { canEnterCached, chooseCurrentOrganization, membership, membershipCached } from "./org/membership";
+import { ORG_MESSAGES } from "./org/messages";
+import type { OrgRole } from "./org/types";
 
 const TOKEN_PREFIX = "cas_";
 /**
@@ -58,12 +60,17 @@ function hashToken(raw: string): string {
   return createHash("sha256").update(raw).digest("hex");
 }
 
-/** Crea un token per l'utente. Il valore in chiaro esce solo da qui. */
+/**
+ * Crea un token per l'utente, legato a un'organizzazione di cui è membro (spec organizzazioni §6.5): quella data o, senza,
+ * l'organizzazione su cui lavora (`chooseCurrentOrganization`: l'ultima usata o la prima). L'ambito `runs` vuole anche un'App
+ * della stessa organizzazione (`appId`), che fuori da quell'ambito non si sceglie. Il valore in chiaro esce solo da qui.
+ */
 export async function createApiToken(
   userId: number,
   name: string,
   expiresInDays: number,
   scopes: TokenScope[] = ["mcp"],
+  opts: { organizationId?: number; appId?: number | null } = {},
 ): Promise<{ token: string; row: ApiToken }> {
   const cleanName = name.trim();
   if (cleanName.length < 1 || cleanName.length > NAME_MAX) {
@@ -79,6 +86,21 @@ export async function createApiToken(
   if (scopes.includes("agent") && scopes.length > 1) {
     throw new ApiTokenInputError("l'ambito agent non si combina con altri ambiti");
   }
+  const appId = opts.appId ?? null;
+  if (scopes.includes("runs") && appId === null) throw new ApiTokenInputError(ORG_MESSAGES.runsTokenApp);
+  if (!scopes.includes("runs") && appId !== null) throw new ApiTokenInputError(ORG_MESSAGES.tokenAppOnlyRuns);
+  const organizationId = opts.organizationId ?? (await chooseCurrentOrganization(userId));
+  if (organizationId === null || (await membership(userId, organizationId)) === null) {
+    throw new ApiTokenInputError(ORG_MESSAGES.notMember);
+  }
+  if (appId !== null) {
+    const [app] = await db
+      .select({ id: appsTable.id })
+      .from(appsTable)
+      .where(and(eq(appsTable.id, appId), eq(appsTable.organizationId, organizationId)))
+      .limit(1);
+    if (!app) throw new ApiTokenInputError(ORG_MESSAGES.tokenAppNotFound);
+  }
   const token = TOKEN_PREFIX + randomBytes(32).toString("base64url");
   const [row] = await db
     .insert(apiTokensTable)
@@ -88,6 +110,8 @@ export async function createApiToken(
       name: cleanName,
       expiresAt: new Date(Date.now() + expiresInDays * DAY_MS),
       scopes: TOKEN_SCOPES.filter((scope) => scopes.includes(scope)),
+      organizationId,
+      appId,
     })
     .returning();
   return { token, row: row! };
@@ -138,14 +162,18 @@ export async function revokeApiToken(userId: number, id: number): Promise<boolea
   return rows.length > 0;
 }
 
+/** Token riconosciuto: per un token personale anche l'organizzazione e il ruolo dell'utente lì, e l'App per l'ambito `runs`. */
+export type AuthenticatedToken =
+  | { userId: number; tokenId: number; scopes: TokenScope[]; nodeId: number; organizationId: null; role: null; appId: null }
+  | { userId: number; tokenId: number; scopes: TokenScope[]; nodeId: null; organizationId: number; role: OrgRole; appId: number | null };
+
 /**
- * Utente di un token, o null se è sconosciuto, revocato, scaduto o se l'utente non può più entrare (`canEnter`: non è più
- * membro di nessuna organizzazione né amministratore della piattaforma). Aggiorna lastUsedAt al massimo una volta al minuto.
+ * Utente di un token, o null se è sconosciuto, revocato o scaduto. Un token personale vale solo finché l'utente è membro
+ * dell'organizzazione del token (ricontrollato a ogni richiesta, ruolo in cache per 60 s): senza organizzazione (righe di
+ * prima della migrazione) o fuori da quella → null. Un token di nodo (fuori da questo controllo) vale finché l'utente può
+ * entrare (`canEnter`). Aggiorna lastUsedAt al massimo una volta al minuto.
  */
-export async function authenticateApiToken(
-  raw: string,
-  now: Date = new Date(),
-): Promise<{ userId: number; tokenId: number; scopes: TokenScope[]; nodeId: number | null } | null> {
+export async function authenticateApiToken(raw: string, now: Date = new Date()): Promise<AuthenticatedToken | null> {
   if (!raw.startsWith(TOKEN_PREFIX)) return null;
   const [found] = await db
     .select({ token: apiTokensTable })
@@ -155,7 +183,24 @@ export async function authenticateApiToken(
   if (!found) return null;
   const { token } = found;
   if (token.revokedAt || token.expiresAt.getTime() <= now.getTime()) return null;
-  if (!(await canEnterCached(token.userId))) return null;
+  let out: AuthenticatedToken;
+  if (token.nodeId !== null) {
+    if (!(await canEnterCached(token.userId))) return null;
+    out = { userId: token.userId, tokenId: token.id, scopes: token.scopes as TokenScope[], nodeId: token.nodeId, organizationId: null, role: null, appId: null };
+  } else {
+    if (token.organizationId === null) return null;
+    const role = await membershipCached(token.userId, token.organizationId);
+    if (role === null) return null;
+    out = {
+      userId: token.userId,
+      tokenId: token.id,
+      scopes: token.scopes as TokenScope[],
+      nodeId: null,
+      organizationId: token.organizationId,
+      role,
+      appId: token.appId,
+    };
+  }
 
   // UPDATE condizionale: due richieste vicine non scrivono entrambe
   const threshold = new Date(now.getTime() - LAST_USED_GRANULARITY_MS);
@@ -168,5 +213,5 @@ export async function authenticateApiToken(
         or(isNull(apiTokensTable.lastUsedAt), lt(apiTokensTable.lastUsedAt, threshold)),
       ),
     );
-  return { userId: token.userId, tokenId: token.id, scopes: token.scopes as TokenScope[], nodeId: token.nodeId };
+  return out;
 }

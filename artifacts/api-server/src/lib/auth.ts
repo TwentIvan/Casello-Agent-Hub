@@ -1,6 +1,7 @@
 // Autenticazione: login Google (OIDC, authorization code + PKCE), sessione su Postgres con cookie
 // httpOnly e middleware che protegge /api. Chi entra lo decide l'appartenenza a un'organizzazione (`admitLogin` e
 // `canEnter` in org/membership.ts); la sessione porta l'id dell'utente (userId), l'organizzazione attiva e i dati da mostrare.
+// Ogni richiesta autenticata lavora in un'organizzazione con un ruolo (`req.auth`, `orgActor`), ricontrollati a ogni richiesta.
 
 import { Router, type IRouter, type Request, type RequestHandler, type Response } from "express";
 import session, { type SessionData } from "express-session";
@@ -23,11 +24,18 @@ import {
   CAN_ENTER_CACHE_MS,
   LoginDeniedError,
   admitLogin,
-  canEnterCached,
   chooseCurrentOrganization,
   ensureDevMembership,
+  membership,
+  membershipCached,
+  rememberOrganization,
   resetCanEnterCache,
 } from "./org/membership";
+import { isPlatformAdmin } from "./org/platform";
+import { ORG_MESSAGES } from "./org/messages";
+import type { OrgActor, OrgRole } from "./org/types";
+import { HOST_APP_NOT_FOUND, embedHostApp } from "./embed/host-app";
+import { HttpError } from "./ai/node-account";
 
 export interface SessionUser {
   email: string;
@@ -68,6 +76,29 @@ declare module "express-session" {
   }
 }
 
+/**
+ * Come è autenticata una richiesta (spec organizzazioni §5 e §7): sessione e token portano sempre l'organizzazione su cui
+ * lavorano e il ruolo che l'utente ha lì (sessione: quella attiva; token personale: quella della creazione; collegamento
+ * OAuth: quella fissata al consenso; pannello incorporato: quella dell'App ospite). `platform` = sessione di un
+ * amministratore della piattaforma senza organizzazioni, ammessa solo sulle route della piattaforma.
+ */
+export type RequestAuth =
+  | { kind: "session"; organizationId: number; role: OrgRole }
+  | { kind: "platform" }
+  | {
+      kind: "token";
+      tokenId: number | null;
+      scopes: TokenScope[];
+      organizationId: number;
+      role: OrgRole;
+      /** App a cui è legato un token d'ambito `runs`. */
+      appId?: number;
+      grantId?: number;
+      via?: "embed";
+      /** Origine dell'app ospite del client `embed:<origine>` (solo con `via: "embed"`) */
+      embedOrigin?: string;
+    };
+
 // Il Request di express-serve-static-core estende Express.Request: si aumenta questo, perché il
 // pacchetto dei tipi non è una dipendenza diretta dell'API (pnpm non lo rende risolvibile)
 declare global {
@@ -76,17 +107,7 @@ declare global {
       /** Impostato da requireAuth. */
       userId?: number;
       /** Come è autenticata la richiesta: impostato da requireAuth. */
-      auth?:
-        | { kind: "session" }
-        | {
-            kind: "token";
-            tokenId: number | null;
-            scopes: TokenScope[];
-            grantId?: number;
-            via?: "embed";
-            /** Origine dell'app ospite del client `embed:<origine>` (solo con `via: "embed"`) */
-            embedOrigin?: string;
-          };
+      auth?: RequestAuth;
     }
   }
 }
@@ -105,18 +126,9 @@ export const SESSION_MESSAGES = {
   notAllowed: "account non più abilitato: chiedi l'accesso all'amministratore",
 } as const;
 
-/** Solo per i test: svuota la cache degli utenti ammessi (la stessa dei token). */
+/** Solo per i test: svuota la cache delle appartenenze (la stessa di sessioni, token e collegamenti OAuth). */
 export function resetSessionAllowedCache(): void {
   resetCanEnterCache();
-}
-
-/**
- * L'utente della sessione può ancora entrare (`canEnter`: membro di un'organizzazione, amministratore della piattaforma o
- * chiave d'emergenza ALLOWED_EMAILS su una sua email, anche di un'identità collegata); un utente eliminato no. Esito in cache
- * per CAN_ENTER_CACHE_MS (`canEnterCached`).
- */
-function sessionUserAllowed(userId: number): Promise<boolean> {
-  return canEnterCached(userId);
 }
 const DEV_USER: SessionUser = { email: "dev@localhost", name: "Sviluppo locale", picture: null };
 
@@ -246,6 +258,62 @@ export async function sessionUserId(req: Request): Promise<number | null> {
   return authDisabled ? devUserId() : resolveSessionUserId(req.session);
 }
 
+/**
+ * Organizzazione su cui lavora la sessione e ruolo dell'utente lì: quella attiva (`currentOrganizationId`) se l'utente ne è
+ * ancora membro (ruolo in cache per 60 s, chiave utente e organizzazione); altrimenti l'ultima usata o la prima delle sue,
+ * che diventa quella attiva e l'ultima usata; null se non è membro di nessuna. Con AUTH_DISABLED la scelta di ripiego non
+ * si scrive (né in sessione né come ultima usata: si ricalcola a ogni richiesta), ma un'organizzazione resa attiva con
+ * «activate» vale.
+ */
+export async function resolveSessionOrganization(req: Request, userId: number): Promise<{ organizationId: number; role: OrgRole } | null> {
+  const current = req.session?.currentOrganizationId;
+  if (current !== undefined) {
+    const role = await membershipCached(userId, current);
+    if (role !== null) return { organizationId: current, role };
+  }
+  const chosen = await chooseCurrentOrganization(userId);
+  const role = chosen === null ? null : await membership(userId, chosen);
+  if (chosen === null || role === null) {
+    if (current !== undefined && !authDisabled) delete req.session.currentOrganizationId;
+    return null;
+  }
+  // Diventa quella attiva e l'ultima usata (anche dopo essere stato tolto da quella attiva): un invito accettato dopo
+  // non cambia da solo l'organizzazione su cui si lavora. Una volta per sessione: poi vale `currentOrganizationId`.
+  if (!authDisabled && req.session) {
+    req.session.currentOrganizationId = chosen;
+    await rememberOrganization(userId, chosen);
+  }
+  return { organizationId: chosen, role };
+}
+
+/**
+ * Route ammesse alla sessione di un amministratore della piattaforma senza organizzazioni (spec §5: entra solo nella pagina
+ * «Piattaforma»): chi è, i suoi accessi (collegare e scollegare GitHub: dati dell'account, non di un'organizzazione), le sue
+ * organizzazioni (dove si accettano gli inviti arrivati) e la piattaforma. Le altre → 403.
+ */
+export const PLATFORM_SESSION_ROUTES: ReadonlyArray<{ method?: "GET"; path: RegExp }> = [
+  { method: "GET", path: /^\/auth\/me\/?$/i },
+  { path: /^\/auth\/github(\/link)?\/?$/i },
+  { method: "GET", path: /^\/account\/organizations\/?$/i },
+  { path: /^\/platform(\/|$)/i },
+];
+
+function platformRouteAllowed(method: string, path: string): boolean {
+  return PLATFORM_SESSION_ROUTES.some((r) => (r.method === undefined || r.method === method || (r.method === "GET" && method === "HEAD")) && r.path.test(path));
+}
+
+/**
+ * Attore della richiesta per i permessi (`can()`): utente, organizzazione, ruolo e canale da `req.auth`. Una sessione senza
+ * organizzazione (amministratore della piattaforma) non ne ha uno: `HttpError` 403.
+ */
+export function orgActor(req: Request): OrgActor {
+  const auth = req.auth;
+  const userId = currentUserId(req);
+  if (!auth || auth.kind === "platform") throw new HttpError(403, ORG_MESSAGES.noOrganization);
+  const channel = auth.kind === "session" ? "session" : auth.via === "embed" ? "embed" : "token";
+  return { userId, organizationId: auth.organizationId, role: auth.role, channel };
+}
+
 /** Risposte fisse per le richieste con un token personale (definite in api-tokens, usate anche dal server MCP). */
 export { TOKEN_MESSAGES };
 
@@ -362,14 +430,18 @@ export function hasScopeFor(method: string, path: string, scopes: TokenScope[]):
 }
 
 /**
- * Protegge /api (o una singola route): imposta req.userId e req.auth oppure risponde 401/403/429.
- * Con l'header Authorization presente conta solo il token (mai il cookie, nemmeno con AUTH_DISABLED):
+ * Protegge /api (o una singola route): imposta req.userId e req.auth (con organizzazione e ruolo, `RequestAuth`) oppure
+ * risponde 401/403/404/429. Con l'header Authorization presente conta solo il token (mai il cookie, nemmeno con AUTH_DISABLED):
  * - `Bearer cao_…` vale solo se è il token d'accesso del pannello incorporato (ambito `embed`): lettura e scrittura,
  *   `req.auth.via = "embed"`, limite per collegamento (`grantId`); un `cao_…` del connettore (`mcp`), scaduto o revocato → 401;
- * - `Bearer cas_…` (token personale): sconosciuto, revocato o scaduto → 401, token di nodo → 403; poi il limite per
- *   token e l'ambito richiesto dal metodo (`agent`: tutto tranne AGENT_DENIED_ROUTES);
+ *   organizzazione = quella dell'App ospite, uguale a quella del collegamento e con l'utente membro, altrimenti 404;
+ * - `Bearer cas_…` (token personale): sconosciuto, revocato, scaduto o con l'utente non più membro della sua organizzazione
+ *   → 401, token di nodo → 403; poi il limite per token e l'ambito richiesto dal metodo (`agent`: tutto tranne
+ *   AGENT_DENIED_ROUTES); `req.auth.appId` per l'ambito `runs`;
  * - qualunque altro header → 401.
- * Senza header vale la sessione; una scrittura con la sessione partita da un'altra origine → 403 (`isForeignWrite`).
+ * Senza header vale la sessione (`resolveSessionOrganization`); senza organizzazioni passa solo l'amministratore della
+ * piattaforma sulle PLATFORM_SESSION_ROUTES (altrove 403), gli altri → 401; una scrittura con la sessione partita da
+ * un'altra origine → 403 (`isForeignWrite`).
  */
 export const requireAuth: RequestHandler = async (req, res, next) => {
   try {
@@ -390,6 +462,14 @@ export const requireAuth: RequestHandler = async (req, res, next) => {
           res.status(401).json({ error: TOKEN_MESSAGES.invalid });
           return;
         }
+        // Organizzazione del pannello: quella dell'App ospite, la stessa fissata al consenso, e l'utente deve esserne
+        // ancora membro; App sparita, senza organizzazione o passata ad altra, o utente non più membro → 404, come
+        // un'App che non c'è
+        const host = await embedHostApp(embedOrigin);
+        if (!host || host.organizationId === null || host.organizationId !== access.organizationId || access.role === null) {
+          res.status(404).json({ error: HOST_APP_NOT_FOUND });
+          return;
+        }
         req.userId = access.userId;
         req.auth = {
           kind: "token",
@@ -398,6 +478,8 @@ export const requireAuth: RequestHandler = async (req, res, next) => {
           scopes: ["api:read", "api:write"],
           via: "embed",
           embedOrigin,
+          organizationId: access.organizationId,
+          role: access.role,
         };
         tokenRateLimit(req, res, next);
         return;
@@ -421,7 +503,8 @@ export const requireAuth: RequestHandler = async (req, res, next) => {
         return;
       }
       req.userId = found.userId;
-      req.auth = { kind: "token", tokenId: found.tokenId, scopes: found.scopes };
+      req.auth = { kind: "token", tokenId: found.tokenId, scopes: found.scopes, organizationId: found.organizationId, role: found.role };
+      if (found.appId !== null) req.auth.appId = found.appId;
       // Il limite conta ogni richiesta autenticata con il token, anche quelle senza l'ambito
       tokenRateLimit(req, res, () => {
         if (!hasScopeFor(req.method, req.path, found.scopes)) {
@@ -442,7 +525,7 @@ export const requireAuth: RequestHandler = async (req, res, next) => {
       res.status(401).json({ error: SESSION_MESSAGES.required });
       return;
     }
-    // Sessione vera (non l'utente di sviluppo): durata assoluta dal login e utente ancora ammesso
+    // Sessione vera (non l'utente di sviluppo): durata assoluta dal login
     if (!authDisabled) {
       const now = Date.now();
       if (typeof req.session.loginAt !== "number") req.session.loginAt = now;
@@ -450,13 +533,25 @@ export const requireAuth: RequestHandler = async (req, res, next) => {
         endSession(req, res, SESSION_MESSAGES.expired);
         return;
       }
-      if (!(await sessionUserAllowed(userId))) {
-        endSession(req, res, SESSION_MESSAGES.notAllowed);
-        return;
-      }
     }
+    // Ancora membro dell'organizzazione attiva (I2: cache di 60 s), altrimenti di un'altra sua; senza organizzazioni
+    // resta solo l'amministratore della piattaforma, sulle sue route
+    const org = await resolveSessionOrganization(req, userId);
     req.userId = userId;
-    req.auth = { kind: "session" };
+    if (org !== null) {
+      req.auth = { kind: "session", organizationId: org.organizationId, role: org.role };
+      next();
+      return;
+    }
+    if (!(await isPlatformAdmin(userId))) {
+      endSession(req, res, SESSION_MESSAGES.notAllowed);
+      return;
+    }
+    if (!platformRouteAllowed(req.method, req.path)) {
+      res.status(403).json({ error: ORG_MESSAGES.noOrganization });
+      return;
+    }
+    req.auth = { kind: "platform" };
     next();
   } catch (err) {
     next(err);

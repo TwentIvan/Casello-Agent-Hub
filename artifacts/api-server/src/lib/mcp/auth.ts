@@ -1,8 +1,10 @@
-// Autenticazione del server MCP: `Authorization: Bearer cas_…` (token personale). Niente cookie di
-// sessione su /mcp. Mai nei log il token, il suo hash o l'header Authorization.
+// Autenticazione del server MCP: `Authorization: Bearer cas_…` (token personale) o `cao_…` (connettore OAuth). Niente cookie
+// di sessione su /mcp. Ogni richiesta lavora nell'organizzazione del token (della creazione o del consenso), con il ruolo che
+// l'utente ha lì (ricontrollato a ogni richiesta). Mai nei log il token, il suo hash o l'header Authorization.
 
 import type { RequestHandler } from "express";
 import { authenticateApiToken, bearerToken, type TokenScope } from "../api-tokens";
+import type { OrgRole } from "../org/types";
 import { logger } from "../logger";
 import { oauthBase } from "../oauth/config";
 import { verifyAccessToken } from "../oauth/tokens";
@@ -17,6 +19,9 @@ declare global {
       mcpUserId?: number;
       /** Ambiti del token (solo sulle richieste a /mcp): `approva`/`rifiuta` vogliono anche `api:write`. */
       mcpScopes?: TokenScope[];
+      /** Organizzazione del token e ruolo dell'utente lì (solo sulle richieste a /mcp). */
+      mcpOrganizationId?: number;
+      mcpRole?: OrgRole;
     }
   }
 }
@@ -40,9 +45,10 @@ export function requireApiToken(): RequestHandler {
       unauthorized(res);
       return;
     }
-    const verify = token.startsWith("cao_")
-      ? verifyAccessToken(token).then((a) => (a && a.scopes.includes("mcp") ? { userId: a.userId, scopes: a.scopes } : null))
-      : authenticateApiToken(token).then((a) => (a && a.nodeId === null && a.scopes.includes("mcp") ? { userId: a.userId, scopes: a.scopes } : null));
+    type McpAuth = { userId: number; scopes: TokenScope[]; organizationId: number; role: OrgRole };
+    const verify: Promise<McpAuth | null> = token.startsWith("cao_")
+      ? verifyAccessToken(token).then((a) => (a && a.role !== null && a.scopes.includes("mcp") ? { ...a, role: a.role } : null))
+      : authenticateApiToken(token).then((a) => (a && a.nodeId === null && a.scopes.includes("mcp") ? a : null));
     verify
       .then((auth) => {
         if (!auth) {
@@ -51,6 +57,8 @@ export function requireApiToken(): RequestHandler {
         }
         req.mcpUserId = auth.userId;
         req.mcpScopes = auth.scopes;
+        req.mcpOrganizationId = auth.organizationId;
+        req.mcpRole = auth.role;
         next();
       })
       .catch((err: unknown) => {

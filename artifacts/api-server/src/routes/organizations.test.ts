@@ -310,10 +310,12 @@ describe("membri dell'organizzazione attiva", () => {
     expect(await db.select().from(organizationMembersTable).where(eq(organizationMembersTable.userId, foreign))).toHaveLength(1);
   });
 
-  it("utente senza organizzazioni (amministratore della piattaforma): 404 «non fai parte di questa organizzazione»", async () => {
+  it("utente senza organizzazioni (amministratore della piattaforma): 403 «non fai parte di nessuna organizzazione» da requireAuth", async () => {
     const u = await makeUser("solo");
     await db.update(usersTable).set({ platformAdmin: true }).where(eq(usersTable.id, u));
-    expect(await call(u, "GET", "/organizations/current/members")).toEqual({ status: 404, json: { error: ORG_MESSAGES.notMember } });
+    expect(await call(u, "GET", "/organizations/current/members")).toEqual({ status: 403, json: { error: ORG_MESSAGES.noOrganization } });
+    // L'elenco delle sue organizzazioni resta aperto (lì si accettano gli inviti arrivati)
+    expect((await call(u, "GET", "/account/organizations")).status).toBe(200);
   });
 
   it("organizzazione attiva in sessione non più sua: si usa un'altra sua organizzazione", async () => {

@@ -15,6 +15,7 @@ import {
 } from "@workspace/db";
 import { startFakeGithub, type FakeGithub } from "../../../test/fake-github";
 import type { GithubConfig } from "./config";
+import { ensureMember } from "../../../test/org-fixtures";
 
 // Login, collegamento e scollegamento con GitHub contro il finto GitHub: il flusso passa davvero
 // dalla pagina di autorizzazione (state e PKCE S256 generati dalla route) fino alla callback.
@@ -55,8 +56,9 @@ class Client {
     return res;
   }
 
-  /** Entra come un utente esistente (route di sola prova). */
+  /** Entra come un utente esistente (route di sola prova), membro di un'organizzazione come vuole requireAuth. */
   async loginAs(userId: number): Promise<void> {
+    await ensureMember(userId);
     const res = await this.request(`/test/login-as/${userId}`, { method: "POST" });
     expect(res.status).toBe(204);
   }

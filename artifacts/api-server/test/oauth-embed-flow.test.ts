@@ -2,8 +2,10 @@ import { createHash, randomBytes } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { db, pool, usersTable } from "@workspace/db";
+import { eq } from "drizzle-orm";
+import { appsTable, db, pool, usersTable } from "@workspace/db";
 import { ensureEmbedClients } from "../src/lib/embed/clients";
+import { createOrg, ensureMember } from "./org-fixtures";
 
 // Ambito `embed`: flusso OAuth del pannello incorporato (popup + PKCE) e difese; il connettore Claude non cambia.
 
@@ -49,7 +51,10 @@ beforeEach(async () => {
   process.env["EMBED_ALLOWED_ORIGINS"] = ORIGIN;
   process.env["ALLOWED_EMAILS"] = "dev@localhost";
   await pool.query("TRUNCATE oauth_clients, apps, users RESTART IDENTITY CASCADE");
-  await db.insert(usersTable).values({ email: "dev@localhost" });
+  const [dev] = await db.insert(usersTable).values({ email: "dev@localhost" }).returning();
+  // Il collegamento del pannello vale nell'organizzazione dell'App ospite, di cui l'utente è membro
+  const organizationId = await ensureMember(dev!.id);
+  await db.insert(appsTable).values({ name: "The Hub Up", slug: "thu", baseUrl: ORIGIN, organizationId });
   await ensureEmbedClients();
 });
 
@@ -113,15 +118,29 @@ describe("OAuth: ambito embed", () => {
     const json = (await tok.json()) as { access_token: string; scope: string };
     expect(json.access_token.startsWith("cao_")).toBe(true);
     expect(json.scope).toBe("embed");
-    const { rows } = await pool.query("SELECT scopes FROM oauth_grants");
+    const { rows } = await pool.query("SELECT scopes, organization_id FROM oauth_grants");
     expect(rows).toHaveLength(1);
     expect(rows[0].scopes).toEqual(["embed"]);
+    // Legato all'organizzazione dell'App ospite
+    const [host] = await db.select().from(appsTable).where(eq(appsTable.slug, "thu"));
+    expect(rows[0].organization_id).toBe(host!.organizationId);
 
     const list = await fetch(`${base}/api/account/oauth-grants`);
     const grants = (await list.json()) as { redirectHost: string; canDecide: boolean }[];
     expect(grants[0]!.redirectHost).toBe("hubup.fantamister.cloud");
     // Il pannello approva e rifiuta le voci della coda: «App collegate» lo deve dire
     expect(grants[0]!.canDecide).toBe(true);
+  });
+
+  it("utente non membro dell'organizzazione dell'App ospite, o App ospite assente: consenso negato con una pagina 403", async () => {
+    await db.update(appsTable).set({ organizationId: await createOrg() }).where(eq(appsTable.slug, "thu"));
+    const page = await fetch(`${base}/oauth/authorize?${authorizeQs({}, randomBytes(32).toString("base64url"))}`, { redirect: "manual" });
+    expect(page.status).toBe(403);
+    expect(await page.text()).toContain("questa app non appartiene a un");
+    await db.delete(appsTable).where(eq(appsTable.slug, "thu"));
+    const none = await fetch(`${base}/oauth/authorize?${authorizeQs({}, randomBytes(32).toString("base64url"))}`, { redirect: "manual" });
+    expect(none.status).toBe(403);
+    expect(await pool.query("SELECT 1 FROM oauth_grants").then((r) => r.rows)).toHaveLength(0);
   });
 
   it("scope=mcp con un client embed: invalid_scope con redirect", async () => {

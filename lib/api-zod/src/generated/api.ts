@@ -358,13 +358,15 @@ export const ListApiTokensResponseItem = zod.object({
   "expiresAt": zod.coerce.date(),
   "lastUsedAt": zod.coerce.date().nullable(),
   "revokedAt": zod.coerce.date().nullable(),
-  "scopes": zod.array(zod.enum(['mcp', 'api:read', 'api:write', 'runs', 'agent']).describe('mcp = server MCP; api:read = solo lettura su \/api; api:write = lettura e scrittura su \/api; runs = solo avvio e lettura delle run (POST \/agents\/{id}\/runs, GET \/runs\/{id} e \/runs\/{id}\/steps); agent = lettura e scrittura su \/api tranne le decisioni dell\'utente (coda, schede, revisione dell\'architetto, PLAN e azioni manuali), la creazione e la modifica delle app (POST \/apps, PATCH \/apps\/{id}) e ogni DELETE; da solo, segreto di servizio dell\'App di Botcave'))
+  "scopes": zod.array(zod.enum(['mcp', 'api:read', 'api:write', 'runs', 'agent']).describe('mcp = server MCP; api:read = solo lettura su \/api; api:write = lettura e scrittura su \/api; runs = solo avvio e lettura delle run (POST \/agents\/{id}\/runs, GET \/runs\/{id} e \/runs\/{id}\/steps); agent = lettura e scrittura su \/api tranne le decisioni dell\'utente (coda, schede, revisione dell\'architetto, PLAN e azioni manuali), la creazione e la modifica delle app (POST \/apps, PATCH \/apps\/{id}) e ogni DELETE; da solo, segreto di servizio dell\'App di Botcave')),
+  "organizationId": zod.number().nullish().describe('Organizzazione a cui il token è legato (quella attiva alla creazione); null per i token di prima delle organizzazioni, che non valgono'),
+  "appId": zod.number().nullish().describe('App a cui è legato un token d\'ambito runs; null per gli altri')
 })
 export const ListApiTokensResponse = zod.array(ListApiTokensResponseItem)
 
 
 /**
- * Il valore del token (prefisso cas_) compare solo in questa risposta: a riposo resta solo l'hash.
+ * Il valore del token (prefisso cas_) compare solo in questa risposta: a riposo resta solo l'hash. Il token è legato all'organizzazione attiva della sessione e vale finché l'utente ne è membro; con l'ambito runs va legato anche a un'App di quell'organizzazione (appId).
  * @summary Crea un token personale
  */
 export const createApiTokenBodyNameMax = 100;
@@ -376,7 +378,8 @@ export const createApiTokenBodyExpiresInDaysMax = 90;
 export const CreateApiTokenBody = zod.object({
   "name": zod.string().min(1).max(createApiTokenBodyNameMax),
   "expiresInDays": zod.number().min(1).max(createApiTokenBodyExpiresInDaysMax),
-  "scopes": zod.array(zod.enum(['mcp', 'api:read', 'api:write', 'runs', 'agent']).describe('mcp = server MCP; api:read = solo lettura su \/api; api:write = lettura e scrittura su \/api; runs = solo avvio e lettura delle run (POST \/agents\/{id}\/runs, GET \/runs\/{id} e \/runs\/{id}\/steps); agent = lettura e scrittura su \/api tranne le decisioni dell\'utente (coda, schede, revisione dell\'architetto, PLAN e azioni manuali), la creazione e la modifica delle app (POST \/apps, PATCH \/apps\/{id}) e ogni DELETE; da solo, segreto di servizio dell\'App di Botcave')).optional().describe('Almeno uno, senza ripetizioni; se omesso vale solo mcp')
+  "scopes": zod.array(zod.enum(['mcp', 'api:read', 'api:write', 'runs', 'agent']).describe('mcp = server MCP; api:read = solo lettura su \/api; api:write = lettura e scrittura su \/api; runs = solo avvio e lettura delle run (POST \/agents\/{id}\/runs, GET \/runs\/{id} e \/runs\/{id}\/steps); agent = lettura e scrittura su \/api tranne le decisioni dell\'utente (coda, schede, revisione dell\'architetto, PLAN e azioni manuali), la creazione e la modifica delle app (POST \/apps, PATCH \/apps\/{id}) e ogni DELETE; da solo, segreto di servizio dell\'App di Botcave')).optional().describe('Almeno uno, senza ripetizioni; se omesso vale solo mcp'),
+  "appId": zod.number().nullish().describe('App dell\'organizzazione attiva a cui legare il token; obbligatoria con l\'ambito runs (altrimenti 400), non ammessa senza')
 })
 
 export const CreateApiTokenResponse = zod.object({
@@ -388,7 +391,9 @@ export const CreateApiTokenResponse = zod.object({
   "expiresAt": zod.coerce.date(),
   "lastUsedAt": zod.coerce.date().nullable(),
   "revokedAt": zod.coerce.date().nullable(),
-  "scopes": zod.array(zod.enum(['mcp', 'api:read', 'api:write', 'runs', 'agent']).describe('mcp = server MCP; api:read = solo lettura su \/api; api:write = lettura e scrittura su \/api; runs = solo avvio e lettura delle run (POST \/agents\/{id}\/runs, GET \/runs\/{id} e \/runs\/{id}\/steps); agent = lettura e scrittura su \/api tranne le decisioni dell\'utente (coda, schede, revisione dell\'architetto, PLAN e azioni manuali), la creazione e la modifica delle app (POST \/apps, PATCH \/apps\/{id}) e ogni DELETE; da solo, segreto di servizio dell\'App di Botcave'))
+  "scopes": zod.array(zod.enum(['mcp', 'api:read', 'api:write', 'runs', 'agent']).describe('mcp = server MCP; api:read = solo lettura su \/api; api:write = lettura e scrittura su \/api; runs = solo avvio e lettura delle run (POST \/agents\/{id}\/runs, GET \/runs\/{id} e \/runs\/{id}\/steps); agent = lettura e scrittura su \/api tranne le decisioni dell\'utente (coda, schede, revisione dell\'architetto, PLAN e azioni manuali), la creazione e la modifica delle app (POST \/apps, PATCH \/apps\/{id}) e ogni DELETE; da solo, segreto di servizio dell\'App di Botcave')),
+  "organizationId": zod.number().nullish().describe('Organizzazione a cui il token è legato (quella attiva alla creazione); null per i token di prima delle organizzazioni, che non valgono'),
+  "appId": zod.number().nullish().describe('App a cui è legato un token d\'ambito runs; null per gli altri')
 })
 })
 

@@ -175,6 +175,7 @@ export async function seedPlatformAdmins(emails: string[]): Promise<{ revokedInv
         )
         .returning({ id: organizationMembersTable.id });
       if (raised.length > 0) {
+        forgetCanEnter(userId);
         await recordAudit({
           userId,
           action: "org.member.update",

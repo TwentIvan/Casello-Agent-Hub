@@ -19,6 +19,7 @@ import { encryptSecret } from "../lib/secrets";
 import { TRIGGER_MESSAGES } from "../lib/triggers/messages";
 import { allowTestLoopback } from "../../test/fake-provider";
 import type { TokenScope } from "../lib/api-tokens";
+import { asMember } from "../../test/org-fixtures";
 
 // API degli inneschi (spec §7) sull'app completa (porta 0) con AUTH_DISABLED=true: senza header la richiesta
 // passa come sessione dell'utente di sviluppo, con un token personale conta solo il token. La finta app HTTP
@@ -154,7 +155,7 @@ const pollInput = (toolId: number, extra: Record<string, unknown> = {}) => ({
 });
 
 async function tokenWith(userId: number, scopes: TokenScope[]): Promise<string> {
-  return (await createApiToken(userId, "Script", 30, scopes)).token;
+  return (await createApiToken(await asMember(userId), "Script", 30, scopes)).token;
 }
 
 async function seenKeys(triggerId: number): Promise<string[]> {

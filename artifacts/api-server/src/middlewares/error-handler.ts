@@ -1,5 +1,6 @@
 import type { ErrorRequestHandler } from "express";
 import type { ZodError, ZodIssue } from "zod";
+import { HttpError } from "../lib/ai/node-account";
 import { logger } from "../lib/logger";
 import { redactPairingPath } from "../lib/nodes/pairing";
 import { ATTACHMENT_UPLOAD_PATH } from "../lib/teams/attachments";
@@ -80,6 +81,11 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
   }
   if (err instanceof RequestValidationError) {
     res.status(400).json({ error: zodErrorMessage(err.zodError) });
+    return;
+  }
+  // Errore di regola con il suo stato e un messaggio fisso (es. `orgActor` su una sessione senza organizzazione)
+  if (err instanceof HttpError) {
+    res.status(err.status).json({ error: err.message });
     return;
   }
   // JSON malformato nel body (express.json): errore del client, non del server

@@ -19,6 +19,7 @@ import type { TokenScope } from "../src/lib/api-tokens";
 import { ARCH_MESSAGES } from "../src/lib/architecture/messages";
 import { waitArchitectureIdleForTests } from "../src/lib/architecture/service";
 import { resetArchitectureRefreshLimit } from "../src/middlewares/rate-limit";
+import { asMember } from "./org-fixtures";
 
 // Route della sintesi dell'architettura sull'app completa (porta 0), con AUTH_DISABLED=true: senza header la
 // richiesta è l'utente di sviluppo; con un token vale solo il token.
@@ -48,7 +49,7 @@ async function api(method: string, path: string, opts: { token?: string; body?: 
   return { status: res.status, text, json: text ? JSON.parse(text) : undefined };
 }
 
-const tokenWith = async (scopes: TokenScope[]) => (await createApiToken(userId, "Script", 30, scopes)).token;
+const tokenWith = async (scopes: TokenScope[]) => (await createApiToken(await asMember(userId), "Script", 30, scopes)).token;
 
 /** Rende l'App idonea: GitHub tramite installazione e Responsabile con un modello. */
 async function makeEligible() {

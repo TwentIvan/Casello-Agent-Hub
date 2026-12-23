@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { ensureMember } from "../../test/org-fixtures";
 import { db, pool, usersTable } from "@workspace/db";
 import { approve } from "../lib/oauth/authorize";
 import { registerClient } from "../lib/oauth/clients";
@@ -57,7 +58,7 @@ describe("POST /oauth/token", () => {
     const clientId = (reg.body as { client_id: string }).client_id;
     const rows = (await pool.query("SELECT id FROM oauth_clients WHERE client_id = $1", [clientId])).rows as { id: number }[];
     const url = new URL(
-      await approve(u!.id, {
+      await approve(u!.id, await ensureMember(u!.id), {
         clientId,
         clientRowId: rows[0]!.id,
         clientKind: "dcr",

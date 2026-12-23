@@ -3,7 +3,9 @@ import type { AddressInfo } from "node:net";
 import express, { type RequestHandler } from "express";
 import type { Session, SessionData } from "express-session";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { db, pool, usersTable } from "@workspace/db";
+import { and, eq } from "drizzle-orm";
+import { db, organizationMembersTable, pool, usersTable } from "@workspace/db";
+import { ensureMember } from "../../test/org-fixtures";
 
 // Conversione delle sessioni della fase 1 (solo user.email) e requireAuth con login attivo.
 // auth.ts legge la configurazione all'import: le variabili si impostano prima dell'import dinamico.
@@ -20,6 +22,12 @@ const saved: Record<string, string | undefined> = {};
 
 let auth: typeof import("./auth");
 let users: typeof import("./users");
+
+/** Utente membro di un'organizzazione (requireAuth vuole un'organizzazione per ogni sessione). */
+async function memberUser(email: string): Promise<{ id: number; organizationId: number }> {
+  const user = await users.ensureUserByEmail(email);
+  return { id: user.id, organizationId: await ensureMember(user.id) };
+}
 
 beforeAll(async () => {
   for (const k of ENV_KEYS) saved[k] = process.env[k];
@@ -94,6 +102,7 @@ describe("requireAuth", () => {
   });
 
   it("sessione vecchia: la richiesta passa, req.userId è impostato e la sessione ottiene userId", async () => {
+    await memberUser("ivan@example.com");
     fakeSession = { user: { email: "ivan@example.com", name: "Ivan", picture: null } };
     const res = await fetch(`${base}/protetta`);
     expect(res.status).toBe(200);
@@ -104,7 +113,7 @@ describe("requireAuth", () => {
   });
 
   it("sessione con userId: passa con quell'id", async () => {
-    const user = await users.ensureUserByEmail("ivan@example.com");
+    const user = await memberUser("ivan@example.com");
     fakeSession = { userId: user.id, user: { email: "ivan@example.com", name: null, picture: null } };
     const res = await fetch(`${base}/protetta`);
     expect(res.status).toBe(200);
@@ -142,11 +151,14 @@ describe("requireAuth", () => {
       vi.useRealTimers();
     });
 
-    it("utente tolto da ALLOWED_EMAILS: 401 e sessione distrutta, dopo al più 60 s di cache", async () => {
-      const user = await users.ensureUserByEmail("ivan@example.com");
-      fakeSession = sessionOf({ userId: user.id, loginAt: Date.now() });
+    it("utente tolto dalla sua organizzazione da un altro processo: 401 e sessione distrutta, dopo al più 60 s di cache", async () => {
+      const user = await memberUser("ivan@example.com");
+      fakeSession = sessionOf({ userId: user.id, loginAt: Date.now(), currentOrganizationId: user.organizationId });
       expect((await fetch(`${base}/protetta`)).status).toBe(200);
-      process.env.ALLOWED_EMAILS = "altro@example.com";
+      // Riga tolta senza svuotare la cache di questo processo, come farebbe un altro container
+      await db
+        .delete(organizationMembersTable)
+        .where(and(eq(organizationMembersTable.userId, user.id), eq(organizationMembersTable.organizationId, user.organizationId)));
       // Esito in cache per 60 s: la richiesta successiva passa ancora
       expect((await fetch(`${base}/protetta`)).status).toBe(200);
       vi.useFakeTimers({ now: Date.now() + auth.SESSION_ALLOWED_CACHE_MS + 1, toFake: ["Date"] });
@@ -156,7 +168,7 @@ describe("requireAuth", () => {
       expect(destroyed).toBe(1);
     });
 
-    it("utente non ammesso senza cache: 401 subito", async () => {
+    it("utente senza organizzazioni né amministratore della piattaforma: 401 subito", async () => {
       const user = await users.ensureUserByEmail("ex@example.com");
       fakeSession = sessionOf({ userId: user.id, loginAt: Date.now() });
       expect((await fetch(`${base}/protetta`)).status).toBe(401);
@@ -169,7 +181,7 @@ describe("requireAuth", () => {
     });
 
     it("oltre la durata assoluta dal login: 401 e sessione distrutta, anche se usata ogni giorno", async () => {
-      const user = await users.ensureUserByEmail("ivan@example.com");
+      const user = await memberUser("ivan@example.com");
       fakeSession = sessionOf({ userId: user.id, loginAt: Date.now() - auth.SESSION_MAX_AGE_MS + 60_000 });
       expect((await fetch(`${base}/protetta`)).status).toBe(200);
       fakeSession = sessionOf({ userId: user.id, loginAt: Date.now() - auth.SESSION_MAX_AGE_MS - 1 });
@@ -180,7 +192,7 @@ describe("requireAuth", () => {
     });
 
     it("sessione senza ora del login (prima del deploy): vale come creata ora e la riceve", async () => {
-      const user = await users.ensureUserByEmail("ivan@example.com");
+      const user = await memberUser("ivan@example.com");
       fakeSession = sessionOf({ userId: user.id });
       const before = Date.now();
       expect((await fetch(`${base}/protetta`)).status).toBe(200);
@@ -210,7 +222,7 @@ describe("requireAuth", () => {
     }
 
     beforeEach(async () => {
-      const user = await users.ensureUserByEmail("ivan@example.com");
+      const user = await memberUser("ivan@example.com");
       fakeSession = { userId: user.id, user: { email: "ivan@example.com", name: null, picture: null } };
     });
 

@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { db, pool, aiAccountsTable, aiModelsTable, appBootstrapsTable, appsTable, githubInstallationsTable, usersTable } from "@workspace/db";
 import { encryptSecret } from "../lib/secrets";
+import { asMember } from "../../test/org-fixtures";
 
 const ENV_KEYS = ["AUTH_DISABLED", "ALLOWED_EMAILS", "CASELLO_SECRET_KEY"] as const;
 const saved: Record<string, string | undefined> = {};
@@ -96,7 +97,7 @@ describe("API della nuova app da zero", () => {
   });
 
   it("il_token_agent_non_puo_creare_riprovare_segnare_o_controllare", async () => {
-    const { token } = await createApiToken(devId, "Agente", 30, ["agent"]);
+    const { token } = await createApiToken(await asMember(devId), "Agente", 30, ["agent"]);
     const row = await insertRow(devId, { status: "failed" });
     expect((await api("POST", "/app-bootstraps", createBody(), token)).status).toBe(403);
     expect((await api("POST", `/app-bootstraps/${row.id}/retry`, undefined, token)).status).toBe(403);

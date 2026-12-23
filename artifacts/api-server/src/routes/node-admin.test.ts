@@ -12,6 +12,7 @@ import { purgeNodeDiagnostics } from "../lib/nodes/node-admin";
 import { queueSample, seedNodeTurnSetup } from "../../test/node-turn-fixture";
 import { catalogSkill, ensureUser, nodeRole, seedNodeTeam } from "../../test/team-node-fixture";
 import { startTask } from "../lib/teams/task-runner";
+import { asMember } from "../../test/org-fixtures";
 
 // Heartbeat esteso, aggiornamenti, impostazioni, diagnosi, disinstallazione e avvisi della Dashboard
 // (spec «Botcave Nodo senza terminale» §5-§8). Ogni test usa nodi nuovi: i limiti per nodo sono in memoria per id.
@@ -320,7 +321,7 @@ describe("route d'account: accesso", () => {
       expect(res.status, `${method} ${path}`).toBe(404);
       expect(res.json).toEqual({ error: "nodo non trovato" });
     }
-    const { token } = await createApiToken(userId, "Script", 30, ["api:write"]);
+    const { token } = await createApiToken(await asMember(userId), "Script", 30, ["api:write"]);
     for (const [method, path, body] of [
       ["PUT", `/account/nodes/${mine.id}/settings`, { maxConcurrent: 1, maxConcurrentTurns: null, taskTimeoutMinutes: null }],
       ["POST", `/account/nodes/${mine.id}/diagnostics-request`],

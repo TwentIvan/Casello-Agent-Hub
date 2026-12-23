@@ -22,6 +22,7 @@ import { createApiToken } from "../src/lib/api-tokens";
 import { generateIdentitySecret } from "../src/lib/bugs/identity";
 import { resetBugLimits } from "../src/middlewares/rate-limit";
 import { encryptSecret } from "../src/lib/secrets";
+import { asMember } from "./org-fixtures";
 
 const ENV_KEYS = ["AUTH_DISABLED", "ALLOWED_EMAILS", "CASELLO_SECRET_KEY", "EMBED_ALLOWED_ORIGINS"] as const;
 const saved: Record<string, string | undefined> = {};
@@ -174,7 +175,7 @@ describe("segreto d'identità", () => {
     await api("GET", `/apps/${appId}/bug-settings`);
     const [user] = await db.select().from(usersTable).where(eq(usersTable.email, "dev@localhost"));
     for (const scopes of [["api:write"], ["agent"]] as const) {
-      const { token } = await createApiToken(user!.id, "prova", 1, [...scopes]);
+      const { token } = await createApiToken(await asMember(user!.id), "prova", 1, [...scopes]);
       const h = { authorization: `Bearer ${token}` };
       expect((await api("POST", `/apps/${appId}/identity-secret`, undefined, h)).status).toBe(403);
       expect((await api("DELETE", `/apps/${appId}/identity-secret`, undefined, h)).status).toBe(403);
@@ -287,7 +288,7 @@ describe("segnalazioni", () => {
   it("token agent: lettura sì, close/messages/PATCH impostazioni → 403; sessione sì", async () => {
     await api("GET", `/apps/${appId}/bug-settings`);
     const [user] = await db.select().from(usersTable).where(eq(usersTable.email, "dev@localhost"));
-    const { token } = await createApiToken(user!.id, "agente", 1, ["agent"]);
+    const { token } = await createApiToken(await asMember(user!.id), "agente", 1, ["agent"]);
     const h = { authorization: `Bearer ${token}` };
     const b = await newBug({ status: "in_progress" });
     expect((await api("GET", `/apps/${appId}/bugs`, undefined, h)).status).toBe(200);

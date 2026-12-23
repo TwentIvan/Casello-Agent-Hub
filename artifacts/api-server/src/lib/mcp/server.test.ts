@@ -16,6 +16,7 @@ import { recordPhaseResult } from "../architect/phase-record";
 import { PHASE_EXAMPLES } from "../architect/prompts";
 import { PHASES, PHASE_SCHEMAS } from "../architect/schemas";
 import { mcpRouter, type McpRouterOptions } from "./server";
+import { ensureMember } from "../../../test/org-fixtures";
 
 // Server MCP su un'app Express vera (porta 0) con il client MCP dello stesso SDK. GitHub è finto
 // (token di installazione e sha del branch); l'app analizzata espone un OpenAPI su un server locale.
@@ -197,10 +198,12 @@ beforeEach(async () => {
 
   const [user] = await db.insert(usersTable).values({ email: "ivan@example.com" }).returning();
   userId = user!.id;
+  await ensureMember(userId);
   const created = await createApiToken(userId, "Mac", 30);
   token = created.token;
   tokenId = created.row.id;
   const [other] = await db.insert(usersTable).values({ email: "altro@example.com" }).returning();
+  await ensureMember(other!.id);
   otherToken = (await createApiToken(other!.id, "Altro", 30)).token;
 
   const [app] = await db

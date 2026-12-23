@@ -3,9 +3,10 @@
 // aperti per le email verificate. ALLOWED_EMAILS resta la chiave d'emergenza: chi entra solo con quella (né membro né
 // amministratore) diventa amministratore della piattaforma a quel login.
 
-import { and, asc, eq, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import {
   db,
+  organizationInvitesTable,
   organizationMembersTable,
   organizationsTable,
   userIdentitiesTable,
@@ -16,10 +17,10 @@ import { recordAudit } from "../audit/record";
 import { candidateEmails, isAllowed, normalize, resolveLoginTx, type LoginIdentity, type Tx } from "../users";
 import { acceptPendingInvitesTx, auditAcceptedInvites } from "./invites";
 import { ORG_MESSAGES } from "./messages";
-import { cachedCanEnter, forgetCanEnter, storeCanEnter } from "./enter-cache";
+import { cachedCanEnter, cachedMembership, forgetCanEnter, forgetMembership, storeCanEnter, storeMembership } from "./enter-cache";
 import type { OrgRole } from "./types";
 
-export { CAN_ENTER_CACHE_MS, forgetCanEnter, resetCanEnterCache } from "./enter-cache";
+export { CAN_ENTER_CACHE_MS, forgetCanEnter, forgetMembership, resetCanEnterCache } from "./enter-cache";
 
 type Executor = typeof db | Tx;
 
@@ -61,6 +62,20 @@ export async function membership(userId: number, organizationId: number, ex: Exe
     .where(and(eq(organizationMembersTable.userId, userId), eq(organizationMembersTable.organizationId, organizationId)))
     .limit(1);
   return row?.role ?? null;
+}
+
+/**
+ * `membership` con l'esito in memoria per CAN_ENTER_CACHE_MS, chiave (utente, organizzazione): un utente tolto da
+ * un'organizzazione perde sessioni, token e collegamenti di quell'organizzazione al più dopo 60 s (subito se lo toglie questo
+ * processo: `forgetMembership`).
+ */
+export async function membershipCached(userId: number, organizationId: number): Promise<OrgRole | null> {
+  const now = Date.now();
+  const hit = cachedMembership(userId, organizationId, now);
+  if (hit !== undefined) return hit;
+  const role = await membership(userId, organizationId);
+  storeMembership(userId, organizationId, role, now);
+  return role;
 }
 
 /** Email note dell'utente (la sua e quelle delle identità collegate), in minuscolo; null se l'utente non esiste. */
@@ -254,11 +269,35 @@ async function lockAndCountAdmins(tx: Tx, organizationId: number): Promise<numbe
   return Number(row?.n ?? 0);
 }
 
+/**
+ * Revoca gli inviti aperti dell'organizzazione per le email dell'utente: un membro tolto non rientra accettando un vecchio
+ * invito al login successivo, un admin retrocesso non torna admin.
+ */
+async function revokeOpenInvitesFor(tx: Tx, organizationId: number, userId: number): Promise<void> {
+  const emails = await userEmails(userId, tx);
+  if (!emails || emails.length === 0) return;
+  await tx
+    .update(organizationInvitesTable)
+    .set({ revokedAt: new Date() })
+    .where(
+      and(
+        eq(organizationInvitesTable.kind, "member"),
+        eq(organizationInvitesTable.organizationId, organizationId),
+        inArray(organizationInvitesTable.email, emails),
+        isNull(organizationInvitesTable.acceptedAt),
+        isNull(organizationInvitesTable.revokedAt),
+      ),
+    );
+}
+
 export type MemberChange = { status: "ok"; member: MemberView } | { status: "not_found" } | { status: "last_admin" };
 
-/** Cambia il ruolo di un membro; non toglie il ruolo all'ultimo admin. */
+/**
+ * Cambia il ruolo di un membro; non toglie il ruolo all'ultimo admin. Retrocesso a membro, i suoi inviti aperti
+ * dell'organizzazione si revocano.
+ */
 export async function updateMemberRole(organizationId: number, userId: number, role: OrgRole): Promise<MemberChange> {
-  return db.transaction(async (tx) => {
+  const out = await db.transaction(async (tx) => {
     const admins = await lockAndCountAdmins(tx, organizationId);
     const current = await membership(userId, organizationId, tx);
     if (current === null) return { status: "not_found" as const };
@@ -267,12 +306,16 @@ export async function updateMemberRole(organizationId: number, userId: number, r
       .update(organizationMembersTable)
       .set({ role })
       .where(and(eq(organizationMembersTable.organizationId, organizationId), eq(organizationMembersTable.userId, userId)));
+    if (role === "member") await revokeOpenInvitesFor(tx, organizationId, userId);
     const member = await memberView(organizationId, userId, tx);
     return { status: "ok" as const, member: member! };
   });
+  // Il nuovo ruolo vale subito per sessioni e token in questo processo
+  if (out.status === "ok") forgetMembership(userId, organizationId);
+  return out;
 }
 
-/** Toglie un membro; non toglie l'ultimo admin. */
+/** Toglie un membro (e revoca i suoi inviti aperti dell'organizzazione); non toglie l'ultimo admin. */
 export async function removeMember(organizationId: number, userId: number): Promise<"ok" | "not_found" | "last_admin"> {
   const out = await db.transaction(async (tx) => {
     const admins = await lockAndCountAdmins(tx, organizationId);
@@ -282,9 +325,10 @@ export async function removeMember(organizationId: number, userId: number): Prom
     await tx
       .delete(organizationMembersTable)
       .where(and(eq(organizationMembersTable.organizationId, organizationId), eq(organizationMembersTable.userId, userId)));
+    await revokeOpenInvitesFor(tx, organizationId, userId);
     return "ok" as const;
   });
-  // Senza altre organizzazioni l'utente perde sessioni e token subito, non dopo la cache
+  // Sessioni, token e collegamenti di quell'organizzazione smettono di valere subito, non dopo la cache
   if (out === "ok") forgetCanEnter(userId);
   return out;
 }

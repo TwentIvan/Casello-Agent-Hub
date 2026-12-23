@@ -17,6 +17,8 @@ import {
   ensureDevMembership,
   listMemberships,
   membership,
+  removeMember,
+  updateMemberRole,
 } from "./membership";
 import { seedPlatformAdmins } from "./platform";
 import { createInvite } from "./invites";
@@ -331,5 +333,63 @@ describe("ensureDevMembership (AUTH_DISABLED)", () => {
     // Idempotente
     expect(await ensureDevMembership(u)).toBe(orgId);
     await db.delete(organizationMembersTable).where(eq(organizationMembersTable.userId, u));
+  });
+});
+
+describe("membri tolti o retrocessi: inviti aperti revocati", () => {
+  async function openInvites(organizationId: number, mail: string) {
+    return db
+      .select()
+      .from(organizationInvitesTable)
+      .where(
+        and(
+          eq(organizationInvitesTable.organizationId, organizationId),
+          eq(organizationInvitesTable.email, mail),
+          sql`${organizationInvitesTable.acceptedAt} is null and ${organizationInvitesTable.revokedAt} is null`,
+        ),
+      );
+  }
+
+  it("un membro tolto non rientra al login con un vecchio invito", async () => {
+    const org = await makeOrg("Tolto");
+    const boss = await makeUser("capo1");
+    await addMember(org, boss, "admin");
+    const u = await makeUser("tolto");
+    await addMember(org, u, "member");
+    // Invito ancora aperto per la sua email (es. rinnovato prima che lo accettasse da un altro login)
+    await createInvite({ organizationId: org, email: email("tolto"), role: "member", invitedBy: boss });
+    const otherOrg = await makeOrg("Altrove");
+    await createInvite({ organizationId: otherOrg, email: email("tolto"), role: "member", invitedBy: boss });
+    expect(await removeMember(org, u)).toBe("ok");
+    expect(await openInvites(org, email("tolto"))).toHaveLength(0);
+    // Gli inviti di altre organizzazioni restano
+    expect(await openInvites(otherOrg, email("tolto"))).toHaveLength(1);
+    await admitLogin(google("tolto", email("tolto"))).catch(() => undefined);
+    expect(await membership(u, org)).toBeNull();
+  });
+
+  it("un admin retrocesso non torna admin accettando un vecchio invito da admin", async () => {
+    const org = await makeOrg("Retro");
+    const boss = await makeUser("capo2");
+    await addMember(org, boss, "admin");
+    const u = await makeUser("retro");
+    await addMember(org, u, "admin");
+    await createInvite({ organizationId: org, email: email("retro"), role: "admin", invitedBy: boss });
+    const out = await updateMemberRole(org, u, "member");
+    expect(out.status).toBe("ok");
+    expect(await openInvites(org, email("retro"))).toHaveLength(0);
+    await admitLogin(google("retro", email("retro")));
+    expect(await membership(u, org)).toBe("member");
+  });
+
+  it("promuovere a admin non tocca gli inviti", async () => {
+    const org = await makeOrg("Promo");
+    const boss = await makeUser("capo3");
+    await addMember(org, boss, "admin");
+    const u = await makeUser("promo");
+    await addMember(org, u, "member");
+    await createInvite({ organizationId: org, email: email("promo"), role: "member", invitedBy: boss });
+    expect((await updateMemberRole(org, u, "admin")).status).toBe("ok");
+    expect(await openInvites(org, email("promo"))).toHaveLength(1);
   });
 });

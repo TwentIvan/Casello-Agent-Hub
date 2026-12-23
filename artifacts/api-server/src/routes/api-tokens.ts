@@ -6,13 +6,14 @@ import {
   ListApiTokensResponse,
   RevokeApiTokenParams,
 } from "@workspace/api-zod";
-import { currentUserId, sessionOnly } from "../lib/auth";
+import { currentUserId, orgActor, sessionOnly } from "../lib/auth";
 import { ApiTokenInputError, type TokenScope, createApiToken, listApiTokens, revokeApiToken } from "../lib/api-tokens";
 import { parseRequest } from "../middlewares/error-handler";
 
 // Token personali dell'utente (server MCP e /api). Il valore compare solo nella risposta di
 // creazione; mai l'hash. Un token di un altro utente è come se non esistesse (404). Si gestiscono
-// solo con il login: un token non può crearne né revocarne altri.
+// solo con il login: un token non può crearne né revocarne altri. Un token nasce legato all'organizzazione
+// attiva della sessione (e, con l'ambito runs, a un'App di quell'organizzazione).
 
 const TOKEN_NOT_FOUND = "token non trovato";
 
@@ -25,6 +26,8 @@ function toInfo(row: ApiToken) {
     lastUsedAt: row.lastUsedAt,
     revokedAt: row.revokedAt,
     scopes: row.scopes as TokenScope[],
+    organizationId: row.organizationId,
+    appId: row.appId,
   };
 }
 
@@ -38,8 +41,12 @@ export function createApiTokensRouter(): IRouter {
 
   router.post("/account/tokens", sessionOnly, async (req, res) => {
     const body = parseRequest(CreateApiTokenBody, req.body);
+    const actor = orgActor(req);
     try {
-      const { token, row } = await createApiToken(currentUserId(req), body.name, body.expiresInDays, body.scopes);
+      const { token, row } = await createApiToken(actor.userId, body.name, body.expiresInDays, body.scopes, {
+        organizationId: actor.organizationId,
+        appId: body.appId ?? null,
+      });
       res.status(201).json(CreateApiTokenResponse.parse({ token, info: toInfo(row) }));
     } catch (err) {
       if (err instanceof ApiTokenInputError) {

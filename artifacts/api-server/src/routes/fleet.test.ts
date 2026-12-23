@@ -13,6 +13,7 @@ import {
   runsTable,
   usersTable,
 } from "@workspace/db";
+import { asMember } from "../../test/org-fixtures";
 
 // Flotta degli agenti su un'app Express vera (porta 0), senza login (AUTH_DISABLED=true: utente di sviluppo).
 
@@ -148,7 +149,7 @@ describe("flotta degli agenti", () => {
 
   it("con un token personale si legge ma non si governa", async () => {
     const [user] = await db.insert(usersTable).values({ email: TOKEN_EMAIL }).returning();
-    const { token } = await createApiToken(user!.id, "Script", 30, ["api:write"]);
+    const { token } = await createApiToken(await asMember(user!.id), "Script", 30, ["api:write"]);
     expect((await api("GET", "/fleet", undefined, token)).status).toBe(200);
     expect((await api("POST", "/fleet/pause", {}, token)).status).toBe(403);
     expect((await api("PUT", "/fleet/policy", { maxRunningRuns: 6, maxRunningPerAgent: 2 }, token)).status).toBe(403);

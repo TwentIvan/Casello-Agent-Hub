@@ -16,16 +16,14 @@ import {
   UpdateOrganizationMemberResponse,
 } from "@workspace/api-zod";
 import type { OrganizationInvite } from "@workspace/db";
-import { currentUserId, sessionOnly } from "../lib/auth";
+import { currentUserId, orgActor, resolveSessionOrganization, sessionOnly } from "../lib/auth";
 import { recordAudit } from "../lib/audit/record";
 import { can } from "../lib/org/permissions";
 import { ORG_MESSAGES } from "../lib/org/messages";
 import type { OrgAction, OrgActor } from "../lib/org/types";
 import {
-  chooseCurrentOrganization,
   listMembers,
   listMemberships,
-  membership,
   rememberOrganization,
   removeMember,
   updateMemberRole,
@@ -35,29 +33,18 @@ import { InvalidEmailError, acceptPendingInvites, createInvite, listOpenInvites,
 import { parseRequest } from "../middlewares/error-handler";
 
 // Organizzazioni dell'account, membri e inviti dell'organizzazione attiva (spec organizzazioni §5). Solo con il login:
-// l'organizzazione attiva sta nella sessione (`currentOrganizationId`), i permessi passano da `can()`.
+// l'organizzazione attiva la fissa `requireAuth` (`req.auth`, dalla sessione), i permessi passano da `can()`.
 
 /**
- * Attore dell'organizzazione attiva: quella della sessione se l'utente ne è ancora membro, altrimenti l'ultima usata o la
- * prima delle sue (e la sessione si aggiorna); null se non è membro di nessuna.
+ * Attore dell'organizzazione attiva: quella che `requireAuth` ha fissato per la sessione (`req.auth`). Una sessione senza
+ * organizzazione (amministratore della piattaforma) la ricalcola, perché un invito appena accettato può dargliene una;
+ * null se resta senza.
  */
 async function currentActor(req: Request): Promise<OrgActor | null> {
+  if (req.auth?.kind === "session") return orgActor(req);
   const userId = currentUserId(req);
-  let organizationId = req.session.currentOrganizationId;
-  let role = organizationId !== undefined ? await membership(userId, organizationId) : null;
-  if (role === null) {
-    const chosen = await chooseCurrentOrganization(userId);
-    role = chosen !== null ? await membership(userId, chosen) : null;
-    organizationId = chosen ?? undefined;
-    if (chosen === null || role === null) delete req.session.currentOrganizationId;
-    else {
-      req.session.currentOrganizationId = chosen;
-      // Diventa anche l'ultima usata: un invito accettato dopo non cambia da solo l'organizzazione su cui si lavora
-      await rememberOrganization(userId, chosen);
-    }
-  }
-  if (role === null || organizationId === undefined) return null;
-  return { userId, organizationId, role, channel: "session" };
+  const org = await resolveSessionOrganization(req, userId);
+  return org === null ? null : { userId, organizationId: org.organizationId, role: org.role, channel: "session" };
 }
 
 /** Attore con il permesso `action` sull'organizzazione attiva, oppure risponde 404 (non membro) o 403 e restituisce null. */

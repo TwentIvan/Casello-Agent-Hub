@@ -17,6 +17,7 @@ import {
 } from "@workspace/db";
 import { encryptSecret } from "../lib/secrets";
 import { CONSENT_VERSION } from "../lib/evolution/consent";
+import { asMember } from "../../test/org-fixtures";
 
 // L'analisi vera non parte: il giro si crea, ma nessun modello viene chiamato
 vi.mock("../lib/architect/run-analysis", async (importOriginal) => {
@@ -159,7 +160,7 @@ describe("API del ciclo di evoluzione", () => {
   });
 
   it("scritture_con_un_token_api_write_hanno_403_solo_login", async () => {
-    const { token } = await createApiToken(devId, "Script", 30, ["api:read", "api:write"]);
+    const { token } = await createApiToken(await asMember(devId), "Script", 30, ["api:read", "api:write"]);
     const r = await api("PUT", `/apps/${appId}/evolution`, putBody(), token);
     expect(r.status).toBe(403);
     expect(r.json.error).toBe("operazione disponibile solo con il login");
@@ -167,7 +168,7 @@ describe("API del ciclo di evoluzione", () => {
   });
 
   it("il_token_agent_non_puo_fermare_riprendere_o_avviare", async () => {
-    const { token } = await createApiToken(devId, "Agente", 30, ["agent"]);
+    const { token } = await createApiToken(await asMember(devId), "Agente", 30, ["agent"]);
     for (const p of ["stop", "resume", "run-now"]) {
       const r = await api("POST", `/apps/${appId}/evolution/${p}`, undefined, token);
       expect([p, r.status]).toEqual([p, 403]);

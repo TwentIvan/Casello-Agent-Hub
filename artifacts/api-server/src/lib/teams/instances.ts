@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, isNull, ne, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from "drizzle-orm";
 import {
   db,
   appsTable,
@@ -9,6 +9,7 @@ import {
   teamTasksTable,
   teamTemplatesTable,
   teamTurnsTable,
+  teamWorksTable,
   type TeamInstanceRow,
 } from "@workspace/db";
 import { isExhausted } from "../budget";
@@ -321,6 +322,8 @@ export async function saveInstance(
     localSkillCodes,
     refApp: await loadRefApp(current.refAppId),
     organizationId: teamOrganization(current.organizationId),
+    // Stessa squadra: i modelli già nei ruoli salvati restano (dopo una cessione sono della guida precedente)
+    keepSavedModels: true,
   });
   const links = input.links ?? pruneLinks(input.roles, readLinks(current.links));
   checkLinks(input.roles, links);
@@ -523,11 +526,20 @@ export async function transferInstance(id: number, toUserId: number, opts: { exp
 }
 
 /**
- * Il destinatario accetta la cessione: da ora guida la squadra (`activated_by`), riceve le voci in coda e paga i turni e i
- * compiti successivi. Le proposte di piano ancora in coda di chi la guidava si ritirano (le decide la nuova guida quando il
- * capo le ripropone) e il capo riceve un turno che glielo dice. Cessione nel frattempo ritirata o sostituita → 409.
+ * Il destinatario accetta la cessione: da ora guida la squadra (`activated_by`) e riceve le voci in coda. Tutto in una
+ * transazione (ordine dei lock: squadra, PLAN, voci in coda):
+ * - le proposte di piano e i merge ancora in coda di chi guidava si ritirano: `rejected` con la nota «squadra ceduta…» e
+ *   senza `decided_by`, perché non sono un rifiuto dell'utente (il capo può riproporre lo stesso contenuto); se il PLAN era
+ *   ancora quello proposto torna alla versione approvata (o alla bozza), come per un rifiuto;
+ * - le voci «Porta in produzione» aperte della squadra passano alla nuova guida, con il numero successivo della sua coda (le
+ *   decide lei, con «Riaccendi» e «Rimanda alla squadra»); le voci `action` restano a chi le ha generate;
+ * - il capo riceve un turno che glielo dice.
+ * Cessione nel frattempo ritirata o sostituita → 409.
  */
 export async function acceptTransfer(id: number, userId: number): Promise<InstanceView> {
+  // Ultime esecuzioni dei compiti lette dal pool prima della transazione (servono solo a rimettere il PLAN approvato)
+  const { lastExecutions, restoreApprovedPlan, getPlanForUpdate } = await import("./plan");
+  const executions = await lastExecutions(id);
   const accepted = await db.transaction(async (tx) => {
     const now = new Date();
     const [row] = await tx
@@ -536,11 +548,21 @@ export async function acceptTransfer(id: number, userId: number): Promise<Instan
       .where(and(eq(teamInstancesTable.id, id), eq(teamInstancesTable.status, "active"), eq(teamInstancesTable.transferToUserId, userId)))
       .returning({ id: teamInstancesTable.id });
     if (!row) return false;
-    // Merge in coda: si ritirano qui; le proposte di piano dopo il commit, con la decisione di sempre (il PLAN torna com'era)
-    await tx
+    const plan = await getPlanForUpdate(id, tx);
+    const withdrawn = await tx
       .update(pendingActionsTable)
-      .set({ status: "rejected", decisionNote: INSTANCE_MESSAGES.transferredPlan, decidedAt: now, finishedAt: now })
-      .where(and(eq(pendingActionsTable.teamInstanceId, id), eq(pendingActionsTable.kind, "merge"), eq(pendingActionsTable.status, "pending")));
+      .set({ status: "rejected", decidedBy: null, decisionNote: INSTANCE_MESSAGES.transferredPlan, decidedAt: now, finishedAt: now })
+      .where(
+        and(
+          eq(pendingActionsTable.teamInstanceId, id),
+          inArray(pendingActionsTable.kind, ["plan", "plan_change", "merge"]),
+          eq(pendingActionsTable.status, "pending"),
+        ),
+      )
+      .returning({ kind: pendingActionsTable.kind, planVersion: pendingActionsTable.planVersion });
+    const proposalWithdrawn = withdrawn.some((w) => w.kind !== "merge" && w.planVersion === plan.version);
+    if (proposalWithdrawn && plan.status === "proposed") await restoreApprovedPlan(id, plan, executions, tx);
+    await moveReleaseItems(tx, id, userId);
     await enqueueTurnReason(
       id,
       { type: "request", text: "La squadra ha una nuova guida: le proposte di piano in attesa sono state ritirate, riproponile se servono.", source: "system" },
@@ -549,16 +571,41 @@ export async function acceptTransfer(id: number, userId: number): Promise<Instan
     return true;
   });
   if (!accepted) throw new InstanceError(409, INSTANCE_MESSAGES.transferGone);
-  // Proposte di piano ancora in coda di chi guidava: rifiutate con la nota, così il PLAN non resta «proposto» senza una voce
-  // da decidere (se c'era una versione approvata torna quella, altrimenti la bozza) e il capo le ripropone alla nuova guida
-  const items = await db
-    .select()
-    .from(pendingActionsTable)
-    .where(and(eq(pendingActionsTable.teamInstanceId, id), inArray(pendingActionsTable.kind, ["plan", "plan_change"]), eq(pendingActionsTable.status, "pending")));
-  const { decidePlanItem } = await import("./plan-decisions");
-  for (const item of items) await decidePlanItem(item, false, INSTANCE_MESSAGES.transferredPlan);
   notifyTurnQueued(id);
   return getInstance(id);
+}
+
+/** Tentativi di numerazione di una voce passata alla nuova guida (due numerazioni concorrenti violano l'unico e si riprova). */
+const MOVE_NUMBER_ATTEMPTS = 5;
+
+/**
+ * Le voci `release` aperte della squadra passano a `userId` con il numero successivo della sua coda; ogni tentativo è un
+ * savepoint, così una violazione dell'unico (user_id, number) non annulla la transazione del chiamante.
+ */
+async function moveReleaseItems(tx: Executor, instanceId: number, userId: number): Promise<void> {
+  const items = await tx
+    .select({ id: pendingActionsTable.id })
+    .from(pendingActionsTable)
+    .where(and(eq(pendingActionsTable.teamInstanceId, instanceId), eq(pendingActionsTable.kind, "release"), eq(pendingActionsTable.status, "pending")));
+  for (const item of items) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await tx.transaction((sp) =>
+          sp
+            .update(pendingActionsTable)
+            .set({
+              userId,
+              number: sql`(select coalesce(max(p.number), 0) + 1 from pending_actions p where p.user_id = ${userId})`,
+            })
+            .where(eq(pendingActionsTable.id, item.id)),
+        );
+        break;
+      } catch (err) {
+        if (attempt < MOVE_NUMBER_ATTEMPTS && isUniqueViolation(err)) continue;
+        throw err;
+      }
+    }
+  }
 }
 
 /**
@@ -600,6 +647,33 @@ export async function pauseInstance(id: number, userId: number): Promise<Instanc
   return getInstance(id);
 }
 
+/**
+ * La pausa chiude i collaudi aperti: alla ripresa, per ogni lavoro in attesa di «Porta in produzione» con la voce ancora da
+ * decidere, si richiede di nuovo il collaudo (come fa `ensureReleaseItem`). Un errore si registra e non ferma la ripresa.
+ */
+async function requestTestsForPendingReleases(instanceId: number): Promise<void> {
+  try {
+    const works = await db
+      .select({ id: teamWorksTable.id })
+      .from(teamWorksTable)
+      .innerJoin(pendingActionsTable, eq(pendingActionsTable.id, teamWorksTable.pendingActionId))
+      .where(
+        and(
+          eq(teamWorksTable.instanceId, instanceId),
+          eq(teamWorksTable.status, "awaiting_release"),
+          eq(pendingActionsTable.kind, "release"),
+          eq(pendingActionsTable.status, "pending"),
+        ),
+      );
+    if (works.length === 0) return;
+    // Import dinamico: il collaudo importa le squadre
+    const { requestReleaseTest } = await import("../collaudo/service");
+    for (const work of works) await requestReleaseTest(work.id);
+  } catch (err) {
+    logger.error({ instanceId, errName: err instanceof Error ? err.name : "Error" }, "Collaudo non richiesto alla ripresa della squadra");
+  }
+}
+
 /** Riprende una squadra in pausa: il capo riceve «riprendi il lavoro» (con i motivi accumulati) e ripartono i compiti in coda. */
 export async function resumeInstance(id: number): Promise<InstanceView> {
   const resumed = await db.transaction(async (tx) => {
@@ -617,6 +691,7 @@ export async function resumeInstance(id: number): Promise<InstanceView> {
     throw new InstanceError(409, now.status !== "active" ? ORG_MESSAGES.pauseActiveOnly : ORG_MESSAGES.notPaused);
   }
   notifyTurnQueued(id);
+  await requestTestsForPendingReleases(id);
   // Import dinamico: il motore dei compiti importa le squadre
   const { pumpTasks } = await import("./task-runner");
   void pumpTasks(id).catch((err: unknown) =>

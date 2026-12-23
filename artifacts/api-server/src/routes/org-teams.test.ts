@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import express, { type RequestHandler } from "express";
 import type { Session, SessionData } from "express-session";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import {
   aiAccountsTable,
   aiModelsTable,
@@ -21,6 +21,10 @@ import {
   teamTurnsTable,
   teamWorksTable,
   releaseTestsTable,
+  teamTemplatesTable,
+  teamTemplateVersionsTable,
+  appToolsTable,
+  aiModelsTable as modelsTable,
   usersTable,
   type InstanceRoleData,
 } from "@workspace/db";
@@ -231,6 +235,7 @@ afterEach(async () => {
       await db.delete(teamInstancesTable).where(inArray(teamInstancesTable.id, ids));
     }
     await db.delete(skillsTable).where(inArray(skillsTable.organizationId, orgIds));
+    await db.delete(teamTemplatesTable).where(inArray(teamTemplatesTable.organizationId, orgIds));
     await db.delete(appsTable).where(inArray(appsTable.organizationId, orgIds));
     await db.update(usersTable).set({ lastOrganizationId: null }).where(inArray(usersTable.id, userIds));
     await db.delete(organizationsTable).where(inArray(organizationsTable.id, orgIds));
@@ -357,6 +362,21 @@ describe("creazione e salvataggio dentro l'organizzazione", () => {
     expect(withSkill.status).toBe(400);
   });
 
+  it("una squadra nuova da un modello di squadra non tiene il modello AI di un altro utente (400 «modello non disponibile»)", async () => {
+    const modelOfA = await modelOf(memberA);
+    const [template] = await db.insert(teamTemplatesTable).values({ name: `Modello ${tag}`, organizationId: orgA }).returning();
+    await db.insert(teamTemplateVersionsTable).values({
+      templateId: template!.id,
+      version: 1,
+      manifest: [{ key: "capo", name: "Capo", task: "Coordina.", isLead: true, runsOn: "cloud", aiModelId: modelOfA, tools: [], skills: [] }],
+      links: [],
+    });
+    const created = await call(memberB, "POST", "/team-instances", { name: "Da modello", templateId: template!.id, ref: { appId: appA, type: "wi", id: "9" } });
+    expect(created).toEqual({ status: 400, json: { error: "modello non disponibile" } });
+    // Con il suo modello la crea chi ha scelto quel modello
+    expect((await call(memberA, "POST", "/team-instances", { name: "Da modello", templateId: template!.id, ref: { appId: appA, type: "wi", id: "9" } })).status).toBe(201);
+  });
+
   it("un membro non modifica né attiva la bozza di un collega; l'admin la modifica ma non la attiva; il creatore la attiva", async () => {
     const draft = await makeTeam(memberA, orgA, appA, "draft");
     expect((await call(memberB, "POST", `/team-instances/${draft.id}/activate`)).status).toBe(404);
@@ -402,6 +422,9 @@ describe("cessione della squadra", () => {
       localSkills: [],
     });
     expect(changed.status).toBe(400);
+    // Un modello invariato ma eliminato non passa: si salta solo il controllo di proprietà
+    await db.delete(modelsTable).where(eq(modelsTable.id, roles[0]!.aiModelId!));
+    expect((await call(memberB, "PUT", `/team-instances/${team.id}`, { name: "Rinominata", roles, localSkills: [] })).status).toBe(400);
     const own = await modelOf(memberB);
     expect((await call(memberB, "PUT", `/team-instances/${team.id}`, { name: "Rinominata", roles: [{ ...roles[0]!, aiModelId: own }, roles[1]!], localSkills: [] })).status).toBe(200);
   });
@@ -431,10 +454,48 @@ describe("cessione della squadra", () => {
     expect((await call(memberA, "POST", `/team-instances/${team.id}/transfer`, { userId: memberB })).status).toBe(200);
     expect((await call(memberB, "POST", `/team-instances/${team.id}/transfer/accept`)).status).toBe(200);
     const [after] = await db.select().from(pendingActionsTable).where(eq(pendingActionsTable.id, item!.id));
-    expect(after!.status).toBe("rejected");
+    // Ritirata per la cessione, non rifiutata dall'utente: nessun decided_by
+    expect(after).toMatchObject({ status: "rejected", decidedBy: null });
     const plan = await getPlan(team.id);
     expect(plan.status).toBe("approved");
     expect(plan.objective).toBe("Chiudere il WI");
+
+    // Il capo ripropone lo stesso contenuto: niente «uguale a una già rifiutata», la voce va alla nuova guida
+    const { LEAD_TOOLS, leadToolHandler } = await import("../lib/teams/lead-tools");
+    const tool = LEAD_TOOLS.find((t) => t.name === "proponi_piano")!;
+    const result = await leadToolHandler({ instanceId: team.id, userId: memberB, teamName: "Squadra", roleKeys: ["capo", "operaio"] })(tool, {
+      objective: "Obiettivo nuovo",
+      constraints: [],
+      openPoints: [],
+      tasks: [],
+    });
+    expect(result.ok).toBe(true);
+    const queued = await db.select().from(pendingActionsTable).where(and(eq(pendingActionsTable.teamInstanceId, team.id), eq(pendingActionsTable.status, "pending")));
+    expect(queued.map((q) => q.userId)).toEqual([memberB]);
+  });
+
+  it("accettando, le voci «Porta in produzione» aperte passano alla nuova guida; le azioni restano a chi le ha generate", async () => {
+    const team = await makeTeam(memberA, orgA, appA);
+    // Numeri già usati dalla nuova guida: la voce passata prende il numero successivo della sua coda
+    await db.insert(pendingActionsTable).values({ userId: memberB, number: 1, kind: "plan", argsEnc: "x", argsPublic: {}, recipient: "r", summary: "Altra voce", status: "done" });
+    const [release] = await db
+      .insert(pendingActionsTable)
+      .values({ userId: memberA, number: 1, kind: "release", teamInstanceId: team.id, argsEnc: "x", argsPublic: {}, recipient: "ivan/alfa", summary: "Porta in produzione il lavoro 1" })
+      .returning();
+    const [tool] = await db
+      .insert(appToolsTable)
+      .values({ appId: appA, name: "scrivi", kind: "http", identity: "service", level: "L2", status: "active", definition: { method: "POST", path: "/x" } })
+      .returning();
+    const [action] = await db
+      .insert(pendingActionsTable)
+      .values({ userId: memberA, number: 2, kind: "action", appId: appA, toolId: tool!.id, teamInstanceId: team.id, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "Azione L2" })
+      .returning();
+    expect((await call(memberA, "POST", `/team-instances/${team.id}/transfer`, { userId: memberB })).status).toBe(200);
+    expect((await call(memberB, "POST", `/team-instances/${team.id}/transfer/accept`)).status).toBe(200);
+    const [moved] = await db.select().from(pendingActionsTable).where(eq(pendingActionsTable.id, release!.id));
+    expect(moved).toMatchObject({ userId: memberB, number: 2, status: "pending" });
+    const [kept] = await db.select().from(pendingActionsTable).where(eq(pendingActionsTable.id, action!.id));
+    expect(kept).toMatchObject({ userId: memberA, number: 2, status: "pending" });
   });
 
   it("anche l'admin cede; una nuova cessione sostituisce la precedente", async () => {

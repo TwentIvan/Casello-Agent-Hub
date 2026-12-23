@@ -298,7 +298,7 @@ export async function applyUpdates(userId: number, instanceId: number, ids: stri
     .select({ code: teamInstanceSkillsTable.code, kind: teamInstanceSkillsTable.kind })
     .from(teamInstanceSkillsTable)
     .where(eq(teamInstanceSkillsTable.instanceId, instanceId));
-  await validateRoles({ roles: next, mode: "instance", userId, previous: roles, localSkillCodes: new Map(local.map((s) => [s.code, s.kind])), refApp: await loadRefApp(row.refAppId), organizationId: teamOrganization(row.organizationId) });
+  await validateRoles({ roles: next, mode: "instance", userId, previous: roles, localSkillCodes: new Map(local.map((s) => [s.code, s.kind])), refApp: await loadRefApp(row.refAppId), organizationId: teamOrganization(row.organizationId), keepSavedModels: true });
   checkLinks(next, nextLinks);
 
   const remaining = computeUpdates({ base, current, instance: next, skillVersions, baseLinks, currentLinks, instanceLinks: nextLinks });

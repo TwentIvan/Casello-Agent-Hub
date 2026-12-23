@@ -1,7 +1,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { db, appToolsTable, appsTable, skillsTable, skillVersionsTable } from "@workspace/db";
 import { effectiveLevel } from "../tools/levels";
-import { ModelChoiceError, MODEL_UNAVAILABLE, NODE_MODEL_NOT_ALLOWED, NODE_MODEL_REQUIRED, chooseCloudModel, chooseNodeModel, chooseOwnModel } from "../ai/choice";
+import { ModelChoiceError, MODEL_UNAVAILABLE, NODE_MODEL_NOT_ALLOWED, NODE_MODEL_REQUIRED, checkKeptModel, chooseCloudModel, chooseNodeModel, chooseOwnModel } from "../ai/choice";
 import {
   InstanceRoleSchema,
   MAX_ROLES,
@@ -63,6 +63,13 @@ export interface ValidateRolesInput {
    * uno strumento o una skill di un'altra organizzazione vale come inesistente. Senza, la ricerca è su tutto il catalogo.
    */
   organizationId?: number;
+  /**
+   * Solo salvataggi della stessa squadra (`saveInstance`, aggiornamenti proposti applicati alla squadra): un modello AI già nello
+   * stesso ruolo della versione salvata (`previous`) resta ammesso anche se non è degli account di chi salva (dopo una cessione è
+   * della guida precedente); esistenza e disponibilità si controllano comunque. Mai copiando da un modello di squadra né creando
+   * una squadra: lì `previous` sono i ruoli del modello e ogni modello deve essere di chi crea.
+   */
+  keepSavedModels?: boolean;
   /** Solo istanze: App di riferimento, letta dal chiamante fuori dalle transazioni. Serve a controllare i ruoli con `code`. */
   refApp?: { sourceType: string | null; sourceRepo: string | null; sourceInstallationId: number | null };
 }
@@ -77,7 +84,7 @@ function fail(message: string): never {
 }
 
 export async function validateRoles(input: ValidateRolesInput): Promise<void> {
-  const { roles, mode, userId, previous, localSkillCodes, refApp, organizationId } = input;
+  const { roles, mode, userId, previous, localSkillCodes, refApp, organizationId, keepSavedModels } = input;
 
   // Forma del manifesto: è la stessa che si rilegge a ogni lettura, quindi un ruolo che non la rispetta
   // (es. strumenti o skill ripetuti) non deve mai essere salvato
@@ -118,13 +125,8 @@ export async function validateRoles(input: ValidateRolesInput): Promise<void> {
 
   // Luogo e modello
   const checkedModels = new Set<string>();
-  const previousRoles = new Map((previous ?? []).map((r) => [r.key, r]));
+  const previousRoles = new Map((keepSavedModels ? (previous ?? []) : []).map((r) => [r.key, r]));
   for (const role of roles) {
-    // Modello già nello stesso ruolo della versione salvata (stessa key, stesso luogo e stesso capo): resta ammesso anche se non è
-    // dei propri account, come strumenti e skill. Serve a chi riceve una squadra ceduta o all'admin che modifica la bozza di un
-    // membro; un modello nuovo o cambiato deve essere di chi salva.
-    const kept = previousRoles.get(role.key);
-    if (kept && role.aiModelId !== null && kept.aiModelId === role.aiModelId && kept.runsOn === role.runsOn && kept.isLead === role.isLead) continue;
     // Ruolo sul Mac: il modello è facoltativo (senza, Claude Code usa il suo predefinito) e deve essere di un account
     // Claude Code (nodo): il nodo lo passa a `claude --model`.
     if (role.runsOn === "node" && role.aiModelId === null) continue;
@@ -132,10 +134,16 @@ export async function validateRoles(input: ValidateRolesInput): Promise<void> {
     // I compiti `cloud` girano nell'API: un modello Claude Code (nodo) non ha esecutore lì. Il capo invece sì: i suoi
     // turni si delegano al nodo dell'account (vedi turn-runner.ts), con gli strumenti del capo su /mcp/turn.
     const kind = role.runsOn === "node" ? "node" : role.isLead ? "lead" : "cloud";
-    const checkKey = `${role.aiModelId}:${kind}`;
+    // Modello già nello stesso ruolo della versione salvata della squadra (stessa key, stesso luogo e stesso capo): si salta solo
+    // il controllo di proprietà, come per strumenti e skill. Serve a chi riceve una squadra ceduta o all'admin che modifica la
+    // bozza di un membro; un modello nuovo o cambiato deve essere di chi salva.
+    const kept = previousRoles.get(role.key);
+    const keep = kept !== undefined && kept.aiModelId === role.aiModelId && kept.runsOn === role.runsOn && kept.isLead === role.isLead;
+    const checkKey = `${role.aiModelId}:${kind}:${keep ? "kept" : "own"}`;
     if (checkedModels.has(checkKey)) continue;
     try {
-      await (kind === "node" ? chooseNodeModel : kind === "lead" ? chooseOwnModel : chooseCloudModel)(role.aiModelId, userId);
+      if (keep) await checkKeptModel(role.aiModelId, kind === "lead" ? "any" : kind);
+      else await (kind === "node" ? chooseNodeModel : kind === "lead" ? chooseOwnModel : chooseCloudModel)(role.aiModelId, userId);
     } catch (err) {
       if (err instanceof ModelChoiceError) {
         if (err.message === NODE_MODEL_NOT_ALLOWED) fail(TEAM_MESSAGES.nodeModelNotAllowed);

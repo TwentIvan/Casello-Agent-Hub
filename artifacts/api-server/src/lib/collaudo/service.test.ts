@@ -17,7 +17,7 @@ import {
 import { ensureUser } from "../../../test/team-node-fixture";
 import { rejectAction } from "../actions/decide";
 import { enqueueReleaseItem } from "../actions/queue";
-import { closeInstance, pauseInstance } from "../teams/instances";
+import { closeInstance, pauseInstance, resumeInstance } from "../teams/instances";
 import { requireCollaudoToken } from "./auth";
 import { COLLAUDO_MESSAGES } from "./messages";
 import { report } from "./protocol";
@@ -357,6 +357,10 @@ describe("ciclo di vita del collaudo", () => {
     const id = (await requestReleaseTest(open.workId))!;
     await pauseInstance(open.instanceId, userId);
     expect((await testRow(id)).status).toBe("cancelled");
+    // Alla ripresa il collaudo del lavoro in attesa di «Porta in produzione» si richiede di nuovo
+    await resumeInstance(open.instanceId);
+    const again = await db.select().from(releaseTestsTable).where(eq(releaseTestsTable.workId, open.workId));
+    expect(again.some((r) => r.id !== id && ["queued", "dispatching"].includes(r.status))).toBe(true);
 
     // Pausa scritta senza passare da pauseInstance: lo scheduler non lancia, il controllo periodico chiude
     const quiet = await seedWork("pausa-quieta");

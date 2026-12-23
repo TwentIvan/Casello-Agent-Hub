@@ -53,11 +53,19 @@ export async function chooseNodeModel(aiModelId: number, userId: number): Promis
   return choose(aiModelId, userId, "node");
 }
 
-async function choose(aiModelId: number, userId: number, kind: "any" | "cloud" | "node"): Promise<ModelChoice> {
+/**
+ * Modello già salvato nello stesso ruolo della stessa squadra (vedi `validateRoles`, `keepSavedModels`): deve ancora esistere ed
+ * essere usabile e del tipo giusto, ma non per forza di uno degli account di chi salva (dopo una cessione è della guida precedente).
+ */
+export async function checkKeptModel(aiModelId: number, kind: "any" | "cloud" | "node"): Promise<ModelChoice> {
+  return choose(aiModelId, null, kind);
+}
+
+async function choose(aiModelId: number, userId: number | null, kind: "any" | "cloud" | "node"): Promise<ModelChoice> {
   if (!Number.isSafeInteger(aiModelId) || aiModelId <= 0) throw new ModelChoiceError(MODEL_UNAVAILABLE);
   let resolved;
   try {
-    resolved = await resolveModel(aiModelId, { userId, mustOwn: true });
+    resolved = await resolveModel(aiModelId, { userId, mustOwn: userId !== null });
   } catch (err) {
     if (err instanceof ModelAccessError || err instanceof ProviderError) throw new ModelChoiceError(err.message);
     throw err;

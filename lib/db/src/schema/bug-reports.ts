@@ -76,6 +76,7 @@ export const bugReportsTable = pgTable(
     index("bug_reports_app_sub_idx").on(table.appId, table.reporterSub),
     index("bug_reports_app_key_idx").on(table.appId, table.browserKeyHash),
     index("bug_reports_triage_run_idx").on(table.triageRunId),
+    index("bug_reports_organization_idx").on(table.organizationId),
   ],
 );
 

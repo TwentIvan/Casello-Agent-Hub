@@ -80,6 +80,7 @@ export const runsTable = pgTable(
     index("runs_agent_status_idx").on(table.agentId, table.status),
     index("runs_parent_run_id_idx").on(table.parentRunId),
     index("runs_trigger_id_idx").on(table.triggerId),
+    index("runs_organization_idx").on(table.organizationId),
   ],
 );
 

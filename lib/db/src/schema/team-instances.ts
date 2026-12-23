@@ -63,6 +63,7 @@ export const teamInstancesTable = pgTable(
   },
   (table) => [
     index("team_instances_ref_idx").on(table.refAppId, table.refType, table.refId),
+    index("team_instances_organization_idx").on(table.organizationId),
     uniqueIndex("team_instances_bug_team_uidx")
       .on(table.refAppId)
       .where(sql`${table.bugTeam} and ${table.status} <> 'closed'`),

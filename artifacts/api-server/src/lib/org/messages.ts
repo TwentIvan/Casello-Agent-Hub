@@ -20,4 +20,20 @@ export const ORG_MESSAGES = {
   runsTokenApp: "un token con l'ambito runs va legato a un'App: sceglila",
   tokenAppOnlyRuns: "l'App si sceglie solo per un token con l'ambito runs",
   tokenAppNotFound: "App non trovata nell'organizzazione",
+  secretsSessionOnly: "i segreti si modificano solo dalla console",
+  forbidden: "operazione non permessa per il tuo ruolo in questa organizzazione",
+  // Oggetto inesistente, di un'altra organizzazione o non visibile all'attore: stessa risposta (404), mai il nome
+  notFound: {
+    app: "App non trovata",
+    agent: "Agente non trovato",
+    tool: "Strumento non trovato",
+    skill: "skill non trovata",
+    team_template: "modello non trovato",
+    trigger: "innesco non trovato",
+    team: "squadra non trovata",
+    run: "Esecuzione non trovata",
+    pending_action: "azione non trovata",
+    bug_report: "segnalazione non trovata",
+    organization: "organizzazione non trovata",
+  },
 } as const;

@@ -1,4 +1,4 @@
-import { pgTable, serial, integer, text, timestamp, pgEnum, jsonb, uniqueIndex, numeric, boolean } from "drizzle-orm/pg-core";
+import { pgTable, serial, integer, text, timestamp, pgEnum, jsonb, uniqueIndex, index, numeric, boolean } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { appsTable } from "./apps";
 import { aiModelsTable } from "./ai-models";
@@ -73,6 +73,7 @@ export const analysesTable = pgTable(
     uniqueIndex("analyses_one_active_per_app")
       .on(table.appId)
       .where(sql`${table.status} in ('queued', 'running')`),
+    index("analyses_organization_idx").on(table.organizationId),
   ],
 );
 

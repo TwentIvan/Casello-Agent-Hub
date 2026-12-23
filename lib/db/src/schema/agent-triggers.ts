@@ -79,6 +79,7 @@ export const agentTriggersTable = pgTable(
     check("agent_triggers_cursor_check", sql`${table.cursorParam} IS NULL OR ${table.cursorField} IS NOT NULL`),
     index("agent_triggers_due_idx").on(table.status, table.nextPollAt),
     index("agent_triggers_agent_idx").on(table.agentId),
+    index("agent_triggers_organization_idx").on(table.organizationId),
   ],
 );
 

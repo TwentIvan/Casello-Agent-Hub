@@ -60,6 +60,7 @@ export const pendingActionsTable = pgTable(
   (table) => [
     unique("pending_actions_user_number_unique").on(table.userId, table.number),
     index("pending_actions_user_status_idx").on(table.userId, table.status),
+    index("pending_actions_organization_idx").on(table.organizationId),
     check("pending_actions_action_needs_tool_check", sql`${table.kind} <> 'action' OR (${table.toolId} IS NOT NULL AND ${table.appId} IS NOT NULL)`),
   ],
 );

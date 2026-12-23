@@ -142,6 +142,16 @@ it("migrazione 2026-12-22-organizzazioni: organizzazione iniziale, appartenenze,
   ).rejects.toThrow();
   await db.exec(`INSERT INTO ai_accounts (name, provider, base_url, organization_id) VALUES ('n', 'p', 'https://p', ${orgId})`);
 
+  // Indici su organization_id delle copie (elenchi filtrati con orgScope)
+  const indexes = await db.query<{ tablename: string; indexname: string; indexdef: string }>(
+    "SELECT tablename, indexname, indexdef FROM pg_indexes WHERE indexname LIKE '%_organization_idx'",
+  );
+  for (const t of ["runs", "pending_actions", "audit_events", "analyses", "team_instances", "agent_triggers", "bug_reports"]) {
+    const idx = indexes.rows.find((i) => i.indexname === `${t}_organization_idx`);
+    expect(idx?.tablename, t).toBe(t);
+    expect(idx?.indexdef, t).toContain("(organization_id)");
+  }
+
   // Il valore nuovo dell'enum della coda
   const kinds = await db.query<{ enumlabel: string }>("SELECT e.enumlabel FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid WHERE t.typname = 'pending_action_kind'");
   expect(kinds.rows.map((k) => k.enumlabel)).toContain("catalog_change");

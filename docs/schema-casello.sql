@@ -2235,6 +2235,15 @@ ALTER TABLE "analyses" ADD COLUMN IF NOT EXISTS "organization_id" integer REFERE
 ALTER TABLE "bug_reports" ADD COLUMN IF NOT EXISTS "organization_id" integer REFERENCES "public"."organizations"("id") ON DELETE restrict;
 ALTER TABLE "audit_events" ADD COLUMN IF NOT EXISTS "organization_id" integer REFERENCES "public"."organizations"("id") ON DELETE restrict;
 
+-- Indici per gli elenchi filtrati per organizzazione (orgScope) sulle tabelle con la copia di organization_id
+CREATE INDEX IF NOT EXISTS "runs_organization_idx" ON "runs" USING btree ("organization_id");
+CREATE INDEX IF NOT EXISTS "pending_actions_organization_idx" ON "pending_actions" USING btree ("organization_id");
+CREATE INDEX IF NOT EXISTS "audit_events_organization_idx" ON "audit_events" USING btree ("organization_id");
+CREATE INDEX IF NOT EXISTS "analyses_organization_idx" ON "analyses" USING btree ("organization_id");
+CREATE INDEX IF NOT EXISTS "team_instances_organization_idx" ON "team_instances" USING btree ("organization_id");
+CREATE INDEX IF NOT EXISTS "agent_triggers_organization_idx" ON "agent_triggers" USING btree ("organization_id");
+CREATE INDEX IF NOT EXISTS "bug_reports_organization_idx" ON "bug_reports" USING btree ("organization_id");
+
 -- Un account AI è personale (user_id) o dell'organizzazione (organization_id), mai entrambi né nessuno.
 -- Unica eccezione: il vecchio account del gateway dismesso (provider system_gateway), senza proprietario finché non lo toglie lo script -post di pulizia.
 -- NOT VALID: non riesamina le righe esistenti, vale per le scritture nuove.

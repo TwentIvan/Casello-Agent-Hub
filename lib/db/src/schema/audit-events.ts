@@ -30,6 +30,7 @@ export const auditEventsTable = pgTable(
   (t) => [
     index("audit_events_user_created_idx").on(t.userId, t.createdAt),
     index("audit_events_created_idx").on(t.createdAt),
+    index("audit_events_organization_idx").on(t.organizationId),
   ],
 );
 

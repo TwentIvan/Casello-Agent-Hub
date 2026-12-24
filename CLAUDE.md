@@ -490,8 +490,8 @@ Lingua: italiano per commenti, documentazione, issue e messaggi di commit. Codic
   /api/organizations/current/members` (il POST invita sempre, non aggiunge mai direttamente un utente esistente), `PATCH|DELETE …/members/:userId`, `GET|POST /api/organizations/current/invites`, `DELETE …/invites/:id`; piattaforma (solo amministratori
   della piattaforma): `GET|POST /api/platform/organizations` (nome, slug ed email del primo admin, che riceve un invito admin accettato al suo login), `GET|POST /api/platform/admins`, `DELETE /api/platform/admins/invites/:id`, `DELETE
   /api/platform/admins/:userId`. Errori con `{error}` e i messaggi fissi di `ORG_MESSAGES` (`lib/org/messages.ts`): mai nomi di oggetti di altre organizzazioni.
-- **Console**: in questa tappa solo ciò che il codegen rende necessario (tipo «Modifica del catalogo» nella coda, testo del login negato, nomi degli eventi nel registro); la console crea ancora token `runs` senza App (400 dal server) e non ha pulsanti
-  per cessione, accettazione, pausa e ripresa.
+- **Console**: in questa tappa solo ciò che il codegen rende necessario (tipo «Modifica del catalogo» nella coda, testo del login negato, nomi degli eventi nel registro) e, in Account → «Token personali», la tendina «App» (App dell'organizzazione attiva) quando si sceglie
+  l'ambito `runs` (logica pura in `src/lib/api-token-form.ts`); non ha pulsanti per cessione, accettazione, pausa e ripresa.
 - **Prove**: `lib/org/permissions.test.ts` (ogni riga della tabella), `scope.test.ts`, `membership.test.ts`, `invites.test.ts`, `catalog-proposals.test.ts`, `background.test.ts`, `route-guards.test.ts`; route `routes/org-catalogs.test.ts`,
   `org-teams.test.ts`, `org-runs.test.ts`, `org-personal.test.ts`, `organizations.test.ts`, `platform.test.ts` e `lib/auth-org.test.ts`; copertura `test/org-route-coverage.test.ts`; migrazione `test/migration-organizzazioni.test.ts`; prova di flusso
   `test/organizations-flow.test.ts` (router vero di `/api` con sessioni finte: la piattaforma crea due organizzazioni, primo admin e membri entrano con l'invito al primo login, un estraneo no, ultimo admin non rimovibile, modifica di un agente che

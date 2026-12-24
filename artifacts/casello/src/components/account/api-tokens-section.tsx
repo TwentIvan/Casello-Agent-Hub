@@ -5,8 +5,10 @@ import {
   type ApiTokenInfo,
   ApiTokenScope,
   getListApiTokensQueryKey,
+  getListAppsQueryKey,
   useCreateApiToken,
   useListApiTokens,
+  useListApps,
   useRevokeApiToken,
 } from "@workspace/api-client-react";
 import { EmptyState } from "@/components/empty-state";
@@ -25,15 +27,15 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { apiErrorMessage } from "@/lib/api-errors";
 import { formatRelative } from "@/lib/format";
 import { Led } from "@/components/brand/led";
+import { TOKEN_MAX_DAYS as MAX_DAYS, TOKEN_MAX_NAME as MAX_NAME, TOKEN_SCOPE_ORDER as SCOPE_ORDER, tokenCreateBody, tokenScopes } from "@/lib/api-token-form";
 
 const DEFAULT_DAYS = 30;
-const MAX_DAYS = 90;
-const MAX_NAME = 100;
 
 const SCOPE_LABELS: Record<ApiTokenScope, string> = {
   mcp: "Agente locale (MCP)",
@@ -42,7 +44,6 @@ const SCOPE_LABELS: Record<ApiTokenScope, string> = {
   runs: "Avvio delle run (app ospiti)",
   agent: "Agente di Botcave (segreto di servizio)",
 };
-const SCOPE_ORDER: ApiTokenScope[] = ["mcp", "api:read", "api:write", "runs", "agent"];
 
 const formatDate = (value: string) => new Date(value).toLocaleDateString("it-IT", { dateStyle: "short" });
 
@@ -65,15 +66,16 @@ function CreateTokenDialog({
   const [write, setWrite] = useState(false);
   const [runsScope, setRunsScope] = useState(false);
   const [agentScope, setAgentScope] = useState(false);
+  // App a cui legare il token d'ambito runs (id come testo della tendina, "" = nessuna)
+  const [appId, setAppId] = useState("");
   const days = Number(daysText);
   const daysValid = Number.isInteger(days) && days >= 1 && days <= MAX_DAYS;
   // L'ambito agent è esclusivo: con lui gli altri controlli sono spenti e disattivati.
-  const scopes = SCOPE_ORDER.filter((scope) => {
-    if (agentScope) return scope === "agent";
-    if (scope === "agent") return false;
-    return scope === "mcp" ? mcp : scope === "api:read" ? read || write : scope === "api:write" ? write : runsScope;
-  });
-  const nameValid = name.trim().length > 0 && name.trim().length <= MAX_NAME;
+  const scopes = tokenScopes({ mcp, read, write, runs: runsScope, agent: agentScope });
+  const needsApp = scopes.includes("runs");
+  // App dell'organizzazione attiva, lette solo quando servono
+  const apps = useListApps({ query: { queryKey: getListAppsQueryKey(), enabled: open && needsApp } });
+  const body = tokenCreateBody({ name, days, scopes, appId });
 
   const create = useCreateApiToken({
     mutation: {
@@ -86,6 +88,7 @@ function CreateTokenDialog({
         setWrite(false);
         setRunsScope(false);
         setAgentScope(false);
+        setAppId("");
         onCreated({ token: created.token, scopes: variables.data.scopes ?? scopes });
       },
       onError: (error) =>
@@ -100,8 +103,7 @@ function CreateTokenDialog({
           className="space-y-4"
           onSubmit={(event) => {
             event.preventDefault();
-            if (nameValid && daysValid && scopes.length > 0)
-              create.mutate({ data: { name: name.trim(), expiresInDays: days, scopes } });
+            if (body) create.mutate({ data: body });
           }}
         >
           <DialogHeader>
@@ -162,6 +164,29 @@ function CreateTokenDialog({
               <Checkbox id="scope-runs" checked={runsScope && !agentScope} disabled={agentScope} onCheckedChange={(v) => setRunsScope(v === true)} />
               <Label htmlFor="scope-runs" className="font-normal">{SCOPE_LABELS.runs}</Label>
             </div>
+            {needsApp && (
+              <div className="space-y-1.5 pl-6">
+                <Label htmlFor="token-app">App</Label>
+                {apps.isError ? (
+                  <p className="text-sm text-danger">Impossibile caricare le app: {apiErrorMessage(apps.error)}</p>
+                ) : (
+                  <Select value={appId} onValueChange={setAppId}>
+                    <SelectTrigger id="token-app" className="w-full">
+                      <SelectValue placeholder={apps.isLoading ? "Caricamento…" : "Scegli l'App"} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(apps.data ?? []).map((a) => (
+                        <SelectItem key={a.id} value={String(a.id)}>
+                          {a.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+                <p className="text-xs text-ink-muted">Il token avvia run solo sugli agenti di questa App e legge solo le run che ha avviato.</p>
+                {appId === "" && <p className="text-xs text-danger">Scegli l'App a cui legare il token.</p>}
+              </div>
+            )}
             <div className="flex items-center gap-2">
               <Checkbox
                 id="scope-agent"
@@ -188,7 +213,7 @@ function CreateTokenDialog({
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Annulla
             </Button>
-            <Button type="submit" disabled={!nameValid || !daysValid || scopes.length === 0 || create.isPending}>
+            <Button type="submit" disabled={body === null || create.isPending}>
               {create.isPending ? "Creazione…" : "Crea token"}
             </Button>
           </DialogFooter>

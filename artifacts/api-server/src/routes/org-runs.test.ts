@@ -493,7 +493,7 @@ describe("Oggi e flotta", () => {
     expect(a).toMatchObject({ totalApps: 2, totalAgents: 2, totalRuns: 2, pendingActions: 0, triggersInError: 1 });
   });
 
-  it("la flotta mostra gli agenti dell'organizzazione con le sole run visibili; pausa e limiti solo per l'admin", async () => {
+  it("la flotta mostra gli agenti dell'organizzazione con le sole run visibili; pausa e limiti solo per l'amministratore della piattaforma", async () => {
     await makeRun(agentX.id, orgA, anna);
     await makeRun(agentX.id, orgA, bruno);
     await makeRun(agentZ.id, orgB, adminB);
@@ -507,6 +507,11 @@ describe("Oggi e flotta", () => {
     const pause = await call(bruno, "POST", "/fleet/pause", {});
     expect(pause.status).toBe(403);
     expect((await call(bruno, "PUT", "/fleet/policy", { maxRunningRuns: 6, maxRunningPerAgent: 2 })).status).toBe(403);
+    // L'admin di un'organizzazione (A o B) non governa la flotta di tutto Botcave
+    expect((await call(admin, "POST", "/fleet/pause", {})).status).toBe(403);
+    expect((await call(adminB, "POST", "/fleet/pause", {})).status).toBe(403);
+    expect((await call(adminB, "PUT", "/fleet/policy", { maxRunningRuns: 1, maxRunningPerAgent: 1 })).status).toBe(403);
+    await db.update(usersTable).set({ platformAdmin: true }).where(eq(usersTable.id, admin));
     expect((await call(admin, "POST", "/fleet/pause", {})).status).toBe(200);
     expect((await call(admin, "POST", "/fleet/resume")).status).toBe(200);
   });

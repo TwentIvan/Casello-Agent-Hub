@@ -24,7 +24,7 @@ export const ORG_MESSAGES = {
   // Run, coda e flotta (Task 8)
   runsTokenOtherApp: "il token avvia run solo sugli agenti della sua App",
   queueNoOrganization: "voce senza organizzazione: non si mette in coda",
-  fleetAdminOnly: "pausa e limiti della flotta li cambia solo un admin",
+  fleetAdminOnly: "pausa e limiti della flotta li cambia solo l'amministratore della piattaforma",
   forbidden: "operazione non permessa per il tuo ruolo in questa organizzazione",
   // Usi di un account AI personale fuori dall'organizzazione attiva: si contano, mai i nomi (eliminazione dell'account)
   usesElsewhere: (n: number) => (n === 1 ? "1 uso in un'altra organizzazione" : `${n} usi in altre organizzazioni`),

@@ -6,6 +6,10 @@ import { db, pool, agentsTable, aiAccountsTable, aiModelsTable, runsTable, users
 import { encryptSecret } from "../lib/secrets";
 import { allowTestLoopback } from "../../test/fake-provider";
 import { devOrganizationId } from "../../test/org-fixtures";
+import { useTestLoopback } from "../../test/allow-loopback";
+
+// I server di prova ascoltano su 127.0.0.1: deroga del loopback al filtro di rete delle App per tutto il file
+useTestLoopback();
 
 // Route dell'API su un'app Express vera (porta 0), senza login (AUTH_DISABLED=true) e con
 // finto provider compatibile OpenAI (modello degli agenti) e finta app per le run. auth.ts legge l'ambiente all'import: l'app si importa
@@ -351,6 +355,9 @@ describe("header fissi dell'app", () => {
     expect(res.status).toBe(400);
     res = await api("PATCH", `/apps/${id}`, { extraHeaders: [{ name: "x-service-key", value: "v" }] });
     expect(res.status).toBe(400);
+    res = await api("PATCH", `/apps/${id}`, { extraHeaders: [{ name: "X-Forwarded-For", value: "1.2.3.4" }] });
+    expect(res.status).toBe(400);
+    expect(res.json.error).toBe('extraHeaders: l\'header "X-Forwarded-For" è riservato');
     res = await api("PATCH", `/apps/${id}`, { extraHeaders: [{ name: "X-Organization-Scope", value: "all" }] });
     expect(res.status).toBe(200);
     expect(res.json.extraHeaders).toEqual([{ name: "X-Organization-Scope", value: "all" }]);
@@ -528,7 +535,7 @@ describe("errori di richiesta", () => {
   });
 
   it("errore inatteso (Postgres rifiuta il byte NUL) → 500 JSON generico", async () => {
-    const res = await api("POST", "/apps", { name: "Mis\u0000ter", baseUrl: "http://x" });
+    const res = await api("POST", "/apps", { name: "Mis\u0000ter", baseUrl: "http://x.example" });
     expect(res.status).toBe(500);
     expect(res.json).toEqual({ error: "Errore interno" });
   });

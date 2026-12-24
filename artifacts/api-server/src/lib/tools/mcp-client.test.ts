@@ -1,7 +1,10 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { encryptSecret } from "../secrets";
+import { logger } from "../logger";
+import { APP_NETWORK_MESSAGES } from "./app-network";
+import { useTestLoopback } from "../../../test/allow-loopback";
 import { startFakeMcp, type FakeMcp, type FakeTool } from "../../../test/fake-mcp";
 import { executeTool } from "./executor";
 import {
@@ -17,6 +20,9 @@ import type { AppConnection, CatalogTool } from "./types";
 const VALID_KEY = "0123456789abcdef".repeat(4);
 const SERVICE_SECRET = "segreto-di-servizio";
 process.env["CASELLO_SECRET_KEY"] = VALID_KEY;
+
+// I finti server MCP ascoltano su 127.0.0.1: deroga del loopback per il file, tranne i test del filtro di rete in fondo
+useTestLoopback();
 
 let fake: FakeMcp | null = null;
 afterEach(async () => {
@@ -328,5 +334,48 @@ describe("executeTool con kind mcp", () => {
     expect(bad.content).toMatch(/^argomenti non validi/);
     const ok = await executeTool({ conn: conn(), tool: mcpTool("ping"), args: { q: "x" } });
     expect(ok).toEqual({ ok: true, content: "pong" });
+  });
+});
+
+describe("filtro di rete delle App", () => {
+  let previous: string | undefined;
+  beforeEach(() => {
+    previous = process.env["CASELLO_TEST_ALLOW_LOOPBACK"];
+    delete process.env["CASELLO_TEST_ALLOW_LOOPBACK"];
+  });
+  afterEach(() => {
+    if (previous === undefined) delete process.env["CASELLO_TEST_ALLOW_LOOPBACK"];
+    else process.env["CASELLO_TEST_ALLOW_LOOPBACK"] = previous;
+    vi.restoreAllMocks();
+  });
+
+  it("tools/list verso un indirizzo vietato: messaggio fisso, nessuna richiesta, log senza indirizzo", async () => {
+    let hits = 0;
+    const srv: Server = createServer((_req, res) => {
+      hits += 1;
+      res.writeHead(500).end();
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const warn = vi.spyOn(logger, "warn");
+    try {
+      const mcpUrl = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/mcp`;
+      await expect(listMcpTools(conn({ mcpUrl }), { appId: 7 })).rejects.toMatchObject({ message: APP_NETWORK_MESSAGES.notAllowed });
+      await expect(listMcpTools(conn({ mcpUrl: "http://169.254.169.254/mcp" }))).rejects.toMatchObject({
+        message: APP_NETWORK_MESSAGES.notAllowed,
+      });
+      expect(hits).toBe(0);
+    } finally {
+      srv.closeAllConnections();
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+    expect(warn).toHaveBeenCalledWith(
+      { appId: 7, host: "127.0.0.1", reason: "ip_not_allowed" },
+      "Chiamata a un'App bloccata dal filtro di rete",
+    );
+  });
+
+  it("tools/call verso un indirizzo vietato: messaggio fisso", async () => {
+    const res = await callMcpTool({ conn: conn({ mcpUrl: "http://10.0.0.1/mcp" }), tool: mcpTool("a"), args: {} });
+    expect(res).toEqual({ ok: false, content: APP_NETWORK_MESSAGES.notAllowed });
   });
 });

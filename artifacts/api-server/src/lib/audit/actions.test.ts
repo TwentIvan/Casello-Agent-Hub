@@ -56,6 +56,20 @@ describe("route del registro delle azioni", () => {
       serviceSecretChanged: true,
       sourceTokenChanged: false,
     });
+    // Segreti cancellati dal servizio (cambio d'indirizzo o di repository): dai fatti della route, solo se veri
+    expect(
+      auditEventFor(app, { mcpUrl: "https://altro.example/mcp" }, {}, { serviceSecretCleared: true, sourceTokenCleared: false, altro: "x" }).detail,
+    ).toEqual({ serviceSecretChanged: false, sourceTokenChanged: false, serviceSecretCleared: true });
+    expect(auditEventFor(app, {}, {}, { sourceTokenCleared: true }).detail).toEqual({
+      serviceSecretChanged: false,
+      sourceTokenChanged: false,
+      sourceTokenCleared: true,
+    });
+    // Un valore non booleano nei fatti non entra
+    expect(auditEventFor(app, {}, {}, { serviceSecretCleared: "sì" }).detail).toEqual({
+      serviceSecretChanged: false,
+      sourceTokenChanged: false,
+    });
     const pair = matchAuditRoute("POST", "/account/node-pairings/ABCD-EFGH/approve")!;
     const event = auditEventFor(pair, { name: "Mac", replaceNodeId: 3 }, { status: "approved" });
     expect(event).toMatchObject({ action: "node_pairing.approve", objectId: "3", detail: { replace: true } });

@@ -43,6 +43,8 @@ import { runMigrations, MigrationError, errorCode } from "./lib/migrations/runne
 import { migrationsDir, migrationsDisabled } from "./lib/migrations/config";
 import { installShutdownHandlers, stopOnShutdown } from "./lib/shutdown";
 import { isShuttingDown } from "./lib/shutdown-state";
+import { scanAppAddresses } from "./lib/tools/app-network-scan";
+import { discardedInternalHosts } from "./lib/tools/app-network";
 
 // In produzione la chiave dei segreti è obbligatoria: meglio fallire all'avvio che alla prima cifratura.
 if (process.env["NODE_ENV"] === "production") assertSecretKey();
@@ -79,6 +81,24 @@ if (!migrationsDisabled()) {
     );
     process.exit(1);
   }
+}
+
+// Le voci malformate di APP_INTERNAL_HOSTS non ammettono nulla: si dicono nel log, una volta, con le sole voci scartate.
+const discardedHosts = discardedInternalHosts();
+if (discardedHosts.length > 0) {
+  logger.warn(
+    { count: discardedHosts.length, entries: discardedHosts },
+    "Voci di APP_INTERNAL_HOSTS scartate: serve host:porta",
+  );
+}
+
+// Filtro di rete delle App (spec organizzazioni §6.4): le App salvate prima con un indirizzo non ammesso (loopback, rete
+// privata, metadati fuori da APP_INTERNAL_HOSTS) si segnalano nel log, solo con gli id; non blocca mai l'avvio.
+try {
+  const appIds = await scanAppAddresses();
+  if (appIds.length > 0) logger.warn({ appIds }, "App con indirizzi non ammessi dal filtro di rete");
+} catch (err) {
+  logger.error({ errName: err instanceof Error ? err.name : "unknown" }, "Controllo degli indirizzi delle App non riuscito");
 }
 
 // Amministratori della piattaforma da ALLOWED_EMAILS (spec organizzazioni §5): promossi se esistono, altrimenti invitati senza

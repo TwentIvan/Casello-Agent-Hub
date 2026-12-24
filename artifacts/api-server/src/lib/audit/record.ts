@@ -104,7 +104,7 @@ export function auditRoutes(): RequestHandler {
     res.on("finish", () => {
       const userId = req.userId;
       if (userId === undefined || res.statusCode < 200 || res.statusCode >= 300) return;
-      const event = auditEventFor(match, req.body, payload);
+      const event = auditEventFor(match, req.body, payload, res.locals["auditFacts"]);
       payload = undefined;
       // Con l'organizzazione della richiesta (spec organizzazioni §10)
       void recordAudit({ userId, ...event, ...auditContext(req) });

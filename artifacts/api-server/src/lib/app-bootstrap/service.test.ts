@@ -18,6 +18,7 @@ import { clearInstallationTokenCache } from "../github/app";
 import { resetGithubConfigForTests } from "../github/config";
 import { encryptSecret } from "../secrets";
 import { logger } from "../logger";
+import { APP_NETWORK_MESSAGES } from "../tools/app-network";
 
 // Nascita di un'App da zero: richiesta, decisione, passi in background, ripresa e riavvio (PGlite + finto GitHub)
 
@@ -201,6 +202,18 @@ describe("createBootstrap e passi", () => {
     const item = await actionRow(number);
     expect(item.status).toBe("failed");
     expect(item.errorMessage).toBe(`passo register: ${M.slugTaken("portfolio")}`);
+  });
+
+  it("un dominio che il filtro di rete non ammette fa fallire register senza creare l'App", async () => {
+    const r = await createBootstrap(userId, body({ domain: "portfolio.internal" }), orgId);
+    if (!r.ok) throw new Error(r.message);
+    await approveAction(userId, r.pendingActionNumber);
+    await settleBootstrapRuns();
+    const row = await bootstrapRow(r.id);
+    expect(row.status).toBe("failed");
+    const register = row.steps.find((s) => s.key === "register")!;
+    expect(register.message).toBe(APP_NETWORK_MESSAGES.notAllowed);
+    expect(await db.select().from(appsTable).where(eq(appsTable.slug, "portfolio"))).toHaveLength(0);
   });
 
   it("Riprova dopo un errore al passo register: un solo commit di inizializzazione e una sola App", async () => {

@@ -1,7 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { encryptSecret } from "../secrets";
+import { logger } from "../logger";
+import { APP_NETWORK_MESSAGES } from "./app-network";
+import { useTestLoopback } from "../../../test/allow-loopback";
 import { buildHttpRequest, executeTool, MAX_RESPONSE_BYTES, ToolError } from "./executor";
 import type { AppConnection, CatalogTool, HttpDefinition } from "./types";
 
@@ -14,7 +17,9 @@ interface Recorded {
   body: string;
 }
 
-// Server HTTP locale: registra le richieste e risponde secondo il percorso
+// Server HTTP locale (127.0.0.1): registra le richieste e risponde secondo il percorso; la deroga del loopback vale per
+// tutto il file, tranne i test del filtro di rete in fondo
+useTestLoopback();
 let server: Server;
 let origin: string;
 const requests: Recorded[] = [];
@@ -738,5 +743,65 @@ describe("executeTool", () => {
       expect(r.ok).toBe(true);
       expect(JSON.parse(r.content)).toEqual({ auth: "abc", key: null });
     });
+  });
+});
+
+describe("filtro di rete delle App", () => {
+  let previous: string | undefined;
+  beforeEach(() => {
+    previous = process.env["CASELLO_TEST_ALLOW_LOOPBACK"];
+    delete process.env["CASELLO_TEST_ALLOW_LOOPBACK"];
+  });
+  afterEach(() => {
+    if (previous === undefined) delete process.env["CASELLO_TEST_ALLOW_LOOPBACK"];
+    else process.env["CASELLO_TEST_ALLOW_LOOPBACK"] = previous;
+    vi.restoreAllMocks();
+  });
+
+  it("indirizzo interno su loopback senza deroga: messaggio fisso, nessuna richiesta, log con app, host e motivo", async () => {
+    // Server dedicato: le connessioni già aperte verso il server del file (con la deroga) verrebbero riusate
+    let hits = 0;
+    const blocked = createServer((_req, res) => {
+      hits += 1;
+      res.end("{}");
+    });
+    await new Promise<void>((resolve) => blocked.listen(0, "127.0.0.1", resolve));
+    const warn = vi.spyOn(logger, "warn");
+    try {
+      const internalBaseUrl = `http://127.0.0.1:${(blocked.address() as AddressInfo).port}`;
+      const r = await executeTool({ conn: conn({ internalBaseUrl }), tool: teamTool, args: { teamId: "1" }, userToken: "tok" });
+      expect(r).toEqual({ ok: false, content: APP_NETWORK_MESSAGES.notAllowed });
+      expect(hits).toBe(0);
+    } finally {
+      blocked.closeAllConnections();
+      await new Promise<void>((resolve) => blocked.close(() => resolve()));
+    }
+    expect(warn).toHaveBeenCalledWith(
+      { appId: 1, host: "127.0.0.1", reason: "ip_not_allowed" },
+      "Chiamata a un'App bloccata dal filtro di rete",
+    );
+  });
+
+  it("errore di rete: solo il codice di sistema, mai il testo con l'indirizzo risolto", async () => {
+    const failing = (cause: unknown) =>
+      (async () => {
+        throw new TypeError("fetch failed", { cause });
+      }) as unknown as typeof fetch;
+    const refused = await executeTool({
+      conn: conn(),
+      tool: teamTool,
+      args: { teamId: "1" },
+      userToken: "tok",
+      fetchImpl: failing(Object.assign(new Error("connect ECONNREFUSED 10.1.2.3:80"), { code: "ECONNREFUSED" })),
+    });
+    expect(refused).toEqual({ ok: false, content: "errore di rete verso l'app (ECONNREFUSED)" });
+    const weird = await executeTool({
+      conn: conn(),
+      tool: teamTool,
+      args: { teamId: "1" },
+      userToken: "tok",
+      fetchImpl: failing({ code: "connect 10.1.2.3" }),
+    });
+    expect(weird).toEqual({ ok: false, content: "errore di rete verso l'app" });
   });
 });

@@ -20,6 +20,11 @@ export interface CatalogCtx {
 export interface CatalogResult {
   status: number;
   body?: unknown;
+  /**
+   * Fatti per il registro delle azioni (solo booleani scelti dal servizio, mai valori), es. un segreto cancellato: la
+   * route li lascia in `res.locals.auditFacts` e `extract` di `lib/audit/actions.ts` li legge.
+   */
+  audit?: Record<string, boolean>;
 }
 
 export type CatalogService = (ctx: CatalogCtx) => Promise<CatalogResult>;
@@ -36,6 +41,7 @@ export function ctxOf(req: Request): CatalogCtx {
 
 export function sendResult(res: Response, result: CatalogResult): void {
   res.status(result.status);
+  if (result.audit) res.locals["auditFacts"] = result.audit;
   if (result.body === undefined) res.end();
   else res.json(result.body);
 }

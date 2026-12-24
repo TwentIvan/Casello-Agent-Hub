@@ -14,6 +14,7 @@ import {
   truncate,
 } from "./executor";
 import { extraHeadersFor } from "./headers";
+import { APP_NETWORK_MESSAGES, appFetch, appNetworkCause, logAppNetworkBlock } from "./app-network";
 import { declaredLevelFromMcp, hasMcpLevelMeta, type ToolLevel } from "./levels";
 import type { AppConnection, CatalogTool, McpDefinition, ToolResult } from "./types";
 
@@ -29,6 +30,8 @@ export const MCP_MESSAGES = {
   auth: "autenticazione rifiutata dal server MCP",
   notFound: "strumento non trovato sul server MCP",
   invalid: "risposta MCP non valida",
+  /** Indirizzo rifiutato dal filtro di rete delle App (stesso testo dell'esecutore HTTP). */
+  notAllowed: APP_NETWORK_MESSAGES.notAllowed,
 } as const;
 
 const CLIENT_INFO = { name: "casello", version: "1.0.0" } as const;
@@ -153,7 +156,8 @@ async function withClient<T>(
   const timeout = AbortSignal.timeout(opts.timeoutMs);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   const transport = new StreamableHTTPClientTransport(endpoint, {
-    fetch: limitedFetch(opts.fetchImpl ?? fetch, signal, state),
+    // Senza un fetch esplicito (test) ogni connessione passa dal filtro di rete delle App
+    fetch: limitedFetch(opts.fetchImpl ?? appFetch, signal, state),
     requestInit: { headers },
   });
   const client = new Client(CLIENT_INFO, { capabilities: {} });
@@ -167,6 +171,7 @@ async function withClient<T>(
 
 /** Traduce un errore dell'SDK o della rete in un errore con messaggio fisso. */
 function classify(err: unknown, state: WireState): { kind: keyof typeof MCP_MESSAGES | "timeout" | "tooLarge" } {
+  if (appNetworkCause(err)) return { kind: "notAllowed" };
   if (state.tooLarge) return { kind: "tooLarge" };
   if (state.redirected) return { kind: "unreachable" };
   if (state.status === 401 || state.status === 403) return { kind: "auth" };
@@ -185,7 +190,12 @@ function classify(err: unknown, state: WireState): { kind: keyof typeof MCP_MESS
   return { kind: "unreachable" };
 }
 
-function logFailure(op: string, err: unknown): void {
+function logFailure(op: string, err: unknown, appId?: number | null): void {
+  const blocked = appNetworkCause(err);
+  if (blocked) {
+    logAppNetworkBlock(blocked, appId);
+    return;
+  }
   const code = err instanceof SdkMcpError ? err.code : undefined;
   logger.warn(
     { op, errName: err instanceof Error ? err.name : "unknown", ...(code !== undefined ? { code } : {}) },
@@ -196,7 +206,7 @@ function logFailure(op: string, err: unknown): void {
 /** Strumenti del server MCP dell'app: identità di servizio se l'app ha il segreto, altrimenti anonimo. */
 export async function listMcpTools(
   conn: AppConnection,
-  opts: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+  opts: { fetchImpl?: typeof fetch; timeoutMs?: number; /** Solo per il log dei rifiuti del filtro di rete */ appId?: number } = {},
 ): Promise<McpToolInfo[]> {
   const endpoint = resolveMcpEndpoint(conn);
   if (!endpoint) throw new McpError(MCP_MESSAGES.unreachable);
@@ -242,8 +252,9 @@ export async function listMcpTools(
     });
   } catch (err) {
     if (err instanceof McpError) throw err;
-    logFailure("tools/list", err);
+    logFailure("tools/list", err, opts.appId);
     const kind = classify(err, state).kind;
+    if (kind === "notAllowed") throw new McpError(MCP_MESSAGES.notAllowed);
     if (kind === "auth") throw new McpError(MCP_MESSAGES.auth);
     if (kind === "unreachable" || kind === "timeout") throw new McpError(MCP_MESSAGES.unreachable);
     throw new McpError(MCP_MESSAGES.invalid);
@@ -334,13 +345,13 @@ export async function callMcpTool(input: {
       ? fail(cut(text.text || "errore del servizio"))
       : { ok: true, content: cut(text.text === "" ? "(risposta vuota)" : text.text) };
   } catch (err) {
-    logFailure("tools/call", err);
+    logFailure("tools/call", err, tool.appId);
     const kind = classify(err, state).kind;
     if (kind === "tooLarge") return fail(`risposta troppo grande (oltre ${MAX_RESPONSE_BYTES} byte)`);
     if (kind === "timeout") {
       return fail(`timeout: l'app non ha risposto entro ${Math.round(timeoutMs / 100) / 10} s`);
     }
-    if (kind === "unreachable" || kind === "auth" || kind === "notFound" || kind === "invalid") {
+    if (kind === "unreachable" || kind === "auth" || kind === "notFound" || kind === "invalid" || kind === "notAllowed") {
       return fail(MCP_MESSAGES[kind]);
     }
     return fail(MCP_MESSAGES.invalid);

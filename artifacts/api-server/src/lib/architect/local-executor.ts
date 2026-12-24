@@ -95,7 +95,7 @@ export interface LocalAppCard {
 export interface LocalSourceOptions {
   /** Configurazione della GitHub App (null = non configurata); default githubConfig(). */
   githubConfig?: GithubConfig | null;
-  /** fetch per il documento OpenAPI; default fetch globale. */
+  /** fetch per il documento OpenAPI; default `appFetch` (filtro di rete delle App). */
   fetchImpl?: typeof fetch;
 }
 

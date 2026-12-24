@@ -1,6 +1,7 @@
 import YAML from "yaml";
 import { BodyTooLarge, readBytesLimited } from "../http-read";
 import { SOURCE_LIMITS, SourceTree, SourceTreeError } from "./source-tree";
+import { appFetch } from "../tools/app-network";
 
 /**
  * Sorgenti dell'architetto: zipball di GitHub (token di sola lettura) e documento OpenAPI
@@ -233,7 +234,9 @@ export async function fetchOpenApi(input: {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
 }): Promise<OpenApiDoc | null> {
-  const fetchImpl = input.fetchImpl ?? fetch;
+  // Senza un fetch esplicito (test) ogni connessione passa dal filtro di rete delle App: un candidato non ammesso
+  // fallisce come uno non raggiungibile e si passa al successivo
+  const fetchImpl = input.fetchImpl ?? appFetch;
   const timeoutMs = input.timeoutMs ?? OPENAPI_TIMEOUT_MS;
   for (const url of candidateUrls(input.openapiUrl, input.baseUrls)) {
     try {
@@ -252,7 +255,7 @@ export async function fetchOpenApi(input: {
       const raw = parseDocument(new TextDecoder("utf-8").decode(bytes));
       if (raw) return { source: url, operations: listOperations(raw), raw };
     } catch {
-      // candidato non raggiungibile, troppo grande o scaduto: si passa al successivo
+      // candidato non raggiungibile, non ammesso dal filtro di rete, troppo grande o scaduto: si passa al successivo
     }
   }
   return null;

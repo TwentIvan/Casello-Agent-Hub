@@ -14,6 +14,10 @@ const RESERVED_HEADERS = new Set([
   "transfer-encoding",
   "connection",
   "accept",
+  // IP del client: con `trust proxy` un'App interna (l'API stessa) sceglierebbe req.ip di Botcave
+  "x-forwarded-for",
+  "forwarded",
+  "x-real-ip",
 ]);
 // Header del protocollo MCP (Streamable HTTP), gestiti dal client: un header fisso non li tocca
 const MCP_PROTOCOL_HEADERS = new Set(["mcp-session-id", "mcp-protocol-version", "last-event-id"]);

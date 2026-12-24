@@ -114,7 +114,7 @@ export async function refreshAppMcpToolsService(ctx: CatalogCtx): Promise<Catalo
   const conn = await loadAppConnection(id);
   if (!conn.mcpUrl) return failed(409, "l'app non ha un server MCP");
   try {
-    const tools = await listMcpTools(conn);
+    const tools = await listMcpTools(conn, { appId: id });
     return done(RefreshAppMcpToolsResponse.parse(await syncMcpTools(id, tools)));
   } catch (err) {
     if (!(err instanceof McpError)) throw err;

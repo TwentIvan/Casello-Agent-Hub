@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import express, { type RequestHandler } from "express";
@@ -19,6 +20,7 @@ import {
   leadConversationsTable,
   organizationMembersTable,
   organizationsTable,
+  pendingActionsTable,
   planConversationsTable,
   teamChatConversationsTable,
   teamInstancesTable,
@@ -28,6 +30,8 @@ import { encryptSecret } from "../lib/secrets";
 import { errorHandler } from "../middlewares/error-handler";
 import { createApiToken } from "../lib/api-tokens";
 import { leadConversationAppId } from "../lib/lead-chat/service";
+import { enqueueBugItem } from "../lib/actions/queue";
+import { CHARACTER_MESSAGES } from "../lib/characters/types";
 
 // Route personali e dei personaggi dentro l'organizzazione (spec organizzazioni §4.2, §6 e §7, Task 9b): conversazioni dei
 // personaggi, chat del piano e di squadra, chat con il Responsabile, account AI, memorie e token. Sessioni finte per più
@@ -155,6 +159,18 @@ async function handoffProposal(conversationId: number): Promise<number> {
   return p!.id;
 }
 
+/** Scheda `decision` di Alfred nel filo: rifiuta la voce della coda col numero dato (come `proponi_decisione`). */
+async function threadDecision(conversationId: number, number: number, summary: string): Promise<number> {
+  const [msg] = await db.insert(characterMessagesTable).values({ conversationId, role: "assistant", content: "decido" }).returning();
+  const payload = { number, decision: "rifiuta", note: null, kind: "bug", teamName: null, summary, needsUserToken: false, exclude: null };
+  const targetHash = createHash("sha256").update(`pending\n${summary}`).digest("hex");
+  const [p] = await db
+    .insert(characterProposalsTable)
+    .values({ conversationId, messageId: msg!.id, kind: "decision", payload, rationale: "r", targetHash })
+    .returning();
+  return p!.id;
+}
+
 beforeAll(async () => {
   for (const k of ENV_KEYS) saved[k] = process.env[k];
   delete process.env.AUTH_DISABLED;
@@ -227,6 +243,7 @@ afterEach(async () => {
   sessions.clear();
   auth.resetSessionAllowedCache();
   await db.delete(characterConversationsTable).where(inArray(characterConversationsTable.userId, userIds));
+  await db.delete(pendingActionsTable).where(inArray(pendingActionsTable.userId, userIds));
   await db.delete(characterNotesTable).where(inArray(characterNotesTable.userId, userIds));
   await db.delete(planConversationsTable).where(inArray(planConversationsTable.userId, userIds));
   await db.delete(teamChatConversationsTable).where(inArray(teamChatConversationsTable.userId, userIds));
@@ -291,6 +308,56 @@ describe("conversazioni dei personaggi", () => {
     expect(r.status).toBe(200);
     const [after] = await db.select().from(characterConversationsTable).where(eq(characterConversationsTable.id, thread.id));
     expect(after?.organizationId).toBe(orgB);
+  });
+});
+
+describe("filo di Alfred da un'altra organizzazione dell'utente", () => {
+  it("le schede del filo si accettano solo dall'organizzazione timbrata (404 «conversazione non trovata»); il rifiuto vale da ogni sua organizzazione", async () => {
+    const thread = await characterConversation(ugo, orgA, "alfred_thread");
+    const summary = "Segnalazione da chiudere";
+    const queued = await enqueueBugItem({ userId: ugo, appId: appX.id, recipient: "Xapp", summary, detail: {} });
+    if (!queued.ok) throw new Error(queued.message);
+    const toAccept = await threadDecision(thread.id, queued.number, summary);
+    const toReject = await threadDecision(thread.id, queued.number, summary);
+    const statusOf = async (id: number) =>
+      (await db.select({ status: characterProposalsTable.status }).from(characterProposalsTable).where(eq(characterProposalsTable.id, id)))[0]?.status;
+    const itemStatus = async () =>
+      (await db.select({ status: pendingActionsTable.status }).from(pendingActionsTable).where(eq(pendingActionsTable.userId, ugo)))[0]?.status;
+
+    activate(ugo, orgB);
+    const refused = await call(ugo, "POST", `/character-proposals/${toAccept}/decision`, { action: "accept" });
+    expect(refused).toEqual({ status: 404, json: { error: CHARACTER_MESSAGES.notFound } });
+    expect(await statusOf(toAccept)).toBe("pending");
+    expect(await itemStatus()).toBe("pending");
+    const rejected = await call(ugo, "POST", `/character-proposals/${toReject}/decision`, { action: "reject" });
+    expect(rejected.status).toBe(200);
+    expect(await statusOf(toReject)).toBe("rejected");
+    expect(await itemStatus()).toBe("pending");
+
+    // Controprova: dall'organizzazione timbrata la stessa scheda si accetta e decide la voce
+    activate(ugo, orgA);
+    const accepted = await call(ugo, "POST", `/character-proposals/${toAccept}/decision`, { action: "accept" });
+    expect(accepted.status).toBe(200);
+    expect(await statusOf(toAccept)).toBe("accepted");
+    expect(await itemStatus()).toBe("rejected");
+  });
+
+  it("PATCH, stop, messaggio in coda ed eliminazione del filo archiviato riescono da un'altra sua organizzazione", async () => {
+    const thread = await characterConversation(ugo, orgA, "alfred_thread");
+    activate(ugo, orgB);
+    const patched = await call(ugo, "PATCH", `/character-conversations/${thread.id}`, { title: "Rinominato" });
+    expect(patched.status).toBe(200);
+    expect(patched.json.title).toBe("Rinominato");
+    expect((await call(ugo, "POST", `/character-conversations/${thread.id}/stop`)).status).toBe(200);
+    expect((await call(ugo, "DELETE", `/character-conversations/${thread.id}/queued`)).status).toBe(204);
+    // Nessuna di queste timbra il filo
+    const [after] = await db.select().from(characterConversationsTable).where(eq(characterConversationsTable.id, thread.id));
+    expect(after?.organizationId).toBe(orgA);
+    // Il filo aperto non si elimina; archiviato sì, anche da qui
+    expect((await call(ugo, "DELETE", `/character-conversations/${thread.id}`)).status).toBe(409);
+    await db.update(characterConversationsTable).set({ archivedAt: new Date() }).where(eq(characterConversationsTable.id, thread.id));
+    expect((await call(ugo, "DELETE", `/character-conversations/${thread.id}`)).status).toBe(204);
+    expect(await db.select().from(characterConversationsTable).where(eq(characterConversationsTable.id, thread.id))).toEqual([]);
   });
 });
 

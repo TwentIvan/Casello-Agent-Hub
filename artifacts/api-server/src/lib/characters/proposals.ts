@@ -454,8 +454,11 @@ export async function decideCharacterProposal(
   if (kind === "handoff") return toProposalView(await markDecided(db, proposalId, "accepted"));
   const org = organizationId ?? (await chooseCurrentOrganization(userId));
   if (org === null) throw new CharacterError(403, ORG_MESSAGES.noOrganization);
-  // Una scheda si accetta solo dall'organizzazione della sua conversazione: da un'altra non esiste (stesso 404)
-  if (conv.organizationId !== org) throw new CharacterError(404, CHARACTER_MESSAGES.proposalNotFound);
+  // Una scheda si accetta solo dall'organizzazione della sua conversazione: da un'altra non esiste, con lo stesso 404 del
+  // controllo per organizzazione della route («conversazione non trovata»). Vale per il filo di Alfred, che il controllo
+  // della route lascia passare da ogni organizzazione dell'utente (lib/org/load.ts): accettarne una scheda da un'organizzazione
+  // diversa da quella timbrata scriverebbe nei cataloghi o deciderebbe voci dell'organizzazione sbagliata
+  if (conv.organizationId !== org) throw new CharacterError(404, CHARACTER_MESSAGES.notFound);
   if (kind === "decision") return toProposalView(await acceptDecision(userId, proposal, conv, org));
   return toProposalView(await acceptLucius(userId, proposal, conv, org));
 }

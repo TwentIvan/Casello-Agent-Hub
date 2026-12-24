@@ -20,6 +20,7 @@ import type {
 } from '@tanstack/react-query';
 
 import type {
+  AccountOrganization,
   AddEmbedBugMessageParams,
   AdminBugClose,
   AdminBugDetail,
@@ -74,6 +75,7 @@ import type {
   AppToolUpdate,
   AppUpdate,
   ApproveActionRequest,
+  ApprovePendingActionParams,
   AuditEventPage,
   AuthProviders,
   BadGatewayResponse,
@@ -84,6 +86,8 @@ import type {
   BugSettingsUpdate,
   CatalogModelPage,
   CatalogOffer,
+  CatalogProposalInput,
+  CatalogProposalResult,
   CatalogProvider,
   CatalogRunView,
   CatalogSkill,
@@ -160,6 +164,7 @@ import type {
   GetEmbedStatusParams,
   GetLeadChatParams,
   GetLeadConversationParams,
+  GetPendingActionParams,
   GetTeamInstanceUpdates200,
   GithubInstallations,
   GithubRepo,
@@ -227,6 +232,11 @@ import type {
   NodeTurnReport,
   NotFoundResponse,
   OAuthGrant,
+  OrganizationInvite,
+  OrganizationMember,
+  OrganizationMemberAdd,
+  OrganizationMemberAdded,
+  OrganizationMemberUpdate,
   PageActionsUpdate,
   PayloadTooLargeResponse,
   PlanConversation,
@@ -241,11 +251,17 @@ import type {
   PlanMessageCreate,
   PlanProposalDecision,
   PlanProposalDecisionResult,
+  PlatformAdminAdd,
+  PlatformAdmins,
+  PlatformOrganization,
+  PlatformOrganizationCreate,
+  PlatformOrganizationCreated,
   ProviderIssueText,
   QueuedAction,
   QueuedActionList,
   RefreshAppArchitecture202,
   RejectActionRequest,
+  RejectPendingActionParams,
   ReleaseTest,
   ReleaseTestDetail,
   Run,
@@ -283,6 +299,7 @@ import type {
   TeamTemplate,
   TeamTemplateDeleteResult,
   TeamTemplateInput,
+  TeamTransferInput,
   TeamTurn,
   TeamUpdateApply,
   TeamWork,
@@ -1514,7 +1531,7 @@ export const getCreateApiTokenUrl = () => {
 }
 
 /**
- * Il valore del token (prefisso cas_) compare solo in questa risposta: a riposo resta solo l'hash.
+ * Il valore del token (prefisso cas_) compare solo in questa risposta: a riposo resta solo l'hash. Il token è legato all'organizzazione attiva della sessione e vale finché l'utente ne è membro; con l'ambito runs va legato anche a un'App di quell'organizzazione (appId).
  * @summary Crea un token personale
  */
 export const createApiToken = async (apiTokenCreate: ApiTokenCreate, options?: RequestInit): Promise<ApiTokenCreated> => {
@@ -1879,6 +1896,1107 @@ export const useRevokeOAuthGrant = <TError = ErrorType<UnauthorizedResponse | Fo
         TContext
       > => {
       return useMutation(getRevokeOAuthGrantMutationOptions(options));
+    }
+
+export const getListAccountOrganizationsUrl = () => {
+
+
+
+
+  return `/api/account/organizations`
+}
+
+/**
+ * Organizzazioni di cui l'utente è membro, con il ruolo e quella attiva nella sessione. Prima accetta gli inviti aperti per le email verificate dell'utente. Solo con il login.
+ * @summary Elenca le organizzazioni dell'utente
+ */
+export const listAccountOrganizations = async ( options?: RequestInit): Promise<AccountOrganization[]> => {
+
+  return customFetch<AccountOrganization[]>(getListAccountOrganizationsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListAccountOrganizationsQueryKey = () => {
+    return [
+    `/api/account/organizations`
+    ] as const;
+    }
+
+
+export const getListAccountOrganizationsQueryOptions = <TData = Awaited<ReturnType<typeof listAccountOrganizations>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listAccountOrganizations>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListAccountOrganizationsQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listAccountOrganizations>>> = ({ signal }) => listAccountOrganizations({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listAccountOrganizations>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type ListAccountOrganizationsQueryResult = NonNullable<Awaited<ReturnType<typeof listAccountOrganizations>>>
+export type ListAccountOrganizationsQueryError = ErrorType<UnauthorizedResponse | ForbiddenResponse>
+
+
+/**
+ * @summary Elenca le organizzazioni dell'utente
+ */
+
+export function useListAccountOrganizations<TData = Awaited<ReturnType<typeof listAccountOrganizations>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listAccountOrganizations>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getListAccountOrganizationsQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getActivateAccountOrganizationUrl = (id: number,) => {
+
+
+
+
+  return `/api/account/organizations/${id}/activate`
+}
+
+/**
+ * L'organizzazione diventa quella attiva della sessione e l'ultima usata dall'utente. 404 «non fai parte di questa organizzazione» se l'utente non ne è membro. Solo con il login.
+ * @summary Rende attiva un'organizzazione nella sessione
+ */
+export const activateAccountOrganization = async (id: number, options?: RequestInit): Promise<AccountOrganization> => {
+
+  return customFetch<AccountOrganization>(getActivateAccountOrganizationUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+export const getActivateAccountOrganizationMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof activateAccountOrganization>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof activateAccountOrganization>>, TError,{id: number}, TContext> => {
+
+const mutationKey = ['activateAccountOrganization'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof activateAccountOrganization>>, {id: number}> = (props) => {
+          const {id} = props ?? {};
+
+          return  activateAccountOrganization(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ActivateAccountOrganizationMutationResult = NonNullable<Awaited<ReturnType<typeof activateAccountOrganization>>>
+
+    export type ActivateAccountOrganizationMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
+
+    /**
+ * @summary Rende attiva un'organizzazione nella sessione
+ */
+export const useActivateAccountOrganization = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof activateAccountOrganization>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof activateAccountOrganization>>,
+        TError,
+        {id: number},
+        TContext
+      > => {
+      return useMutation(getActivateAccountOrganizationMutationOptions(options));
+    }
+
+export const getListOrganizationMembersUrl = () => {
+
+
+
+
+  return `/api/organizations/current/members`
+}
+
+/**
+ * Tutti i membri la leggono. Solo con il login.
+ * @summary Elenca i membri dell'organizzazione attiva
+ */
+export const listOrganizationMembers = async ( options?: RequestInit): Promise<OrganizationMember[]> => {
+
+  return customFetch<OrganizationMember[]>(getListOrganizationMembersUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListOrganizationMembersQueryKey = () => {
+    return [
+    `/api/organizations/current/members`
+    ] as const;
+    }
+
+
+export const getListOrganizationMembersQueryOptions = <TData = Awaited<ReturnType<typeof listOrganizationMembers>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listOrganizationMembers>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListOrganizationMembersQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listOrganizationMembers>>> = ({ signal }) => listOrganizationMembers({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listOrganizationMembers>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type ListOrganizationMembersQueryResult = NonNullable<Awaited<ReturnType<typeof listOrganizationMembers>>>
+export type ListOrganizationMembersQueryError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
+
+
+/**
+ * @summary Elenca i membri dell'organizzazione attiva
+ */
+
+export function useListOrganizationMembers<TData = Awaited<ReturnType<typeof listOrganizationMembers>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listOrganizationMembers>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getListOrganizationMembersQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getAddOrganizationMemberUrl = () => {
+
+
+
+
+  return `/api/organizations/current/members`
+}
+
+/**
+ * Solo l'admin. Crea (o rinnova) sempre un invito di 7 giorni, anche se l'email ha già un account: l'utente entra accettandolo al login o rileggendo le sue organizzazioni. La risposta ha sempre `member: null` e non dice se l'account esiste. Solo con il login.
+ * @summary Aggiunge un membro all'organizzazione attiva
+ */
+export const addOrganizationMember = async (organizationMemberAdd: OrganizationMemberAdd, options?: RequestInit): Promise<OrganizationMemberAdded> => {
+
+  return customFetch<OrganizationMemberAdded>(getAddOrganizationMemberUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(organizationMemberAdd)
+  }
+);}
+
+
+
+
+export const getAddOrganizationMemberMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof addOrganizationMember>>, TError,{data: BodyType<OrganizationMemberAdd>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof addOrganizationMember>>, TError,{data: BodyType<OrganizationMemberAdd>}, TContext> => {
+
+const mutationKey = ['addOrganizationMember'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof addOrganizationMember>>, {data: BodyType<OrganizationMemberAdd>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  addOrganizationMember(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type AddOrganizationMemberMutationResult = NonNullable<Awaited<ReturnType<typeof addOrganizationMember>>>
+    export type AddOrganizationMemberMutationBody = BodyType<OrganizationMemberAdd>
+    export type AddOrganizationMemberMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
+
+    /**
+ * @summary Aggiunge un membro all'organizzazione attiva
+ */
+export const useAddOrganizationMember = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof addOrganizationMember>>, TError,{data: BodyType<OrganizationMemberAdd>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof addOrganizationMember>>,
+        TError,
+        {data: BodyType<OrganizationMemberAdd>},
+        TContext
+      > => {
+      return useMutation(getAddOrganizationMemberMutationOptions(options));
+    }
+
+export const getUpdateOrganizationMemberUrl = (userId: number,) => {
+
+
+
+
+  return `/api/organizations/current/members/${userId}`
+}
+
+/**
+ * Solo l'admin. 409 «l'organizzazione deve avere almeno un admin» se si toglie il ruolo all'ultimo admin. Solo con il login.
+ * @summary Cambia il ruolo di un membro
+ */
+export const updateOrganizationMember = async (userId: number,
+    organizationMemberUpdate: OrganizationMemberUpdate, options?: RequestInit): Promise<OrganizationMember> => {
+
+  return customFetch<OrganizationMember>(getUpdateOrganizationMemberUrl(userId),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(organizationMemberUpdate)
+  }
+);}
+
+
+
+
+export const getUpdateOrganizationMemberMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateOrganizationMember>>, TError,{userId: number;data: BodyType<OrganizationMemberUpdate>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof updateOrganizationMember>>, TError,{userId: number;data: BodyType<OrganizationMemberUpdate>}, TContext> => {
+
+const mutationKey = ['updateOrganizationMember'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateOrganizationMember>>, {userId: number;data: BodyType<OrganizationMemberUpdate>}> = (props) => {
+          const {userId,data} = props ?? {};
+
+          return  updateOrganizationMember(userId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpdateOrganizationMemberMutationResult = NonNullable<Awaited<ReturnType<typeof updateOrganizationMember>>>
+    export type UpdateOrganizationMemberMutationBody = BodyType<OrganizationMemberUpdate>
+    export type UpdateOrganizationMemberMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+
+    /**
+ * @summary Cambia il ruolo di un membro
+ */
+export const useUpdateOrganizationMember = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateOrganizationMember>>, TError,{userId: number;data: BodyType<OrganizationMemberUpdate>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof updateOrganizationMember>>,
+        TError,
+        {userId: number;data: BodyType<OrganizationMemberUpdate>},
+        TContext
+      > => {
+      return useMutation(getUpdateOrganizationMemberMutationOptions(options));
+    }
+
+export const getRemoveOrganizationMemberUrl = (userId: number,) => {
+
+
+
+
+  return `/api/organizations/current/members/${userId}`
+}
+
+/**
+ * Solo l'admin. 409 «l'organizzazione deve avere almeno un admin» per l'ultimo admin. Solo con il login.
+ * @summary Toglie un membro dall'organizzazione attiva
+ */
+export const removeOrganizationMember = async (userId: number, options?: RequestInit): Promise<void> => {
+
+  return customFetch<void>(getRemoveOrganizationMemberUrl(userId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+export const getRemoveOrganizationMemberMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof removeOrganizationMember>>, TError,{userId: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof removeOrganizationMember>>, TError,{userId: number}, TContext> => {
+
+const mutationKey = ['removeOrganizationMember'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof removeOrganizationMember>>, {userId: number}> = (props) => {
+          const {userId} = props ?? {};
+
+          return  removeOrganizationMember(userId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RemoveOrganizationMemberMutationResult = NonNullable<Awaited<ReturnType<typeof removeOrganizationMember>>>
+
+    export type RemoveOrganizationMemberMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+
+    /**
+ * @summary Toglie un membro dall'organizzazione attiva
+ */
+export const useRemoveOrganizationMember = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof removeOrganizationMember>>, TError,{userId: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof removeOrganizationMember>>,
+        TError,
+        {userId: number},
+        TContext
+      > => {
+      return useMutation(getRemoveOrganizationMemberMutationOptions(options));
+    }
+
+export const getListOrganizationInvitesUrl = () => {
+
+
+
+
+  return `/api/organizations/current/invites`
+}
+
+/**
+ * Inviti non accettati né revocati, scaduti compresi. Solo l'admin, solo con il login.
+ * @summary Elenca gli inviti aperti dell'organizzazione attiva
+ */
+export const listOrganizationInvites = async ( options?: RequestInit): Promise<OrganizationInvite[]> => {
+
+  return customFetch<OrganizationInvite[]>(getListOrganizationInvitesUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListOrganizationInvitesQueryKey = () => {
+    return [
+    `/api/organizations/current/invites`
+    ] as const;
+    }
+
+
+export const getListOrganizationInvitesQueryOptions = <TData = Awaited<ReturnType<typeof listOrganizationInvites>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listOrganizationInvites>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListOrganizationInvitesQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listOrganizationInvites>>> = ({ signal }) => listOrganizationInvites({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listOrganizationInvites>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type ListOrganizationInvitesQueryResult = NonNullable<Awaited<ReturnType<typeof listOrganizationInvites>>>
+export type ListOrganizationInvitesQueryError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
+
+
+/**
+ * @summary Elenca gli inviti aperti dell'organizzazione attiva
+ */
+
+export function useListOrganizationInvites<TData = Awaited<ReturnType<typeof listOrganizationInvites>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listOrganizationInvites>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getListOrganizationInvitesQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getCreateOrganizationInviteUrl = () => {
+
+
+
+
+  return `/api/organizations/current/invites`
+}
+
+/**
+ * Solo l'admin. Email in minuscolo, scadenza 7 giorni; un invito aperto per la stessa email si rinnova (ruolo e scadenza nuovi). Solo con il login.
+ * @summary Invita un'email nell'organizzazione attiva
+ */
+export const createOrganizationInvite = async (organizationMemberAdd: OrganizationMemberAdd, options?: RequestInit): Promise<OrganizationInvite> => {
+
+  return customFetch<OrganizationInvite>(getCreateOrganizationInviteUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(organizationMemberAdd)
+  }
+);}
+
+
+
+
+export const getCreateOrganizationInviteMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createOrganizationInvite>>, TError,{data: BodyType<OrganizationMemberAdd>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createOrganizationInvite>>, TError,{data: BodyType<OrganizationMemberAdd>}, TContext> => {
+
+const mutationKey = ['createOrganizationInvite'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createOrganizationInvite>>, {data: BodyType<OrganizationMemberAdd>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  createOrganizationInvite(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateOrganizationInviteMutationResult = NonNullable<Awaited<ReturnType<typeof createOrganizationInvite>>>
+    export type CreateOrganizationInviteMutationBody = BodyType<OrganizationMemberAdd>
+    export type CreateOrganizationInviteMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
+
+    /**
+ * @summary Invita un'email nell'organizzazione attiva
+ */
+export const useCreateOrganizationInvite = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createOrganizationInvite>>, TError,{data: BodyType<OrganizationMemberAdd>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof createOrganizationInvite>>,
+        TError,
+        {data: BodyType<OrganizationMemberAdd>},
+        TContext
+      > => {
+      return useMutation(getCreateOrganizationInviteMutationOptions(options));
+    }
+
+export const getRevokeOrganizationInviteUrl = (id: number,) => {
+
+
+
+
+  return `/api/organizations/current/invites/${id}`
+}
+
+/**
+ * Solo l'admin. 404 se l'invito non è aperto o non è dell'organizzazione attiva. Solo con il login.
+ * @summary Revoca un invito aperto
+ */
+export const revokeOrganizationInvite = async (id: number, options?: RequestInit): Promise<void> => {
+
+  return customFetch<void>(getRevokeOrganizationInviteUrl(id),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+export const getRevokeOrganizationInviteMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revokeOrganizationInvite>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof revokeOrganizationInvite>>, TError,{id: number}, TContext> => {
+
+const mutationKey = ['revokeOrganizationInvite'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof revokeOrganizationInvite>>, {id: number}> = (props) => {
+          const {id} = props ?? {};
+
+          return  revokeOrganizationInvite(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RevokeOrganizationInviteMutationResult = NonNullable<Awaited<ReturnType<typeof revokeOrganizationInvite>>>
+
+    export type RevokeOrganizationInviteMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
+
+    /**
+ * @summary Revoca un invito aperto
+ */
+export const useRevokeOrganizationInvite = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revokeOrganizationInvite>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof revokeOrganizationInvite>>,
+        TError,
+        {id: number},
+        TContext
+      > => {
+      return useMutation(getRevokeOrganizationInviteMutationOptions(options));
+    }
+
+export const getListPlatformOrganizationsUrl = () => {
+
+
+
+
+  return `/api/platform/organizations`
+}
+
+/**
+ * Solo gli amministratori della piattaforma, solo con il login; per tutti gli altri 404. Nome, slug e numero di membri, nessun dato delle organizzazioni.
+ * @summary Elenca le organizzazioni di Botcave
+ */
+export const listPlatformOrganizations = async ( options?: RequestInit): Promise<PlatformOrganization[]> => {
+
+  return customFetch<PlatformOrganization[]>(getListPlatformOrganizationsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListPlatformOrganizationsQueryKey = () => {
+    return [
+    `/api/platform/organizations`
+    ] as const;
+    }
+
+
+export const getListPlatformOrganizationsQueryOptions = <TData = Awaited<ReturnType<typeof listPlatformOrganizations>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listPlatformOrganizations>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListPlatformOrganizationsQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listPlatformOrganizations>>> = ({ signal }) => listPlatformOrganizations({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listPlatformOrganizations>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type ListPlatformOrganizationsQueryResult = NonNullable<Awaited<ReturnType<typeof listPlatformOrganizations>>>
+export type ListPlatformOrganizationsQueryError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
+
+
+/**
+ * @summary Elenca le organizzazioni di Botcave
+ */
+
+export function useListPlatformOrganizations<TData = Awaited<ReturnType<typeof listPlatformOrganizations>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listPlatformOrganizations>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getListPlatformOrganizationsQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getCreatePlatformOrganizationUrl = () => {
+
+
+
+
+  return `/api/platform/organizations`
+}
+
+/**
+ * Solo gli amministratori della piattaforma (per gli altri 404). Il primo admin riceve sempre un invito admin di 7 giorni (anche se ha già un account: lo accetta al login o rileggendo le sue organizzazioni). Nome di 1..80 caratteri dopo aver tolto gli spazi ai bordi (altrimenti 400). 409 se lo slug è già usato.
+ * @summary Crea un'organizzazione con il suo primo admin
+ */
+export const createPlatformOrganization = async (platformOrganizationCreate: PlatformOrganizationCreate, options?: RequestInit): Promise<PlatformOrganizationCreated> => {
+
+  return customFetch<PlatformOrganizationCreated>(getCreatePlatformOrganizationUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(platformOrganizationCreate)
+  }
+);}
+
+
+
+
+export const getCreatePlatformOrganizationMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createPlatformOrganization>>, TError,{data: BodyType<PlatformOrganizationCreate>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createPlatformOrganization>>, TError,{data: BodyType<PlatformOrganizationCreate>}, TContext> => {
+
+const mutationKey = ['createPlatformOrganization'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createPlatformOrganization>>, {data: BodyType<PlatformOrganizationCreate>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  createPlatformOrganization(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreatePlatformOrganizationMutationResult = NonNullable<Awaited<ReturnType<typeof createPlatformOrganization>>>
+    export type CreatePlatformOrganizationMutationBody = BodyType<PlatformOrganizationCreate>
+    export type CreatePlatformOrganizationMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+
+    /**
+ * @summary Crea un'organizzazione con il suo primo admin
+ */
+export const useCreatePlatformOrganization = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createPlatformOrganization>>, TError,{data: BodyType<PlatformOrganizationCreate>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof createPlatformOrganization>>,
+        TError,
+        {data: BodyType<PlatformOrganizationCreate>},
+        TContext
+      > => {
+      return useMutation(getCreatePlatformOrganizationMutationOptions(options));
+    }
+
+export const getListPlatformAdminsUrl = () => {
+
+
+
+
+  return `/api/platform/admins`
+}
+
+/**
+ * Solo gli amministratori della piattaforma (per gli altri 404), solo con il login.
+ * @summary Elenca gli amministratori della piattaforma e gli inviti aperti
+ */
+export const listPlatformAdmins = async ( options?: RequestInit): Promise<PlatformAdmins> => {
+
+  return customFetch<PlatformAdmins>(getListPlatformAdminsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListPlatformAdminsQueryKey = () => {
+    return [
+    `/api/platform/admins`
+    ] as const;
+    }
+
+
+export const getListPlatformAdminsQueryOptions = <TData = Awaited<ReturnType<typeof listPlatformAdmins>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listPlatformAdmins>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListPlatformAdminsQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listPlatformAdmins>>> = ({ signal }) => listPlatformAdmins({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listPlatformAdmins>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type ListPlatformAdminsQueryResult = NonNullable<Awaited<ReturnType<typeof listPlatformAdmins>>>
+export type ListPlatformAdminsQueryError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
+
+
+/**
+ * @summary Elenca gli amministratori della piattaforma e gli inviti aperti
+ */
+
+export function useListPlatformAdmins<TData = Awaited<ReturnType<typeof listPlatformAdmins>>, TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listPlatformAdmins>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getListPlatformAdminsQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getAddPlatformAdminUrl = () => {
+
+
+
+
+  return `/api/platform/admins`
+}
+
+/**
+ * Solo gli amministratori della piattaforma (per gli altri 404). Un utente esistente lo diventa subito, altrimenti riceve un invito di 7 giorni.
+ * @summary Aggiunge un amministratore della piattaforma
+ */
+export const addPlatformAdmin = async (platformAdminAdd: PlatformAdminAdd, options?: RequestInit): Promise<PlatformAdmins> => {
+
+  return customFetch<PlatformAdmins>(getAddPlatformAdminUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(platformAdminAdd)
+  }
+);}
+
+
+
+
+export const getAddPlatformAdminMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof addPlatformAdmin>>, TError,{data: BodyType<PlatformAdminAdd>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof addPlatformAdmin>>, TError,{data: BodyType<PlatformAdminAdd>}, TContext> => {
+
+const mutationKey = ['addPlatformAdmin'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof addPlatformAdmin>>, {data: BodyType<PlatformAdminAdd>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  addPlatformAdmin(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type AddPlatformAdminMutationResult = NonNullable<Awaited<ReturnType<typeof addPlatformAdmin>>>
+    export type AddPlatformAdminMutationBody = BodyType<PlatformAdminAdd>
+    export type AddPlatformAdminMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
+
+    /**
+ * @summary Aggiunge un amministratore della piattaforma
+ */
+export const useAddPlatformAdmin = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof addPlatformAdmin>>, TError,{data: BodyType<PlatformAdminAdd>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof addPlatformAdmin>>,
+        TError,
+        {data: BodyType<PlatformAdminAdd>},
+        TContext
+      > => {
+      return useMutation(getAddPlatformAdminMutationOptions(options));
+    }
+
+export const getRevokePlatformAdminInviteUrl = (id: number,) => {
+
+
+
+
+  return `/api/platform/admins/invites/${id}`
+}
+
+/**
+ * Solo gli amministratori della piattaforma (per gli altri 404). 404 se l'invito non è aperto. Non toglie nessun amministratore.
+ * @summary Revoca un invito ad amministratore della piattaforma
+ */
+export const revokePlatformAdminInvite = async (id: number, options?: RequestInit): Promise<void> => {
+
+  return customFetch<void>(getRevokePlatformAdminInviteUrl(id),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+export const getRevokePlatformAdminInviteMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revokePlatformAdminInvite>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof revokePlatformAdminInvite>>, TError,{id: number}, TContext> => {
+
+const mutationKey = ['revokePlatformAdminInvite'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof revokePlatformAdminInvite>>, {id: number}> = (props) => {
+          const {id} = props ?? {};
+
+          return  revokePlatformAdminInvite(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RevokePlatformAdminInviteMutationResult = NonNullable<Awaited<ReturnType<typeof revokePlatformAdminInvite>>>
+
+    export type RevokePlatformAdminInviteMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>
+
+    /**
+ * @summary Revoca un invito ad amministratore della piattaforma
+ */
+export const useRevokePlatformAdminInvite = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revokePlatformAdminInvite>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof revokePlatformAdminInvite>>,
+        TError,
+        {id: number},
+        TContext
+      > => {
+      return useMutation(getRevokePlatformAdminInviteMutationOptions(options));
+    }
+
+export const getRemovePlatformAdminUrl = (userId: number,) => {
+
+
+
+
+  return `/api/platform/admins/${userId}`
+}
+
+/**
+ * Solo gli amministratori della piattaforma (per gli altri 404). 409 «la piattaforma deve avere almeno un amministratore» per l'ultimo.
+ * @summary Toglie un amministratore della piattaforma
+ */
+export const removePlatformAdmin = async (userId: number, options?: RequestInit): Promise<void> => {
+
+  return customFetch<void>(getRemovePlatformAdminUrl(userId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+export const getRemovePlatformAdminMutationOptions = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof removePlatformAdmin>>, TError,{userId: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof removePlatformAdmin>>, TError,{userId: number}, TContext> => {
+
+const mutationKey = ['removePlatformAdmin'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof removePlatformAdmin>>, {userId: number}> = (props) => {
+          const {userId} = props ?? {};
+
+          return  removePlatformAdmin(userId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RemovePlatformAdminMutationResult = NonNullable<Awaited<ReturnType<typeof removePlatformAdmin>>>
+
+    export type RemovePlatformAdminMutationError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+
+    /**
+ * @summary Toglie un amministratore della piattaforma
+ */
+export const useRemovePlatformAdmin = <TError = ErrorType<UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof removePlatformAdmin>>, TError,{userId: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof removePlatformAdmin>>,
+        TError,
+        {userId: number},
+        TContext
+      > => {
+      return useMutation(getRemovePlatformAdminMutationOptions(options));
     }
 
 export const getListNodesUrl = () => {
@@ -14160,6 +15278,289 @@ export const useCloseTeamInstance = <TError = ErrorType<NotFoundResponse | Confl
       return useMutation(getCloseTeamInstanceMutationOptions(options));
     }
 
+export const getTransferTeamInstanceUrl = (id: number,) => {
+
+
+
+
+  return `/api/team-instances/${id}/transfer`
+}
+
+/**
+ * La cessione resta in attesa finché il destinatario non la accetta; una nuova cessione sostituisce la precedente. Solo squadre attive (altrimenti 409) e solo verso un membro della stessa organizzazione (altrimenti 404).
+ * @summary Cede una squadra attiva a un altro membro (chi la guida o l'admin)
+ */
+export const transferTeamInstance = async (id: number,
+    teamTransferInput: TeamTransferInput, options?: RequestInit): Promise<TeamInstance> => {
+
+  return customFetch<TeamInstance>(getTransferTeamInstanceUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(teamTransferInput)
+  }
+);}
+
+
+
+
+export const getTransferTeamInstanceMutationOptions = <TError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof transferTeamInstance>>, TError,{id: number;data: BodyType<TeamTransferInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof transferTeamInstance>>, TError,{id: number;data: BodyType<TeamTransferInput>}, TContext> => {
+
+const mutationKey = ['transferTeamInstance'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof transferTeamInstance>>, {id: number;data: BodyType<TeamTransferInput>}> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  transferTeamInstance(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type TransferTeamInstanceMutationResult = NonNullable<Awaited<ReturnType<typeof transferTeamInstance>>>
+    export type TransferTeamInstanceMutationBody = BodyType<TeamTransferInput>
+    export type TransferTeamInstanceMutationError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>
+
+    /**
+ * @summary Cede una squadra attiva a un altro membro (chi la guida o l'admin)
+ */
+export const useTransferTeamInstance = <TError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof transferTeamInstance>>, TError,{id: number;data: BodyType<TeamTransferInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof transferTeamInstance>>,
+        TError,
+        {id: number;data: BodyType<TeamTransferInput>},
+        TContext
+      > => {
+      return useMutation(getTransferTeamInstanceMutationOptions(options));
+    }
+
+export const getAcceptTeamTransferUrl = (id: number,) => {
+
+
+
+
+  return `/api/team-instances/${id}/transfer/accept`
+}
+
+/**
+ * @summary Il destinatario accetta la cessione e da allora guida la squadra
+ */
+export const acceptTeamTransfer = async (id: number, options?: RequestInit): Promise<TeamInstance> => {
+
+  return customFetch<TeamInstance>(getAcceptTeamTransferUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+export const getAcceptTeamTransferMutationOptions = <TError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof acceptTeamTransfer>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof acceptTeamTransfer>>, TError,{id: number}, TContext> => {
+
+const mutationKey = ['acceptTeamTransfer'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof acceptTeamTransfer>>, {id: number}> = (props) => {
+          const {id} = props ?? {};
+
+          return  acceptTeamTransfer(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type AcceptTeamTransferMutationResult = NonNullable<Awaited<ReturnType<typeof acceptTeamTransfer>>>
+
+    export type AcceptTeamTransferMutationError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>
+
+    /**
+ * @summary Il destinatario accetta la cessione e da allora guida la squadra
+ */
+export const useAcceptTeamTransfer = <TError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof acceptTeamTransfer>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof acceptTeamTransfer>>,
+        TError,
+        {id: number},
+        TContext
+      > => {
+      return useMutation(getAcceptTeamTransferMutationOptions(options));
+    }
+
+export const getPauseTeamInstanceUrl = (id: number,) => {
+
+
+
+
+  return `/api/team-instances/${id}/pause`
+}
+
+/**
+ * I compiti in coda e in attesa del nodo si annullano, i turni del capo restano in coda; niente lavoro nuovo finché la squadra non riprende.
+ * @summary Mette in pausa una squadra attiva (admin o chi la guida) senza chiuderla
+ */
+export const pauseTeamInstance = async (id: number, options?: RequestInit): Promise<TeamInstance> => {
+
+  return customFetch<TeamInstance>(getPauseTeamInstanceUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+export const getPauseTeamInstanceMutationOptions = <TError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof pauseTeamInstance>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof pauseTeamInstance>>, TError,{id: number}, TContext> => {
+
+const mutationKey = ['pauseTeamInstance'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof pauseTeamInstance>>, {id: number}> = (props) => {
+          const {id} = props ?? {};
+
+          return  pauseTeamInstance(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PauseTeamInstanceMutationResult = NonNullable<Awaited<ReturnType<typeof pauseTeamInstance>>>
+
+    export type PauseTeamInstanceMutationError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>
+
+    /**
+ * @summary Mette in pausa una squadra attiva (admin o chi la guida) senza chiuderla
+ */
+export const usePauseTeamInstance = <TError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof pauseTeamInstance>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof pauseTeamInstance>>,
+        TError,
+        {id: number},
+        TContext
+      > => {
+      return useMutation(getPauseTeamInstanceMutationOptions(options));
+    }
+
+export const getResumeTeamInstanceUrl = (id: number,) => {
+
+
+
+
+  return `/api/team-instances/${id}/resume`
+}
+
+/**
+ * @summary Riprende una squadra in pausa (admin o chi la guida)
+ */
+export const resumeTeamInstance = async (id: number, options?: RequestInit): Promise<TeamInstance> => {
+
+  return customFetch<TeamInstance>(getResumeTeamInstanceUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+export const getResumeTeamInstanceMutationOptions = <TError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof resumeTeamInstance>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof resumeTeamInstance>>, TError,{id: number}, TContext> => {
+
+const mutationKey = ['resumeTeamInstance'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof resumeTeamInstance>>, {id: number}> = (props) => {
+          const {id} = props ?? {};
+
+          return  resumeTeamInstance(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ResumeTeamInstanceMutationResult = NonNullable<Awaited<ReturnType<typeof resumeTeamInstance>>>
+
+    export type ResumeTeamInstanceMutationError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>
+
+    /**
+ * @summary Riprende una squadra in pausa (admin o chi la guida)
+ */
+export const useResumeTeamInstance = <TError = ErrorType<ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof resumeTeamInstance>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof resumeTeamInstance>>,
+        TError,
+        {id: number},
+        TContext
+      > => {
+      return useMutation(getResumeTeamInstanceMutationOptions(options));
+    }
+
 export const getGetTeamReadinessUrl = (id: number,) => {
 
 
@@ -21379,7 +22780,7 @@ export const getListPendingActionsUrl = (params?: ListPendingActionsParams,) => 
 }
 
 /**
- * Le azioni L2 messe in coda dagli agenti (più recenti prima, massimo 200). Senza filtro solo quelle in attesa di conferma.
+ * Le azioni L2 messe in coda dagli agenti (più recenti prima, massimo 200), dell'organizzazione attiva. Senza filtro solo quelle in attesa di conferma. Con `all=true` l'admin vede le voci di tutti i membri dell'organizzazione (le decide solo il destinatario); per un membro `all` non cambia nulla.
  * @summary Azioni in coda dell'utente corrente
  */
 export const listPendingActions = async (params?: ListPendingActionsParams, options?: RequestInit): Promise<QueuedActionList> => {
@@ -21448,20 +22849,29 @@ export function useListPendingActions<TData = Awaited<ReturnType<typeof listPend
 
 
 
-export const getGetPendingActionUrl = (number: number,) => {
+export const getGetPendingActionUrl = (number: number,
+    params?: GetPendingActionParams,) => {
+  const normalizedParams = new URLSearchParams();
 
+  Object.entries(params || {}).forEach(([key, value]) => {
 
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
 
+  const stringifiedParams = normalizedParams.toString();
 
-  return `/api/pending-actions/${number}`
+  return stringifiedParams.length > 0 ? `/api/pending-actions/${number}?${stringifiedParams}` : `/api/pending-actions/${number}`
 }
 
 /**
  * @summary Dettaglio di un'azione in coda
  */
-export const getPendingAction = async (number: number, options?: RequestInit): Promise<QueuedAction> => {
+export const getPendingAction = async (number: number,
+    params?: GetPendingActionParams, options?: RequestInit): Promise<QueuedAction> => {
 
-  return customFetch<QueuedAction>(getGetPendingActionUrl(number),
+  return customFetch<QueuedAction>(getGetPendingActionUrl(number,params),
   {
     ...options,
     method: 'GET'
@@ -21474,23 +22884,25 @@ export const getPendingAction = async (number: number, options?: RequestInit): P
 
 
 
-export const getGetPendingActionQueryKey = (number: number,) => {
+export const getGetPendingActionQueryKey = (number: number,
+    params?: GetPendingActionParams,) => {
     return [
-    `/api/pending-actions/${number}`
+    `/api/pending-actions/${number}`, ...(params ? [params] : [])
     ] as const;
     }
 
 
-export const getGetPendingActionQueryOptions = <TData = Awaited<ReturnType<typeof getPendingAction>>, TError = ErrorType<BadRequestResponse | NotFoundResponse>>(number: number, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getPendingAction>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+export const getGetPendingActionQueryOptions = <TData = Awaited<ReturnType<typeof getPendingAction>>, TError = ErrorType<BadRequestResponse | NotFoundResponse>>(number: number,
+    params?: GetPendingActionParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getPendingAction>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
 
-  const queryKey =  queryOptions?.queryKey ?? getGetPendingActionQueryKey(number);
+  const queryKey =  queryOptions?.queryKey ?? getGetPendingActionQueryKey(number,params);
 
 
 
-    const queryFn: QueryFunction<Awaited<ReturnType<typeof getPendingAction>>> = ({ signal }) => getPendingAction(number, { signal, ...requestOptions });
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getPendingAction>>> = ({ signal }) => getPendingAction(number,params, { signal, ...requestOptions });
 
 
 
@@ -21508,11 +22920,12 @@ export type GetPendingActionQueryError = ErrorType<BadRequestResponse | NotFound
  */
 
 export function useGetPendingAction<TData = Awaited<ReturnType<typeof getPendingAction>>, TError = ErrorType<BadRequestResponse | NotFoundResponse>>(
- number: number, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getPendingAction>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+ number: number,
+    params?: GetPendingActionParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getPendingAction>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
 
  ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
 
-  const queryOptions = getGetPendingActionQueryOptions(number,options)
+  const queryOptions = getGetPendingActionQueryOptions(number,params,options)
 
   const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
 
@@ -21525,12 +22938,20 @@ export function useGetPendingAction<TData = Awaited<ReturnType<typeof getPending
 
 
 
-export const getApprovePendingActionUrl = (number: number,) => {
+export const getApprovePendingActionUrl = (number: number,
+    params?: ApprovePendingActionParams,) => {
+  const normalizedParams = new URLSearchParams();
 
+  Object.entries(params || {}).forEach(([key, value]) => {
 
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
 
+  const stringifiedParams = normalizedParams.toString();
 
-  return `/api/pending-actions/${number}/approve`
+  return stringifiedParams.length > 0 ? `/api/pending-actions/${number}/approve?${stringifiedParams}` : `/api/pending-actions/${number}/approve`
 }
 
 /**
@@ -21538,9 +22959,10 @@ export const getApprovePendingActionUrl = (number: number,) => {
  * @summary Approva ed esegue un'azione in coda
  */
 export const approvePendingAction = async (number: number,
-    approveActionRequest?: ApproveActionRequest, options?: RequestInit): Promise<QueuedAction> => {
+    approveActionRequest?: ApproveActionRequest,
+    params?: ApprovePendingActionParams, options?: RequestInit): Promise<QueuedAction> => {
 
-  return customFetch<QueuedAction>(getApprovePendingActionUrl(number),
+  return customFetch<QueuedAction>(getApprovePendingActionUrl(number,params),
   {
     ...options,
     method: 'POST',
@@ -21553,8 +22975,8 @@ export const approvePendingAction = async (number: number,
 
 
 export const getApprovePendingActionMutationOptions = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse | TooManyRequestsResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof approvePendingAction>>, TError,{number: number;data?: BodyType<ApproveActionRequest>}, TContext>, request?: SecondParameter<typeof customFetch>}
-): UseMutationOptions<Awaited<ReturnType<typeof approvePendingAction>>, TError,{number: number;data?: BodyType<ApproveActionRequest>}, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof approvePendingAction>>, TError,{number: number;data?: BodyType<ApproveActionRequest>;params?: ApprovePendingActionParams}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof approvePendingAction>>, TError,{number: number;data?: BodyType<ApproveActionRequest>;params?: ApprovePendingActionParams}, TContext> => {
 
 const mutationKey = ['approvePendingAction'];
 const {mutation: mutationOptions, request: requestOptions} = options ?
@@ -21566,10 +22988,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof approvePendingAction>>, {number: number;data?: BodyType<ApproveActionRequest>}> = (props) => {
-          const {number,data} = props ?? {};
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof approvePendingAction>>, {number: number;data?: BodyType<ApproveActionRequest>;params?: ApprovePendingActionParams}> = (props) => {
+          const {number,data,params} = props ?? {};
 
-          return  approvePendingAction(number,data,requestOptions)
+          return  approvePendingAction(number,data,params,requestOptions)
         }
 
 
@@ -21587,31 +23009,40 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
  * @summary Approva ed esegue un'azione in coda
  */
 export const useApprovePendingAction = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse | TooManyRequestsResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof approvePendingAction>>, TError,{number: number;data?: BodyType<ApproveActionRequest>}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof approvePendingAction>>, TError,{number: number;data?: BodyType<ApproveActionRequest>;params?: ApprovePendingActionParams}, TContext>, request?: SecondParameter<typeof customFetch>}
  ): UseMutationResult<
         Awaited<ReturnType<typeof approvePendingAction>>,
         TError,
-        {number: number;data?: BodyType<ApproveActionRequest>},
+        {number: number;data?: BodyType<ApproveActionRequest>;params?: ApprovePendingActionParams},
         TContext
       > => {
       return useMutation(getApprovePendingActionMutationOptions(options));
     }
 
-export const getRejectPendingActionUrl = (number: number,) => {
+export const getRejectPendingActionUrl = (number: number,
+    params?: RejectPendingActionParams,) => {
+  const normalizedParams = new URLSearchParams();
 
+  Object.entries(params || {}).forEach(([key, value]) => {
 
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
 
+  const stringifiedParams = normalizedParams.toString();
 
-  return `/api/pending-actions/${number}/reject`
+  return stringifiedParams.length > 0 ? `/api/pending-actions/${number}/reject?${stringifiedParams}` : `/api/pending-actions/${number}/reject`
 }
 
 /**
  * @summary Rifiuta un'azione in coda
  */
 export const rejectPendingAction = async (number: number,
-    rejectActionRequest?: RejectActionRequest, options?: RequestInit): Promise<QueuedAction> => {
+    rejectActionRequest?: RejectActionRequest,
+    params?: RejectPendingActionParams, options?: RequestInit): Promise<QueuedAction> => {
 
-  return customFetch<QueuedAction>(getRejectPendingActionUrl(number),
+  return customFetch<QueuedAction>(getRejectPendingActionUrl(number,params),
   {
     ...options,
     method: 'POST',
@@ -21624,8 +23055,8 @@ export const rejectPendingAction = async (number: number,
 
 
 export const getRejectPendingActionMutationOptions = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse | TooManyRequestsResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof rejectPendingAction>>, TError,{number: number;data?: BodyType<RejectActionRequest>}, TContext>, request?: SecondParameter<typeof customFetch>}
-): UseMutationOptions<Awaited<ReturnType<typeof rejectPendingAction>>, TError,{number: number;data?: BodyType<RejectActionRequest>}, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof rejectPendingAction>>, TError,{number: number;data?: BodyType<RejectActionRequest>;params?: RejectPendingActionParams}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof rejectPendingAction>>, TError,{number: number;data?: BodyType<RejectActionRequest>;params?: RejectPendingActionParams}, TContext> => {
 
 const mutationKey = ['rejectPendingAction'];
 const {mutation: mutationOptions, request: requestOptions} = options ?
@@ -21637,10 +23068,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof rejectPendingAction>>, {number: number;data?: BodyType<RejectActionRequest>}> = (props) => {
-          const {number,data} = props ?? {};
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof rejectPendingAction>>, {number: number;data?: BodyType<RejectActionRequest>;params?: RejectPendingActionParams}> = (props) => {
+          const {number,data,params} = props ?? {};
 
-          return  rejectPendingAction(number,data,requestOptions)
+          return  rejectPendingAction(number,data,params,requestOptions)
         }
 
 
@@ -21658,13 +23089,84 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
  * @summary Rifiuta un'azione in coda
  */
 export const useRejectPendingAction = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse | TooManyRequestsResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof rejectPendingAction>>, TError,{number: number;data?: BodyType<RejectActionRequest>}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof rejectPendingAction>>, TError,{number: number;data?: BodyType<RejectActionRequest>;params?: RejectPendingActionParams}, TContext>, request?: SecondParameter<typeof customFetch>}
  ): UseMutationResult<
         Awaited<ReturnType<typeof rejectPendingAction>>,
         TError,
-        {number: number;data?: BodyType<RejectActionRequest>},
+        {number: number;data?: BodyType<RejectActionRequest>;params?: RejectPendingActionParams},
         TContext
       > => {
       return useMutation(getRejectPendingActionMutationOptions(options));
+    }
+
+export const getProposeCatalogChangeUrl = () => {
+
+
+
+
+  return `/api/catalog-proposals`
+}
+
+/**
+ * Un membro (o il token d'ambito agent) non modifica App, agenti, tool, skill e modelli di squadra: propone la richiesta che farebbe (metodo, percorso rispetto a /api, corpo). Nasce una voce catalog_change in «Da confermare» per ogni admin; il primo che approva la esegue con le regole della route, le altre voci si chiudono. Indirizzi, autenticazione e segreti non si propongono.
+ * @summary Proponi una modifica dei cataloghi agli admin dell'organizzazione
+ */
+export const proposeCatalogChange = async (catalogProposalInput: CatalogProposalInput, options?: RequestInit): Promise<CatalogProposalResult> => {
+
+  return customFetch<CatalogProposalResult>(getProposeCatalogChangeUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(catalogProposalInput)
+  }
+);}
+
+
+
+
+export const getProposeCatalogChangeMutationOptions = <TError = ErrorType<BadRequestResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof proposeCatalogChange>>, TError,{data: BodyType<CatalogProposalInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof proposeCatalogChange>>, TError,{data: BodyType<CatalogProposalInput>}, TContext> => {
+
+const mutationKey = ['proposeCatalogChange'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof proposeCatalogChange>>, {data: BodyType<CatalogProposalInput>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  proposeCatalogChange(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ProposeCatalogChangeMutationResult = NonNullable<Awaited<ReturnType<typeof proposeCatalogChange>>>
+    export type ProposeCatalogChangeMutationBody = BodyType<CatalogProposalInput>
+    export type ProposeCatalogChangeMutationError = ErrorType<BadRequestResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>
+
+    /**
+ * @summary Proponi una modifica dei cataloghi agli admin dell'organizzazione
+ */
+export const useProposeCatalogChange = <TError = ErrorType<BadRequestResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof proposeCatalogChange>>, TError,{data: BodyType<CatalogProposalInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof proposeCatalogChange>>,
+        TError,
+        {data: BodyType<CatalogProposalInput>},
+        TContext
+      > => {
+      return useMutation(getProposeCatalogChangeMutationOptions(options));
     }
 

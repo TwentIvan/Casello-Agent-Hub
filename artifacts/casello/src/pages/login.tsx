@@ -7,13 +7,13 @@ import { Card, CardContent } from "@/components/ui/card";
 import { githubLoginUrl, loginUrl } from "@/lib/auth";
 
 const MESSAGES: Record<string, string> = {
-  denied: "Questo account Google non è autorizzato ad accedere a Botcave.",
+  denied: "Account non abilitato: chiedi un invito.",
   error: "Accesso non riuscito. Riprova.",
 };
 
 function loginMessage(params: URLSearchParams): string | undefined {
   const reason = params.get("auth");
-  if (reason === "denied" && params.get("provider") === "github") return "email GitHub non autorizzata";
+  if (reason === "denied" && params.get("provider") === "github") return "Account GitHub non abilitato: chiedi un invito.";
   if (reason) return MESSAGES[reason];
   if (params.get("github") === "cancelled") return "Accesso con GitHub annullato.";
   return undefined;

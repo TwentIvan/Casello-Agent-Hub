@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { db, agentsTable, aiAccountsTable, aiModelsTable, appsTable, runStepsTable, runsTable, usersTable } from "@workspace/db";
+import { devOrganizationId } from "../../test/org-fixtures";
 
 // Valutazione del modello di un agente (issue #112) sull'app completa senza login (AUTH_DISABLED=true: utente
 // dev@localhost). Account, modelli e run si inseriscono a mano nel DB; nessuno scheduler: le run restano come scritte.
@@ -77,7 +78,7 @@ describe("GET /api/agents/:id/model-evaluation", () => {
     excluded.push(await addModel(await account(other!.id, "Altrui"), `altrui-${Date.now()}`, "0.01", "0.01"));
 
     const slug = `eval-${Math.random().toString(36).slice(2, 8)}`;
-    const [app] = await db.insert(appsTable).values({ name: slug, slug, baseUrl: "https://eval.example" }).returning();
+    const [app] = await db.insert(appsTable).values({ name: slug, slug, baseUrl: "https://eval.example", organizationId: await devOrganizationId() }).returning();
     const [agent] = await db
       .insert(agentsTable)
       .values({ appId: app!.id, name: "Area", status: "active", aiModelId: current })

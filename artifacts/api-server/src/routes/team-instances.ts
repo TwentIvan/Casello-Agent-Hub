@@ -58,12 +58,37 @@ import {
   UploadTeamAttachmentResponse,
   GetTeamAttachmentParams,
   DeleteTeamAttachmentParams,
+  TransferTeamInstanceParams,
+  TransferTeamInstanceBody,
+  AcceptTeamTransferParams,
+  PauseTeamInstanceParams,
+  ResumeTeamInstanceParams,
+  TransferTeamInstanceResponse,
+  AcceptTeamTransferResponse,
+  PauseTeamInstanceResponse,
+  ResumeTeamInstanceResponse,
 } from "@workspace/api-zod";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { db, nodesTable, teamCodeTasksTable, teamInstancesTable, teamTaskStepsTable, teamTasksTable, teamTurnStepsTable, teamTurnsTable, type TeamTaskRow, type TeamTurnRow } from "@workspace/db";
-import { currentUserId } from "../lib/auth";
+import { currentUserId, orgActor } from "../lib/auth";
+import { guarded as orgGuard } from "../lib/org/route-guards";
+import { ORG_MESSAGES } from "../lib/org/messages";
+import { orgScope, requireOrgObject, requireOrgPermission } from "../lib/org/scope";
 import { AttachmentError, MAX_ATTACHMENT_BYTES, rfc5987, deleteAttachment, getAttachment, listAttachments, saveAttachment } from "../lib/teams/attachments";
-import { INSTANCE_MESSAGES, InstanceError, closeInstance, createInstance, getInstance, listInstances, saveInstance, setInstanceBudget } from "../lib/teams/instances";
+import {
+  INSTANCE_MESSAGES,
+  InstanceError,
+  acceptTransfer,
+  closeInstance,
+  createInstance,
+  getInstance,
+  listInstances,
+  pauseInstance,
+  resumeInstance,
+  saveInstance,
+  setInstanceBudget,
+  transferInstance,
+} from "../lib/teams/instances";
 import { listEvents, markRead, userEvents } from "../lib/teams/events";
 import { listRoleMessages } from "../lib/teams/role-links-runtime";
 import { activateInstance, sendToLead } from "../lib/teams/turn-runner";
@@ -81,7 +106,10 @@ import { listWorks } from "../lib/teams/works";
 import { publicTurnReasons } from "../lib/teams/turn-reasons";
 import { parseRequest } from "../middlewares/error-handler";
 
-// Squadre (istanze di modelli) legate a un lavoro. Con un token personale valgono gli ambiti per metodo.
+// Squadre (istanze di modelli) legate a un lavoro. Con un token personale valgono gli ambiti per metodo. Per organizzazione
+// (spec organizzazioni §6.2): una squadra la vedono chi la guida (chi l'ha creata, per le bozze) e l'admin della sua
+// organizzazione; l'admin la chiude, la mette in pausa e la cede ma non scrive dentro (403 «squadra di <nome>…»). Ogni route
+// con l'id monta `orgGuard` prima del handler (404 se non visibile, 403 se visibile ma non permesso).
 
 /** Esegue la richiesta e traduce le violazioni delle regole e gli errori di istanza/modello nel loro stato HTTP. */
 async function guarded(res: Response, run: () => Promise<void>): Promise<void> {
@@ -129,29 +157,31 @@ const router: IRouter = Router();
 
 router.get("/team-instances", async (req, res) => {
   const filter = parseRequest(ListTeamInstancesQueryParams, req.query);
-  res.json(ListTeamInstancesResponse.parse(await listInstances(filter)));
+  res.json(ListTeamInstancesResponse.parse(await listInstances(filter, orgScope(req, "team"))));
 });
 
 router.post("/team-instances", async (req, res) => {
   const body = parseRequest(CreateTeamInstanceBody, req.body);
+  // La squadra nasce nell'organizzazione dell'attore: un'App di riferimento di un'altra organizzazione vale come inesistente (400)
+  const organizationId = orgActor(req).organizationId;
   await guarded(res, async () => {
     // Senza ruoli nel corpo la squadra copia quelli del modello: anche così un token d'agente non crea ruoli che uniscono
     if (isAgentRequest(req)) {
       const roles = body.roles ?? (body.templateId != null ? (await getTemplate(body.templateId)).roles : undefined);
       if (!mergeGrantAllowed(req, roles, [])) throw new InstanceError(403, AGENT_MERGE_DENIED);
     }
-    res.status(201).json(CreateTeamInstanceResponse.parse(await createInstance(currentUserId(req), body)));
+    res.status(201).json(CreateTeamInstanceResponse.parse(await createInstance(currentUserId(req), body, undefined, { organizationId })));
   });
 });
 
-router.get("/team-instances/:id", async (req, res) => {
+router.get("/team-instances/:id", orgGuard("team", "view"), async (req, res) => {
   const { id } = parseRequest(GetTeamInstanceParams, req.params);
   await guarded(res, async () => {
     res.json(GetTeamInstanceResponse.parse(await getInstance(id)));
   });
 });
 
-router.put("/team-instances/:id", async (req, res) => {
+router.put("/team-instances/:id", orgGuard("team", "edit"), async (req, res) => {
   const { id } = parseRequest(SaveTeamInstanceParams, req.params);
   const body = parseRequest(SaveTeamInstanceBody, req.body);
   await guarded(res, async () => {
@@ -162,7 +192,7 @@ router.put("/team-instances/:id", async (req, res) => {
   });
 });
 
-router.get("/team-instances/:id/attachments", async (req, res) => {
+router.get("/team-instances/:id/attachments", orgGuard("team", "view"), async (req, res) => {
   const { id } = parseRequest(ListTeamAttachmentsParams, req.params);
   await guarded(res, async () => {
     await getInstance(id);
@@ -170,7 +200,7 @@ router.get("/team-instances/:id/attachments", async (req, res) => {
   });
 });
 
-router.post("/team-instances/:id/attachments", attachmentUpload(), async (req, res) => {
+router.post("/team-instances/:id/attachments", orgGuard("team", "edit"), attachmentUpload(), async (req, res) => {
   const { id } = parseRequest(UploadTeamAttachmentParams, req.params);
   const header = parseRequest(UploadTeamAttachmentHeader, { "X-Attachment-Name": req.get("x-attachment-name") });
   const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
@@ -185,7 +215,7 @@ router.post("/team-instances/:id/attachments", attachmentUpload(), async (req, r
   });
 });
 
-router.get("/team-instances/:id/attachments/:attachmentId", async (req, res) => {
+router.get("/team-instances/:id/attachments/:attachmentId", orgGuard("team", "view"), async (req, res) => {
   const { id, attachmentId } = parseRequest(GetTeamAttachmentParams, req.params);
   await guarded(res, async () => {
     const row = await getAttachment(id, attachmentId);
@@ -199,7 +229,7 @@ router.get("/team-instances/:id/attachments/:attachmentId", async (req, res) => 
   });
 });
 
-router.delete("/team-instances/:id/attachments/:attachmentId", async (req, res) => {
+router.delete("/team-instances/:id/attachments/:attachmentId", orgGuard("team", "edit"), async (req, res) => {
   const { id, attachmentId } = parseRequest(DeleteTeamAttachmentParams, req.params);
   await guarded(res, async () => {
     await deleteAttachment(id, attachmentId);
@@ -207,14 +237,53 @@ router.delete("/team-instances/:id/attachments/:attachmentId", async (req, res) 
   });
 });
 
-router.post("/team-instances/:id/close", async (req, res) => {
+router.post("/team-instances/:id/close", orgGuard("team", "close"), async (req, res) => {
   const { id } = parseRequest(CloseTeamInstanceParams, req.params);
   await guarded(res, async () => {
     res.json(CloseTeamInstanceResponse.parse(await closeInstance(id)));
   });
 });
 
-router.get("/team-instances/:id/readiness", async (req, res) => {
+// Cessione: la squadra visibile ma non attiva (bozza o chiusa) risponde 409 col messaggio fisso, poi chi la guida o l'admin
+router.post("/team-instances/:id/transfer", orgGuard("team", "view"), async (req, res) => {
+  const { id } = parseRequest(TransferTeamInstanceParams, req.params);
+  const { userId } = parseRequest(TransferTeamInstanceBody, req.body);
+  const team = res.locals.orgObject!;
+  if (team.type === "team" && team.status !== "active") {
+    res.status(409).json({ error: ORG_MESSAGES.transferActiveOnly });
+    return;
+  }
+  if ((await requireOrgObject(req, res, "team", id, "transfer")) === null) return;
+  // La cessione vale solo se chi guida è ancora quello letto dal controllo del permesso
+  const expectedGuide = team.type === "team" ? team.activatedBy : null;
+  await guarded(res, async () => {
+    res.json(TransferTeamInstanceResponse.parse(await transferInstance(id, userId, { expectedGuide })));
+  });
+});
+
+router.post("/team-instances/:id/transfer/accept", orgGuard("team", "accept_transfer"), async (req, res) => {
+  const { id } = parseRequest(AcceptTeamTransferParams, req.params);
+  await guarded(res, async () => {
+    res.json(AcceptTeamTransferResponse.parse(await acceptTransfer(id, currentUserId(req))));
+  });
+});
+
+// Pausa e ripresa: l'admin o chi la guida (stessa azione della chiusura), senza chiudere la squadra
+router.post("/team-instances/:id/pause", orgGuard("team", "close"), async (req, res) => {
+  const { id } = parseRequest(PauseTeamInstanceParams, req.params);
+  await guarded(res, async () => {
+    res.json(PauseTeamInstanceResponse.parse(await pauseInstance(id, currentUserId(req))));
+  });
+});
+
+router.post("/team-instances/:id/resume", orgGuard("team", "close"), async (req, res) => {
+  const { id } = parseRequest(ResumeTeamInstanceParams, req.params);
+  await guarded(res, async () => {
+    res.json(ResumeTeamInstanceResponse.parse(await resumeInstance(id)));
+  });
+});
+
+router.get("/team-instances/:id/readiness", orgGuard("team", "view"), async (req, res) => {
   const { id } = parseRequest(GetTeamReadinessParams, req.params);
   await guarded(res, async () => {
     const [row] = await db.select().from(teamInstancesTable).where(eq(teamInstancesTable.id, id));
@@ -225,7 +294,7 @@ router.get("/team-instances/:id/readiness", async (req, res) => {
 });
 
 // Lavori su branch unico della squadra (ultimi 20)
-router.get("/team-instances/:id/works", async (req, res) => {
+router.get("/team-instances/:id/works", orgGuard("team", "view"), async (req, res) => {
   const { id } = parseRequest(ListTeamWorksParams, req.params);
   await guarded(res, async () => {
     await getInstance(id);
@@ -233,14 +302,14 @@ router.get("/team-instances/:id/works", async (req, res) => {
   });
 });
 
-router.get("/team-instances/:id/updates", async (req, res) => {
+router.get("/team-instances/:id/updates", orgGuard("team", "view"), async (req, res) => {
   const { id } = parseRequest(GetTeamInstanceUpdatesParams, req.params);
   await guarded(res, async () => {
     res.json(GetTeamInstanceUpdatesResponse.parse({ items: await getUpdates(id) }));
   });
 });
 
-router.post("/team-instances/:id/updates/apply", async (req, res) => {
+router.post("/team-instances/:id/updates/apply", orgGuard("team", "edit"), async (req, res) => {
   const { id } = parseRequest(ApplyTeamInstanceUpdatesParams, req.params);
   const { ids } = parseRequest(ApplyTeamInstanceUpdatesBody, req.body);
   if (new Set(ids).size !== ids.length) {
@@ -253,9 +322,11 @@ router.post("/team-instances/:id/updates/apply", async (req, res) => {
   });
 });
 
-router.post("/team-instances/:id/save-as-template", async (req, res) => {
+router.post("/team-instances/:id/save-as-template", orgGuard("team", "view"), async (req, res) => {
   const { id } = parseRequest(SaveTeamInstanceAsTemplateParams, req.params);
   const body = parseRequest(SaveTeamInstanceAsTemplateBody, req.body);
+  // Il modello (e le skill promosse) entra nel catalogo: lo scrive solo l'admin (i membri propongono)
+  if (!(await requireOrgPermission(req, res, "team_template", "edit"))) return;
   await guarded(res, async () => {
     res.status(201).json(SaveTeamInstanceAsTemplateResponse.parse(await saveInstanceAsTemplate(currentUserId(req), id, body)));
   });
@@ -283,7 +354,7 @@ async function withCodeTasks<T extends object>(instanceId: number, plan: T) {
   };
 }
 
-router.get("/team-instances/:id/plan", async (req, res) => {
+router.get("/team-instances/:id/plan", orgGuard("team", "view"), async (req, res) => {
   const { id } = parseRequest(GetTeamPlanParams, req.params);
   await guarded(res, async () => {
     await getInstance(id);
@@ -291,7 +362,7 @@ router.get("/team-instances/:id/plan", async (req, res) => {
   });
 });
 
-router.put("/team-instances/:id/plan", async (req, res) => {
+router.put("/team-instances/:id/plan", orgGuard("team", "edit"), async (req, res) => {
   const { id } = parseRequest(SaveTeamPlanParams, req.params);
   const body = parseRequest(SaveTeamPlanBody, req.body);
   await guarded(res, async () => {
@@ -300,7 +371,7 @@ router.put("/team-instances/:id/plan", async (req, res) => {
   });
 });
 
-router.post("/team-instances/:id/plan/manual-actions/:actionId/done", async (req, res) => {
+router.post("/team-instances/:id/plan/manual-actions/:actionId/done", orgGuard("team", "edit"), async (req, res) => {
   const { id, actionId } = parseRequest(MarkTeamManualActionDoneParams, req.params);
   await guarded(res, async () => {
     res.json(MarkTeamManualActionDoneResponse.parse(await withCodeTasks(id, await markManualActionDone(id, actionId))));
@@ -327,14 +398,15 @@ const publicTurn = ({ costUsd, reasons, ...rest }: TeamTurnRow) => ({
   costUsd: toNumberOrNull(costUsd),
 });
 
-router.post("/team-instances/:id/activate", async (req, res) => {
+// Attivare decide chi guida e paga: solo chi ha creato la bozza (l'admin la vede, la modifica e la chiude, ma non la attiva)
+router.post("/team-instances/:id/activate", orgGuard("team", "guide"), async (req, res) => {
   const { id } = parseRequest(ActivateTeamInstanceParams, req.params);
   await guarded(res, async () => {
     res.json(ActivateTeamInstanceResponse.parse(await activateInstance(currentUserId(req), id)));
   });
 });
 
-router.post("/team-instances/:id/messages", teamMessageRateLimit, async (req, res) => {
+router.post("/team-instances/:id/messages", orgGuard("team", "edit"), teamMessageRateLimit, async (req, res) => {
   const { id } = parseRequest(SendTeamMessageParams, req.params);
   const { text } = parseRequest(SendTeamMessageBody, req.body);
   if (text.trim() === "") {
@@ -347,7 +419,7 @@ router.post("/team-instances/:id/messages", teamMessageRateLimit, async (req, re
   });
 });
 
-router.put("/team-instances/:id/budget", async (req, res) => {
+router.put("/team-instances/:id/budget", orgGuard("team", "edit"), async (req, res) => {
   const { id } = parseRequest(SetTeamBudgetParams, req.params);
   const { monthlyBudgetUsd } = parseRequest(SetTeamBudgetBody, req.body);
   await guarded(res, async () => {
@@ -355,7 +427,7 @@ router.put("/team-instances/:id/budget", async (req, res) => {
   });
 });
 
-router.get("/team-instances/:id/tasks", async (req, res) => {
+router.get("/team-instances/:id/tasks", orgGuard("team", "view"), async (req, res) => {
   const { id } = parseRequest(ListTeamTasksParams, req.params);
   await guarded(res, async () => {
     await getInstance(id);
@@ -370,7 +442,7 @@ router.get("/team-instances/:id/tasks", async (req, res) => {
   });
 });
 
-router.get("/team-instances/:id/tasks/:taskId", async (req, res) => {
+router.get("/team-instances/:id/tasks/:taskId", orgGuard("team", "view"), async (req, res) => {
   const { id, taskId } = parseRequest(GetTeamTaskParams, req.params);
   await guarded(res, async () => {
     const [found] = await db
@@ -386,7 +458,7 @@ router.get("/team-instances/:id/tasks/:taskId", async (req, res) => {
   });
 });
 
-router.get("/team-instances/:id/turns", async (req, res) => {
+router.get("/team-instances/:id/turns", orgGuard("team", "view"), async (req, res) => {
   const { id } = parseRequest(ListTeamTurnsParams, req.params);
   await guarded(res, async () => {
     await getInstance(id);
@@ -407,7 +479,7 @@ router.get("/team-instances/:id/turns", async (req, res) => {
   });
 });
 
-router.get("/team-instances/:id/events", async (req, res) => {
+router.get("/team-instances/:id/events", orgGuard("team", "view"), async (req, res) => {
   const { id } = parseRequest(ListTeamEventsParams, req.params);
   await guarded(res, async () => {
     await getInstance(id);
@@ -415,7 +487,7 @@ router.get("/team-instances/:id/events", async (req, res) => {
   });
 });
 
-router.get("/team-instances/:id/role-messages", async (req, res) => {
+router.get("/team-instances/:id/role-messages", orgGuard("team", "view"), async (req, res) => {
   const { id } = parseRequest(ListTeamRoleMessagesParams, req.params);
   await guarded(res, async () => {
     await getInstance(id);
@@ -450,13 +522,14 @@ router.get("/team-events", async (req, res) => {
     return;
   }
   const unread = raw === "true";
-  const rows = await userEvents(currentUserId(req), { unread, limit: MAX_USER_EVENTS });
+  // Bollettino di chi guida le squadre, nell'organizzazione della richiesta (l'admin vede gli eventi delle altre squadre dalla loro scheda)
+  const rows = await userEvents(currentUserId(req), { unread, limit: MAX_USER_EVENTS, organizationId: orgActor(req).organizationId });
   res.json(ListUnreadTeamEventsResponse.parse(rows));
 });
 
 router.post("/team-events/read", async (req, res) => {
   const { ids } = parseRequest(MarkTeamEventsReadBody, req.body);
-  res.json(MarkTeamEventsReadResponse.parse({ updated: await markRead(currentUserId(req), ids) }));
+  res.json(MarkTeamEventsReadResponse.parse({ updated: await markRead(currentUserId(req), ids, orgActor(req).organizationId) }));
 });
 
 export default router;

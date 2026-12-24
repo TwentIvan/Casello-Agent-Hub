@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
-import { sql, eq, and, gte, desc } from "drizzle-orm";
-import { currentUserId } from "../lib/auth";
+import { sql, eq, and, gte, desc, inArray } from "drizzle-orm";
+import { currentUserId, orgActor } from "../lib/auth";
+import { orgScope } from "../lib/org/scope";
 import { db, aiAccountsTable, appsTable, agentsTable, agentTriggersTable, evolutionCyclesTable, nodesTable, runsTable, pendingActionsTable, usersTable } from "@workspace/db";
 import { GetDashboardStatsResponse } from "@workspace/api-zod";
 import { fleetPaused } from "../lib/fleet/policy";
@@ -37,46 +38,66 @@ function claudeWarning(status: Record<string, unknown> | null, now: number): Cla
 }
 
 router.get("/dashboard/stats", async (req, res) => {
-  const [{ count: totalApps }] = await db.select({ count: sql<number>`count(*)::int` }).from(appsTable);
-  const [{ count: totalAgents }] = await db.select({ count: sql<number>`count(*)::int` }).from(agentsTable);
+  // Numeri di ciò che l'attore vede (spec organizzazioni §6.2): App e agenti della sua organizzazione, le run che vede
+  // (membro: le sue e quelle dei suoi inneschi; admin: tutte quelle dell'organizzazione), le sue voci in coda, i suoi
+  // inneschi (admin: tutti quelli dell'organizzazione)
+  const apps = orgScope(req, "app");
+  const agents = orgScope(req, "agent");
+  const runs = orgScope(req, "run");
+  const count = sql<number>`count(*)::int`;
+  const [{ count: totalApps }] = await db.select({ count }).from(appsTable).where(apps);
+  const [{ count: totalAgents }] = await db.select({ count }).from(agentsTable).where(agents);
   const [{ count: activeAgents }] = await db
-    .select({ count: sql<number>`count(*)::int` })
+    .select({ count })
     .from(agentsTable)
-    .where(eq(agentsTable.status, "active"));
-  const [{ count: totalRuns }] = await db.select({ count: sql<number>`count(*)::int` }).from(runsTable);
+    .where(and(agents, eq(agentsTable.status, "active")));
+  const [{ count: totalRuns }] = await db.select({ count }).from(runsTable).where(runs);
   const [{ count: successfulRuns }] = await db
-    .select({ count: sql<number>`count(*)::int` })
+    .select({ count })
     .from(runsTable)
-    .where(eq(runsTable.status, "succeeded"));
+    .where(and(runs, eq(runsTable.status, "succeeded")));
   const [{ count: failedRuns }] = await db
-    .select({ count: sql<number>`count(*)::int` })
+    .select({ count })
     .from(runsTable)
-    .where(eq(runsTable.status, "failed"));
+    .where(and(runs, eq(runsTable.status, "failed")));
   const [{ count: cancelledRuns }] = await db
-    .select({ count: sql<number>`count(*)::int` })
+    .select({ count })
     .from(runsTable)
-    .where(eq(runsTable.status, "cancelled"));
+    .where(and(runs, eq(runsTable.status, "cancelled")));
   const [{ avg: avgDurationMs }] = await db
     .select({ avg: sql<number | null>`avg(${runsTable.durationMs})::float` })
-    .from(runsTable);
+    .from(runsTable)
+    .where(runs);
 
+  // Le voci dell'utente nella sua organizzazione (l'admin vede quelle degli altri in «Da confermare», non qui: le decide il destinatario)
   const [{ count: pendingActions }] = await db
-    .select({ count: sql<number>`count(*)::int` })
+    .select({ count })
     .from(pendingActionsTable)
-    .where(and(eq(pendingActionsTable.userId, currentUserId(req)), eq(pendingActionsTable.status, "pending")));
+    .where(
+      and(
+        orgScope(req, "pending_action"),
+        eq(pendingActionsTable.userId, currentUserId(req)),
+        eq(pendingActionsTable.status, "pending"),
+      ),
+    );
 
-  // Inneschi fermi in errore: agenti e app sono condivisi tra gli utenti ammessi, si contano tutti
   const [{ count: triggersInError }] = await db
-    .select({ count: sql<number>`count(*)::int` })
+    .select({ count })
     .from(agentTriggersTable)
-    .where(eq(agentTriggersTable.status, "error"));
+    .where(and(orgScope(req, "trigger"), eq(agentTriggersTable.status, "error")));
 
   const userId = currentUserId(req);
   // Cicli di evoluzione in pausa attivati dall'utente (chi paga è chi ha acconsentito)
   const [{ count: evolutionCyclesPaused }] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(evolutionCyclesTable)
-    .where(and(eq(evolutionCyclesTable.status, "paused"), eq(evolutionCyclesTable.activatedBy, userId)));
+    .where(
+      and(
+        eq(evolutionCyclesTable.status, "paused"),
+        eq(evolutionCyclesTable.activatedBy, userId),
+        inArray(evolutionCyclesTable.appId, db.select({ id: appsTable.id }).from(appsTable).where(apps)),
+      ),
+    );
   const now = Date.now();
   // Nodi dell'utente collegati nelle ultime 24 ore (l'avviso a ogni nuovo collegamento)
   const pairedRows = await db
@@ -108,8 +129,9 @@ router.get("/dashboard/stats", async (req, res) => {
   const queueFullDrops = drops?.recent ? drops.count : 0;
   const queueFullLastAt = drops?.recent ? drops.lastAt : null;
 
-  // Usi di modelli ritirati o in dismissione che toccano l'utente: modelli dei suoi account e sue impostazioni
-  const modelDeprecations = (await findDeprecatingUses()).filter((u) => u.ownerUserId === userId || u.userId === userId).length;
+  // Usi di modelli ritirati o in dismissione che toccano l'utente: modelli dei suoi account e sue impostazioni, con gli
+  // oggetti condivisi della sola organizzazione della richiesta
+  const modelDeprecations = (await findDeprecatingUses({ organizationId: orgActor(req).organizationId })).filter((u) => u.ownerUserId === userId || u.userId === userId).length;
 
   res.json(
     GetDashboardStatsResponse.parse({

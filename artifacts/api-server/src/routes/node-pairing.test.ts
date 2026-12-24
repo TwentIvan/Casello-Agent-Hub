@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { apiTokensTable, db, nodePairingsTable, nodesTable, pool, usersTable } from "@workspace/db";
+import { asMember } from "../../test/org-fixtures";
 
 // Abbinamento dei nodi dal browser, sull'app completa (porta 0) con AUTH_DISABLED=true: senza header la richiesta
 // passa come «sessione» di sviluppo (dev@localhost). Le richieste di abbinamento si creano col servizio (le `start`
@@ -114,7 +115,7 @@ describe("abbinamento dei nodi", () => {
       expect(res.json).toMatchObject({ deviceName: "MacBook di Ivan", version: "0.3.0", requestIp: "203.0.113.0/24" });
       expect(typeof res.json.createdAt).toBe("string");
     }
-    const { token } = await createApiToken(await devUserId(), "Script", 30, ["api:write"]);
+    const { token } = await createApiToken(await asMember(await devUserId()), "Script", 30, ["api:write"]);
     const res = await api("GET", `/account/node-pairings/${p.userCode}`, { token });
     expect(res.status).toBe(403);
     expect((await api("GET", "/account/node-pairings/ZZZZ-ZZZZ")).status).toBe(404);

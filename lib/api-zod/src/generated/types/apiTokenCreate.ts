@@ -20,4 +20,9 @@ export interface ApiTokenCreate {
   expiresInDays: number;
   /** Almeno uno, senza ripetizioni; se omesso vale solo mcp */
   scopes?: ApiTokenScope[];
+  /**
+     * App dell'organizzazione attiva a cui legare il token; obbligatoria con l'ambito runs (altrimenti 400), non ammessa senza
+     * @nullable
+     */
+  appId?: number | null;
 }

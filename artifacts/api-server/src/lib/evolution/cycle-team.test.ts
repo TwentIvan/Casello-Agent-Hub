@@ -52,6 +52,7 @@ import {
   syncTeamRounds,
   type CycleInput,
 } from "./service";
+import { createOrgWithMember } from "../../../test/org-fixtures";
 
 // Squadra del ciclo (3c, spec §15.8), PGlite senza rete: creazione della squadra al primo giro con voci, messaggio «Implementa»,
 // PLAN approvato dal ciclo, giro che segue il lavoro (prova, rifiuto con nota, produzione, abbandono, scadenza), tetto del ciclo,
@@ -59,6 +60,7 @@ import {
 
 const savedKey = process.env["CASELLO_SECRET_KEY"];
 let userId: number;
+let orgId: number;
 let modelId: number;
 let appId: number;
 let templateId: number;
@@ -160,6 +162,7 @@ beforeEach(async () => {
   await pool.query("TRUNCATE apps, ai_accounts, github_installations, users, team_templates RESTART IDENTITY CASCADE");
   const [u] = await db.insert(usersTable).values({ email: "ivan@example.com", name: "Ivan" }).returning();
   userId = u!.id;
+  orgId = (await createOrgWithMember("admin", { userId })).organizationId;
   await db.insert(githubInstallationsTable).values({ userId, installationId: 11, accountLogin: "ivan", accountType: "User", repositorySelection: "all" });
   const [account] = await db
     .insert(aiAccountsTable)
@@ -172,20 +175,20 @@ beforeEach(async () => {
   modelId = model!.id;
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "Botcave", slug: "botcave", baseUrl: "http://localhost:1", sourceType: "github", sourceRepo: "ivan/botcave", sourceBranch: "main", sourceInstallationId: 11 })
+    .values({ name: "Botcave", slug: "botcave", baseUrl: "http://localhost:1", sourceType: "github", sourceRepo: "ivan/botcave", sourceBranch: "main", sourceInstallationId: 11, organizationId: orgId })
     .returning();
   appId = app!.id;
   await db.insert(appArchitectureTable).values({ appId, summary: "## Sintesi\nTesto.", repoMap: "src/" });
   const template = await createTemplate(userId, {
     name: "Sviluppo",
     roles: [role(), role({ key: "dev", name: "Sviluppatore", isLead: false, code: "write" })],
-  });
+  }, orgId);
   templateId = template.id;
 });
 
 describe("impostazioni con il modello di squadra", () => {
   it("rifiuta un modello senza un ruolo che scrive codice", async () => {
-    const noCode = await createTemplate(userId, { name: "Solo capo", roles: [role()] });
+    const noCode = await createTemplate(userId, { name: "Solo capo", roles: [role()] }, orgId);
     const err = await rejection(saveCycle(appId, userId, input({ teamTemplateId: noCode.id })));
     expect([err.status, err.message]).toEqual([400, EVOLUTION_MESSAGES.templateNoCode]);
   });

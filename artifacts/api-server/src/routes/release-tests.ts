@@ -1,4 +1,4 @@
-import { Router, type IRouter } from "express";
+import { Router, type IRouter, type Request } from "express";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import {
   GetAppTestRecipeParams,
@@ -17,6 +17,7 @@ import {
   VerifyCollaudoSetupResponse,
 } from "@workspace/api-zod";
 import {
+  teamInstancesTable,
   db,
   pendingActionsTable,
   releaseTestFilesTable,
@@ -35,6 +36,9 @@ import { rejectReleaseForTest } from "../lib/teams/release";
 import { parseRequest } from "../middlewares/error-handler";
 import { consumeTestRelight } from "../middlewares/rate-limit";
 import { toNumberOrNull } from "./serializers";
+import { orgScope } from "../lib/org/scope";
+import { guarded as orgGuard } from "../lib/org/route-guards";
+import { done, failed, serve, type CatalogCtx, type CatalogResult } from "../lib/org/catalog-service";
 
 // Collaudo dei lavori prima di «Porta in produzione»: esiti, file, «Riaccendi», «Rimanda alla squadra», ricetta di avvio e
 // configurazione. Letture con gli ambiti per metodo; le decisioni e la ricetta non sono dell'agente (AGENT_DENIED_ROUTES).
@@ -103,6 +107,27 @@ async function pendingReleaseItem(test: ReleaseTestRow, userId: number): Promise
   return { ok: true, actionId: work.actionId };
 }
 
+/**
+ * Squadra del lavoro del collaudo del percorso, null se il collaudo non c'è: un collaudo (resoconto, passi, video, link dal vivo)
+ * lo vede chi vede la squadra (chi la guida e l'admin dell'organizzazione, spec organizzazioni §6.2).
+ */
+async function testTeamId(req: Request): Promise<number | null> {
+  const id = Number(req.params["id"]);
+  if (!Number.isSafeInteger(id) || id < 1 || id > 2_147_483_647) return null;
+  const [row] = await db.select({ instanceId: releaseTestsTable.instanceId }).from(releaseTestsTable).where(eq(releaseTestsTable.id, id)).limit(1);
+  return row?.instanceId ?? null;
+}
+
+/** PUT /apps/:id/test-recipe: ricetta di avvio del collaudo scritta dall'utente (versione nuova). */
+export async function updateTestRecipeService(ctx: CatalogCtx): Promise<CatalogResult> {
+  const { id } = parseRequest(UpdateAppTestRecipeParams, ctx.params);
+  const body = parseRequest(UpdateAppTestRecipeBody, ctx.body);
+  const checked = validateRecipe(body.recipe);
+  if (!checked.ok) return failed(400, checked.error);
+  if ((await saveTestRecipe(id, checked.recipe, "user")) === null) return failed(404, MSG.appNotFound);
+  return done(GetAppTestRecipeResponse.parse(await readTestRecipe(id)));
+}
+
 /** Il collaudo è l'ultimo collaudo completo (`full`) del suo lavoro. */
 async function isLatestFull(test: ReleaseTestRow): Promise<boolean> {
   if (test.mode !== "full") return false;
@@ -128,12 +153,15 @@ export function createReleaseTestsRouter(): IRouter {
       ...(workId !== undefined ? [eq(releaseTestsTable.workId, workId)] : []),
       ...(appId !== undefined ? [eq(releaseTestsTable.appId, appId)] : []),
     ];
-    const rows = await db.select().from(releaseTestsTable).where(and(...conditions)).orderBy(desc(releaseTestsTable.id)).limit(MAX_LIST);
+    // Solo i collaudi delle squadre che l'attore vede (chi le guida, l'admin dell'organizzazione): un lavoro o un'App di
+    // un'altra organizzazione, o di una squadra di un collega, dà un elenco vuoto
+    const visibleTeams = db.select({ id: teamInstancesTable.id }).from(teamInstancesTable).where(orgScope(req, "team"));
+    const rows = await db.select().from(releaseTestsTable).where(and(...conditions, inArray(releaseTestsTable.instanceId, visibleTeams))).orderBy(desc(releaseTestsTable.id)).limit(MAX_LIST);
     const rejects = await autoRejectsByWork(rows);
     res.json(ListReleaseTestsResponse.parse(rows.map((r) => publicTest(r, rejects.get(r.workId) ?? 0))));
   });
 
-  router.get("/release-tests/:id", async (req, res) => {
+  router.get("/release-tests/:id", orgGuard("team", "view", { resolve: testTeamId }), async (req, res) => {
     const { id } = parseRequest(GetReleaseTestParams, req.params);
     const row = await loadTest(id);
     if (!row) {
@@ -161,7 +189,7 @@ export function createReleaseTestsRouter(): IRouter {
     );
   });
 
-  router.get("/release-tests/:id/files/:fileId", async (req, res) => {
+  router.get("/release-tests/:id/files/:fileId", orgGuard("team", "view", { resolve: testTeamId }), async (req, res) => {
     const { id, fileId } = parseRequest(GetReleaseTestFileParams, req.params);
     const [file] = await db
       .select()
@@ -180,7 +208,7 @@ export function createReleaseTestsRouter(): IRouter {
     res.send(file.content);
   });
 
-  router.post("/release-tests/:id/relight", async (req, res) => {
+  router.post("/release-tests/:id/relight", orgGuard("team", "close", { resolve: testTeamId }), async (req, res) => {
     const { id } = parseRequest(RelightReleaseTestParams, req.params);
     const test = await loadTest(id);
     if (!test) {
@@ -219,7 +247,7 @@ export function createReleaseTestsRouter(): IRouter {
     res.status(202).json(ListReleaseTestsResponseItem.parse(publicTest(created, (await autoRejectsByWork([created])).get(created.workId) ?? 0)));
   });
 
-  router.post("/release-tests/:id/send-back", sessionOnly, async (req, res) => {
+  router.post("/release-tests/:id/send-back", sessionOnly, orgGuard("team", "close", { resolve: testTeamId }), async (req, res) => {
     const { id } = parseRequest(SendBackReleaseTestParams, req.params);
     const test = await loadTest(id);
     if (!test) {
@@ -252,7 +280,7 @@ export function createReleaseTestsRouter(): IRouter {
     res.status(204).end();
   });
 
-  router.get("/apps/:id/test-recipe", async (req, res) => {
+  router.get("/apps/:id/test-recipe", orgGuard("app", "view"), async (req, res) => {
     const { id } = parseRequest(GetAppTestRecipeParams, req.params);
     const view = await readTestRecipe(id);
     if (!view) {
@@ -262,20 +290,7 @@ export function createReleaseTestsRouter(): IRouter {
     res.json(GetAppTestRecipeResponse.parse(view));
   });
 
-  router.put("/apps/:id/test-recipe", async (req, res) => {
-    const { id } = parseRequest(UpdateAppTestRecipeParams, req.params);
-    const body = parseRequest(UpdateAppTestRecipeBody, req.body);
-    const checked = validateRecipe(body.recipe);
-    if (!checked.ok) {
-      res.status(400).json({ error: checked.error });
-      return;
-    }
-    if ((await saveTestRecipe(id, checked.recipe, "user")) === null) {
-      res.status(404).json({ error: MSG.appNotFound });
-      return;
-    }
-    res.json(GetAppTestRecipeResponse.parse(await readTestRecipe(id)));
-  });
+  router.put("/apps/:id/test-recipe", orgGuard("app", "edit"), serve(updateTestRecipeService));
 
   return router;
 }

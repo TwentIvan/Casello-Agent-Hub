@@ -1,5 +1,5 @@
-// Utenti e identità esterne (Google, GitHub): chi entra (isAllowed), a quale utente corrisponde un
-// login (resolveLogin), collegamento e scollegamento di un account GitHub all'utente corrente.
+// Utenti e identità esterne (Google, GitHub): a quale utente corrisponde un login (resolveLogin), collegamento e
+// scollegamento di un account GitHub all'utente corrente. Chi entra lo decide lib/org/membership.ts (`admitLogin`).
 
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db, githubInstallationsTable, userIdentitiesTable, usersTable, type User } from "@workspace/db";
@@ -43,15 +43,16 @@ function providerTakenMessage(provider: IdentityProvider): string {
 
 const ONLY_IDENTITY = "non puoi scollegare l'unico accesso del tuo account";
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-function normalize(email: string): string {
+export function normalize(email: string): string {
   return email.trim().toLowerCase();
 }
 
 /**
- * Unica regola d'accesso: vero se una delle email (verificate) è in ALLOWED_EMAILS. La variabile si
- * legge a ogni chiamata; una lista vuota non fa entrare nessuno.
+ * Vero se una delle email (verificate) è in ALLOWED_EMAILS. La variabile si legge a ogni chiamata; una lista vuota non
+ * ammette nessuno. Non decide più da sola chi entra (lo decide l'appartenenza a un'organizzazione, `canEnter` in
+ * lib/org/membership.ts): serve alla semina degli amministratori della piattaforma e come chiave d'emergenza.
  */
 export function isAllowed(emails: string[]): boolean {
   const allowed = new Set(
@@ -63,8 +64,8 @@ export function isAllowed(emails: string[]): boolean {
   return emails.some((email) => allowed.has(normalize(email)));
 }
 
-/** Email in minuscolo, senza doppioni, la primaria per prima. */
-function candidateEmails(identity: LoginIdentity): string[] {
+/** Email (verificate) di un login in minuscolo, senza doppioni, la primaria per prima. */
+export function candidateEmails(identity: LoginIdentity): string[] {
   return [...new Set([identity.primaryEmail, ...identity.emails].map(normalize).filter(Boolean))];
 }
 
@@ -113,56 +114,62 @@ async function insertUserOnce(tx: Tx, email: string, name: string | null, pictur
  * primaria. Aggiorna lastLoginAt (e nome/foto se il provider li fornisce). Tutto in una transazione.
  */
 export async function resolveLogin(identity: LoginIdentity): Promise<User> {
-  return db.transaction(async (tx) => {
-    const [known] = await tx
-      .select({ userId: userIdentitiesTable.userId })
-      .from(userIdentitiesTable)
+  return db.transaction((tx) => resolveLoginTx(tx, identity));
+}
+
+/**
+ * Come `resolveLogin`, dentro una transazione data: chi decide l'ingresso (`admitLogin` in lib/org/membership.ts) la annulla
+ * se l'utente non può entrare, così un login rifiutato non lascia utenti né identità.
+ */
+export async function resolveLoginTx(tx: Tx, identity: LoginIdentity): Promise<User> {
+  const [known] = await tx
+    .select({ userId: userIdentitiesTable.userId })
+    .from(userIdentitiesTable)
+    .where(
+      and(
+        eq(userIdentitiesTable.provider, identity.provider),
+        eq(userIdentitiesTable.providerUserId, identity.providerUserId),
+      ),
+    );
+
+  let userId: number;
+  if (known) {
+    userId = known.userId;
+    // L'account può aver cambiato login o email primaria dall'ultima volta
+    await tx
+      .update(userIdentitiesTable)
+      .set({ username: identity.username, email: normalize(identity.primaryEmail) })
       .where(
         and(
           eq(userIdentitiesTable.provider, identity.provider),
           eq(userIdentitiesTable.providerUserId, identity.providerUserId),
         ),
       );
-
-    let userId: number;
-    if (known) {
-      userId = known.userId;
-      // L'account può aver cambiato login o email primaria dall'ultima volta
-      await tx
-        .update(userIdentitiesTable)
-        .set({ username: identity.username, email: normalize(identity.primaryEmail) })
-        .where(
-          and(
-            eq(userIdentitiesTable.provider, identity.provider),
-            eq(userIdentitiesTable.providerUserId, identity.providerUserId),
-          ),
-        );
+  } else {
+    const emails = candidateEmails(identity);
+    const matches = await tx
+      .select({ id: usersTable.id, email: usersTable.email })
+      .from(usersTable)
+      .where(inArray(usersTable.email, emails));
+    const match = emails.map((email) => matches.find((u) => u.email === email)).find(Boolean);
+    if (match) {
+      userId = match.id;
     } else {
-      const emails = candidateEmails(identity);
-      const matches = await tx
-        .select({ id: usersTable.id, email: usersTable.email })
-        .from(usersTable)
-        .where(inArray(usersTable.email, emails));
-      const match = emails.map((email) => matches.find((u) => u.email === email)).find(Boolean);
-      if (match) {
-        userId = match.id;
-      } else {
-        userId = await insertUserOnce(tx, normalize(identity.primaryEmail), identity.name, identity.picture);
-      }
-      await insertIdentity(tx, userId, identity);
+      userId = await insertUserOnce(tx, normalize(identity.primaryEmail), identity.name, identity.picture);
     }
+    await insertIdentity(tx, userId, identity);
+  }
 
-    const [user] = await tx
-      .update(usersTable)
-      .set({
-        lastLoginAt: new Date(),
-        name: identity.name ?? sql`${usersTable.name}`,
-        picture: identity.picture ?? sql`${usersTable.picture}`,
-      })
-      .where(eq(usersTable.id, userId))
-      .returning();
-    return user!;
-  });
+  const [user] = await tx
+    .update(usersTable)
+    .set({
+      lastLoginAt: new Date(),
+      name: identity.name ?? sql`${usersTable.name}`,
+      picture: identity.picture ?? sql`${usersTable.picture}`,
+    })
+    .where(eq(usersTable.id, userId))
+    .returning();
+  return user!;
 }
 
 /**

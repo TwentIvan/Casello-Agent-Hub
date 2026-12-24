@@ -2,9 +2,11 @@
 // con la domanda già scritta. Nessun effetto sul server e nessuna chiamata tra modelli: il clic apre il pannello
 // dell'altro personaggio sull'argomento.
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { ChatCompletionFunctionTool } from "openai/resources/chat/completions";
-import { db, appsTable, teamInstancesTable } from "@workspace/db";
+import { db, appsTable } from "@workspace/db";
+import { actorFromContext, type OrgContext } from "../org/context";
+import { checkOrgObject } from "../org/check";
 import { recordProposal } from "./proposals";
 import { subjectsOf } from "./registry";
 import { toolFail, toolOk, type Character, type TurnContext } from "./types";
@@ -53,15 +55,19 @@ function positiveId(value: string | null): number | null {
   return Number.isSafeInteger(n) && n <= 2_147_483_647 ? n : null;
 }
 
-async function resolveExtra(subject: "plan" | "team", subjectId: string | null): Promise<boolean> {
+/** Piano di un'App dell'organizzazione o squadra che l'utente vede lì; di un'altra organizzazione → non trovato. */
+async function resolveExtra(subject: "plan" | "team", subjectId: string | null, org: OrgContext): Promise<boolean> {
   const id = positiveId(subjectId);
   if (id === null) return false;
   if (subject === "plan") {
-    const [app] = await db.select({ id: appsTable.id }).from(appsTable).where(eq(appsTable.id, id)).limit(1);
+    const [app] = await db
+      .select({ id: appsTable.id })
+      .from(appsTable)
+      .where(and(eq(appsTable.id, id), eq(appsTable.organizationId, org.organizationId)))
+      .limit(1);
     return !!app;
   }
-  const [team] = await db.select({ id: teamInstancesTable.id }).from(teamInstancesTable).where(eq(teamInstancesTable.id, id)).limit(1);
-  return !!team;
+  return (await checkOrgObject(actorFromContext(org, "session"), "team", id, "view")).ok;
 }
 
 function parseArgs(args: unknown): { argomento: string; oggetto: string | null; domanda: string } | null {
@@ -96,8 +102,8 @@ export async function runHandoff(character: Character, args: unknown, ctx: TurnC
     const handler = subjectsOf(to).find((h) => h.type === a.argomento);
     if (!extra && !handler) return toolFail(HANDOFF_MESSAGES.unknownSubject(a.argomento));
     const found = extra
-      ? await resolveExtra(a.argomento as "plan" | "team", a.oggetto)
-      : (await handler!.resolve(ctx.userId, a.oggetto)) !== null;
+      ? await resolveExtra(a.argomento as "plan" | "team", a.oggetto, ctx.org)
+      : (await handler!.resolve(ctx.org, a.oggetto)) !== null;
     if (!found) return toolFail(HANDOFF_MESSAGES.subjectNotFound);
     const payload = { to, subjectType: a.argomento, subjectId: a.oggetto, question };
     const r = await recordProposal(ctx, "handoff", payload, "", null);

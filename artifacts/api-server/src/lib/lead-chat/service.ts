@@ -1,6 +1,6 @@
 // Chat con il Responsabile di prodotto di un'App (agente `general`; senza App indicata quella di Botcave, `casello`): ogni
 // messaggio è una run del Responsabile con la cronologia recente nell'input. Le risposte non si copiano: si leggono dalle run.
-// Una conversazione è di un utente e di un'App (`app_id` null = `casello`, righe nate prima della colonna).
+// Una conversazione è di un utente e di un'App (`app_id` null: righe nate prima della colonna, dell'App del loro agente).
 // Log: solo id e conteggi, mai testi.
 
 import {
@@ -101,11 +101,15 @@ async function appById(appId: number): Promise<App | null> {
   return app ?? null;
 }
 
-/** App di una conversazione: la sua colonna, o `casello` per le righe senza (null se `casello` non c'è). */
+/**
+ * App di una conversazione: la sua colonna o, per le righe senza (nate prima della colonna), l'App del suo Responsabile
+ * (`agent_id`). Mai uno slug cercato in tutto Botcave: l'App resta quella della conversazione, la cui organizzazione si
+ * controlla nella route (`guarded`).
+ */
 async function conversationAppId(conv: LeadConversation): Promise<number | null> {
   if (conv.appId !== null) return conv.appId;
-  const [app] = await db.select({ id: appsTable.id }).from(appsTable).where(eq(appsTable.slug, DEFAULT_LEAD_APP_SLUG)).limit(1);
-  return app?.id ?? null;
+  const [agent] = await db.select({ appId: agentsTable.appId }).from(agentsTable).where(eq(agentsTable.id, conv.agentId)).limit(1);
+  return agent?.appId ?? null;
 }
 
 /** Testi fissi col nome del Responsabile dell'App (quelli storici con Barbara solo per `casello`). */
@@ -172,7 +176,7 @@ export async function createLeadConversation(userId: number, appId: number): Pro
   const [row] = await db
     .select({ n: count() })
     .from(leadConversationsTable)
-    .where(and(eq(leadConversationsTable.userId, userId), isNull(leadConversationsTable.archivedAt), await appCondition(appId)));
+    .where(and(eq(leadConversationsTable.userId, userId), isNull(leadConversationsTable.archivedAt), appCondition(appId)));
   if (Number(row?.n ?? 0) >= LEAD_CONVERSATIONS_MAX) throw new LeadChatError(409, LEAD_CHAT_MESSAGES.tooManyConversations);
   const [conv] = await db.insert(leadConversationsTable).values({ userId, agentId: a.agentId, appId }).returning();
   return conv!;
@@ -208,18 +212,17 @@ async function runsOf(conversationIds: number[]): Promise<{ conversationId: numb
     .where(inArray(leadMessagesTable.conversationId, conversationIds));
 }
 
-/** Conversazioni dell'App: per `casello` anche quelle senza App (nate prima della colonna). */
-async function appCondition(appId: number): Promise<SQL | undefined> {
-  const app = await appById(appId);
-  const byApp = eq(leadConversationsTable.appId, appId);
-  return app?.slug === DEFAULT_LEAD_APP_SLUG ? or(byApp, isNull(leadConversationsTable.appId)) : byApp;
+/** Conversazioni dell'App: anche quelle senza App (nate prima della colonna) il cui Responsabile è un agente dell'App. */
+export function appCondition(appId: number): SQL {
+  const agentsOfApp = db.select({ id: agentsTable.id }).from(agentsTable).where(eq(agentsTable.appId, appId));
+  return or(eq(leadConversationsTable.appId, appId), and(isNull(leadConversationsTable.appId), inArray(leadConversationsTable.agentId, agentsOfApp)))!;
 }
 
 export async function listLeadConversations(userId: number, appId: number): Promise<LeadConversationSummary[]> {
   const convs = await db
     .select()
     .from(leadConversationsTable)
-    .where(and(eq(leadConversationsTable.userId, userId), isNull(leadConversationsTable.archivedAt), await appCondition(appId)))
+    .where(and(eq(leadConversationsTable.userId, userId), isNull(leadConversationsTable.archivedAt), appCondition(appId)))
     .orderBy(desc(leadConversationsTable.updatedAt), desc(leadConversationsTable.id))
     .limit(LEAD_CONVERSATIONS_MAX);
   const byConv = new Map<number, Run[]>();
@@ -309,7 +312,7 @@ export async function sendLeadMessage(
       .orderBy(desc(leadMessagesTable.id))
       .limit(1);
     if (lastNow?.status && OPEN_STATUSES.has(lastNow.status)) throw new LeadChatError(409, msgs.busy);
-    const created = await createQueuedRun({ agent, input: runInput, tx });
+    const created = await createQueuedRun({ agent, input: runInput, startedByUserId: userId, tx });
     if (!created.ok) return null;
     const [message] = await tx
       .insert(leadMessagesTable)

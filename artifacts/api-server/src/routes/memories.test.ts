@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { db, pool, usersTable } from "@workspace/db";
 import { addHistory } from "../lib/memory/history";
+import { asMember } from "../../test/org-fixtures";
 
 // Route delle memorie dei personaggi (appunti e storico) senza login (AUTH_DISABLED=true)
 
@@ -135,7 +136,7 @@ describe("storico", () => {
 describe("scritture solo con il login", () => {
   it("con un token personale le scritture sono 403, le GET restano ammesse", async () => {
     const { createApiToken } = await import("../lib/api-tokens");
-    const { token } = await createApiToken(userId, "t", 30, ["api:read", "api:write"]);
+    const { token } = await createApiToken(await asMember(userId), "t", 30, ["api:read", "api:write"]);
     const note = await api("POST", "/memories/notes", { character: "lucius", content: "x" });
     expect(note.status).toBe(201);
     await addHistory(entry(userId, "lucius", 1, "Voce"));

@@ -16,8 +16,10 @@ export async function sendChatMessageWithAttachments<M>(
   mode: ChatSendMode,
   attachmentIds: number[],
   start: (attachmentIds: number[]) => Promise<M>,
+  /** Organizzazione da cui è scritto il messaggio (per il messaggio in coda delle chat con `hasOrganization`). */
+  organizationId: number | null = null,
 ): Promise<ChatSendOutcome<M>> {
-  if (attachmentIds.length === 0) return sendChatMessage(spec, conversationId, content, page, mode, () => start([]));
+  if (attachmentIds.length === 0) return sendChatMessage(spec, conversationId, content, page, mode, () => start([]), organizationId);
   try {
     return { kind: "started", message: await start(attachmentIds) };
   } catch (err) {

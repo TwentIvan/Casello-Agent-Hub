@@ -34,7 +34,9 @@ export type SaveAsTemplateInput = {
 
 export async function saveInstanceAsTemplate(userId: number, instanceId: number, input: SaveAsTemplateInput): Promise<TemplateView> {
   const [instance] = await db.select().from(teamInstancesTable).where(eq(teamInstancesTable.id, instanceId)).limit(1);
-  if (!instance) throw new InstanceError(404, INSTANCE_MESSAGES.notFound);
+  // Una squadra senza organizzazione (prima dello script -post) è invisibile: il modello nasce nell'organizzazione della squadra
+  if (!instance || instance.organizationId === null) throw new InstanceError(404, INSTANCE_MESSAGES.notFound);
+  const organizationId = instance.organizationId;
 
   const name = input.name?.trim() ?? "";
   if (input.mode === "new" && name.length === 0) throw new TeamRuleError(SAVE_AS_TEMPLATE_MESSAGES.nameRequired);
@@ -44,6 +46,8 @@ export async function saveInstanceAsTemplate(userId: number, instanceId: number,
   if (input.mode === "new_version") {
     if (instance.templateId === null) throw new InstanceError(409, SAVE_AS_TEMPLATE_MESSAGES.noTemplate);
     const row = await getTemplateRow(instance.templateId);
+    // Il modello d'origine è di un'altra organizzazione: per questa squadra non esiste
+    if (row.organizationId !== organizationId) throw new InstanceError(409, SAVE_AS_TEMPLATE_MESSAGES.noTemplate);
     if (row.archived) throw new TemplateError(409, TEMPLATE_MESSAGES.archived);
     target = { id: row.id, name: row.name, description: row.description, previous: await getTemplateVersion(row.id, row.version) };
   }
@@ -63,7 +67,10 @@ export async function saveInstanceAsTemplate(userId: number, instanceId: number,
     newCodes.add(code);
   }
   if (newCodes.size > 0) {
-    const taken = await db.select({ code: skillsTable.code }).from(skillsTable).where(inArray(skillsTable.code, [...newCodes]));
+    const taken = await db
+      .select({ code: skillsTable.code })
+      .from(skillsTable)
+      .where(and(inArray(skillsTable.code, [...newCodes]), eq(skillsTable.organizationId, organizationId)));
     if (taken.length > 0) throw new SkillError(409, SKILL_MESSAGES.duplicateCode);
   }
   const newCodeOf = new Map(promote.map((p) => [p.localCode, p.code]));
@@ -82,6 +89,7 @@ export async function saveInstanceAsTemplate(userId: number, instanceId: number,
     mode: "template",
     userId,
     previous: target?.previous ?? null,
+    organizationId,
   });
   for (const role of roles) {
     if (role.runsOn !== "cloud") continue;
@@ -98,7 +106,7 @@ export async function saveInstanceAsTemplate(userId: number, instanceId: number,
   const id = await db.transaction(async (tx) => {
     for (const { localCode, code } of promote) {
       const skill = localByCode.get(localCode)!;
-      await createSkill({ code, name: skill.name, kind: skill.kind, content: skill.content, toolHints: skill.toolHints }, tx);
+      await createSkill({ code, name: skill.name, kind: skill.kind, content: skill.content, toolHints: skill.toolHints }, organizationId, tx);
     }
     if (target) {
       const version = await appendTemplateVersionUnchecked(target.id, templateInput, tx);
@@ -121,7 +129,7 @@ export async function saveInstanceAsTemplate(userId: number, instanceId: number,
         .where(eq(teamInstancesTable.id, instanceId));
       return target.id;
     }
-    return insertTemplateUnchecked(templateInput, tx);
+    return insertTemplateUnchecked(templateInput, organizationId, tx);
   });
   return getTemplate(id);
 }

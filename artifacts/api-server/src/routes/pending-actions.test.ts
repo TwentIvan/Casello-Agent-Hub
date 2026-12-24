@@ -8,6 +8,7 @@ import type { TokenScope } from "../lib/api-tokens";
 import { enqueueAction, enqueueProposal } from "../lib/actions/queue";
 import { startFakeMcp, type FakeMcp } from "../../test/fake-mcp";
 import { allowTestLoopback } from "../../test/fake-provider";
+import { asMember, devOrganizationId } from "../../test/org-fixtures";
 
 // Route della coda delle azioni sull'app completa (porta 0), con AUTH_DISABLED=true: senza header la
 // richiesta è l'utente di sviluppo (dev@localhost); con un token vale solo il token. Gli utenti non si
@@ -45,7 +46,7 @@ async function api(method: string, path: string, opts: { token?: string; body?: 
   return { status: res.status, text, json: text ? JSON.parse(text) : undefined };
 }
 
-const tokenWith = async (scopes: TokenScope[]) => (await createApiToken(userId, "Script", 30, scopes)).token;
+const tokenWith = async (scopes: TokenScope[]) => (await createApiToken(await asMember(userId), "Script", 30, scopes)).token;
 
 async function enqueue(args: Record<string, unknown> = { id: "42", password: "segreta-123" }) {
   const out = await enqueueAction({ userId, appId, agentId: null, runId: null, tool, args, recipient: "Rosa", summary: "Cambia la password di Rosa" });
@@ -90,7 +91,7 @@ beforeEach(async () => {
       baseUrl: "http://mister.example",
       mcpUrl: mcp.url,
       serviceAuth: { header: "X-Service-Key", scheme: null },
-      serviceSecretEnc: encryptSecret("segreto-servizio"),
+      serviceSecretEnc: encryptSecret("segreto-servizio"), organizationId: await devOrganizationId()
     })
     .returning();
   appId = app!.id;

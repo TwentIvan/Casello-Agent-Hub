@@ -30,11 +30,14 @@ import {
   sendLeadMessage,
 } from "../lib/lead-chat/service";
 import { parseRequest } from "../middlewares/error-handler";
+import { guarded as orgGuard } from "../lib/org/route-guards";
 
 // Chat con il Responsabile di prodotto di un'App (scheda «Responsabile» del pannello). `?app=<slug>` sceglie l'App
 // (senza: `casello`); il pannello incorporato (`embed`) raggiunge solo l'App ospite del suo client, le altre → 404
 // «App non trovata» (`requireHostApp`). Dati dell'utente (per gli altri 404); una conversazione di un'altra App → 404.
-// Con un token personale valgono gli ambiti per metodo; i token d'ambito `agent` o `runs` non la usano: 403.
+// Con un token personale valgono gli ambiti per metodo; i token d'ambito `agent` o `runs` non la usano: 403. L'App deve
+// essere dell'organizzazione della richiesta (`requireHostApp`, `guarded` sulle conversazioni); le run dei messaggi
+// portano l'organizzazione dell'App e l'utente che scrive.
 
 /** Esegue la richiesta e traduce `LeadChatError` e `HttpError` nel loro stato HTTP. */
 async function handle(res: Response, action: () => Promise<void>): Promise<void> {
@@ -51,6 +54,23 @@ function deniedToken(req: Request): boolean {
   if (auth?.kind !== "token") return false;
   return auth.scopes.some((s) => s === "agent" || s === "runs");
 }
+
+/**
+ * App della conversazione dell'utente dal percorso, per `guarded`: l'App deve essere dell'organizzazione della richiesta
+ * (spec organizzazioni §6.2), altrimenti 404 come una conversazione che non c'è. Conversazione altrui o inesistente → null (404).
+ */
+async function conversationApp(req: Request): Promise<number | null> {
+  const id = Number(req.params["id"]);
+  if (!Number.isSafeInteger(id) || id < 1 || id > 2_147_483_647 || req.userId === undefined) return null;
+  try {
+    return await leadConversationAppId(req.userId, id);
+  } catch (err) {
+    if (err instanceof LeadChatError) return null;
+    throw err;
+  }
+}
+
+const conversationGuard = () => orgGuard("app", "view", { resolve: conversationApp });
 
 /** La conversazione è dell'utente e dell'App richiesta, altrimenti 404. */
 async function requireConversationOfApp(userId: number, id: number, appId: number): Promise<void> {
@@ -94,7 +114,7 @@ export function createLeadChatRouter(): IRouter {
     });
   });
 
-  router.get("/lead-conversations/:id", async (req, res) => {
+  router.get("/lead-conversations/:id", conversationGuard(), async (req, res) => {
     const { id } = parseRequest(GetLeadConversationParams, req.params);
     const { app: slug } = parseRequest(GetLeadConversationQueryParams, req.query);
     await handle(res, async () => {
@@ -104,7 +124,7 @@ export function createLeadChatRouter(): IRouter {
     });
   });
 
-  router.delete("/lead-conversations/:id", async (req, res) => {
+  router.delete("/lead-conversations/:id", conversationGuard(), async (req, res) => {
     const { id } = parseRequest(DeleteLeadConversationParams, req.params);
     const { app: slug } = parseRequest(DeleteLeadConversationQueryParams, req.query);
     await handle(res, async () => {
@@ -115,7 +135,7 @@ export function createLeadChatRouter(): IRouter {
     });
   });
 
-  router.post("/lead-conversations/:id/messages", async (req, res) => {
+  router.post("/lead-conversations/:id/messages", conversationGuard(), async (req, res) => {
     const { id } = parseRequest(SendLeadMessageParams, req.params);
     const { app: slug } = parseRequest(SendLeadMessageQueryParams, req.query);
     const body = parseRequest(SendLeadMessageBody, req.body);

@@ -539,7 +539,8 @@ function runToolDeps(
         );
       }
       if (tool.name === ARCHITECTURE_TOOL_NAME) {
-        return handleReadArchitecture(ctx.app, args, { onlyOwnApp: Boolean(ctx.bugReport) });
+        // Lo slug solo nell'organizzazione della run (copia scritta alla creazione)
+        return handleReadArchitecture(ctx.app, args, { organizationId: ctx.run.organizationId, onlyOwnApp: Boolean(ctx.bugReport) });
       }
       if (isTriageToolName(tool.name) && ctx.bugReport) return handleTriageTool(ctx.run, ctx.bugReport, tool.name, args);
       return handleEscalation(ctx.run, ctx.agent, args);

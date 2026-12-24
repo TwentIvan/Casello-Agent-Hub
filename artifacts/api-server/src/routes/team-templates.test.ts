@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { db, pool, aiAccountsTable, aiModelsTable, usersTable } from "@workspace/db";
 import { encryptSecret } from "../lib/secrets";
+import { asMember } from "../../test/org-fixtures";
 
 // Route dei modelli di squadra sull'app completa senza login (AUTH_DISABLED=true)
 
@@ -133,8 +134,8 @@ describe("route dei modelli di squadra", () => {
   });
 
   it("con un token: GET con api:read, scrittura solo con api:write", async () => {
-    const rt = (await createApiToken(userId, "lettura", 30, ["api:read"])).token;
-    const wt = (await createApiToken(userId, "scrittura", 30, ["api:write"])).token;
+    const rt = (await createApiToken(await asMember(userId), "lettura", 30, ["api:read"])).token;
+    const wt = (await createApiToken(await asMember(userId), "scrittura", 30, ["api:write"])).token;
     expect((await api("GET", "/team-templates", undefined, rt)).status).toBe(200);
     expect((await api("POST", "/team-templates", { name: "T", roles: [role()] }, rt)).status).toBe(403);
     expect((await api("POST", "/team-templates", { name: "T", roles: [role()] }, wt)).status).toBe(201);

@@ -17,6 +17,7 @@ import { beginTurnProgress, endTurnProgress, startStep } from "../lib/turn-progr
 import { allowTestLoopback, startFakeProvider, type FakeProvider } from "../../test/fake-provider";
 import { registerSubject } from "../lib/characters/registry";
 import { toolOk, type SubjectHandler } from "../lib/characters/types";
+import { asMember } from "../../test/org-fixtures";
 
 // Route delle conversazioni dei personaggi su un'app Express vera senza login (AUTH_DISABLED=true). I turni girano
 // in background: afterEach li attende. Il limite è di 10 messaggi/min per utente e personaggio: il test del 429 viene per ultimo.
@@ -322,8 +323,8 @@ describe("messaggi", () => {
 describe("schede e ambiti del token", () => {
   it("token_scopes: api:read solo GET; api:write anche la decisione", async () => {
     const { createApiToken } = await import("../lib/api-tokens");
-    const read = (await createApiToken(userId, "r", 30, ["api:read"])).token;
-    const write = (await createApiToken(userId, "w", 30, ["api:write"])).token;
+    const read = (await createApiToken(await asMember(userId), "r", 30, ["api:read"])).token;
+    const write = (await createApiToken(await asMember(userId), "w", 30, ["api:write"])).token;
     const { id } = await createConv();
     expect((await api("GET", "/character-conversations?character=lucius", undefined, read)).status).toBe(200);
     expect((await api("GET", `/character-conversations/${id}`, undefined, read)).status).toBe(200);
@@ -537,8 +538,8 @@ describe("Ferma e Accoda", () => {
 
   it("token api:read: stop e DELETE della coda → 403; api:write → ammessi", async () => {
     const { createApiToken } = await import("../lib/api-tokens");
-    const read = (await createApiToken(userId, "r", 30, ["api:read"])).token;
-    const write = (await createApiToken(userId, "w", 30, ["api:write"])).token;
+    const read = (await createApiToken(await asMember(userId), "r", 30, ["api:read"])).token;
+    const write = (await createApiToken(await asMember(userId), "w", 30, ["api:write"])).token;
     const { id } = await createConv();
     expect((await api("POST", `/character-conversations/${id}/stop`, undefined, read)).status).toBe(403);
     expect((await api("DELETE", `/character-conversations/${id}/queued`, undefined, read)).status).toBe(403);

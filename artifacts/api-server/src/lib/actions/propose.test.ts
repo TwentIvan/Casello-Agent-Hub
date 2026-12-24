@@ -24,6 +24,7 @@ import { PROPOSAL_MESSAGES } from "./proposal";
 import { loadProposalSteps } from "./proposal-exec";
 import { toProposalView } from "./proposal-view";
 import { previewExclusion } from "../teams/centralino";
+import { createOrg } from "../../../test/org-fixtures";
 
 const saved = process.env["CASELLO_SECRET_KEY"];
 
@@ -66,7 +67,7 @@ beforeEach(async () => {
   await pool.query("TRUNCATE apps, users RESTART IDENTITY CASCADE");
   const [u] = await db.insert(usersTable).values({ email: "a@example.com", name: "A" }).returning();
   userId = u!.id;
-  [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example" }).returning();
+  [app] = await db.insert(appsTable).values({ organizationId: await createOrg(), name: "Mister", slug: "mister", baseUrl: "http://mister.example" }).returning();
   [agent] = await db.insert(agentsTable).values({ appId: app.id, name: "Resp", role: "general", status: "active" }).returning();
   [run] = await db.insert(runsTable).values({ agentId: agent.id, input: "x" }).returning();
   tools = [
@@ -277,7 +278,7 @@ describe("handlePropose", () => {
     const steps = (await loadProposalSteps([row!.id])).get(row!.id)!;
     const view = toProposalView(row!, steps, new Map());
     expect(view!.steps[1]!.refs).toEqual([{ param: "token", step: "p1", field: ["id"] }]);
-    expect(await previewExclusion(userId, row!.number, ["p1"])).toEqual({ excluded: ["p1"], skipped: ["p2"] });
+    expect(await previewExclusion({ userId, organizationId: app.organizationId!, role: "admin", channel: "token" }, row!.number, ["p1"])).toEqual({ excluded: ["p1"], skipped: ["p2"] });
   });
 
   it("voce vecchia senza refs salvati: i riferimenti si ricalcolano dagli argomenti pubblici", async () => {
@@ -289,7 +290,7 @@ describe("handlePropose", () => {
     const [again] = await db.select().from(pendingActionsTable);
     const steps = (await loadProposalSteps([row!.id])).get(row!.id)!;
     expect(toProposalView(again!, steps, new Map())!.steps[1]!.refs).toEqual([{ param: "projectId", step: "p1", field: ["id"] }]);
-    expect(await previewExclusion(userId, row!.number, ["p1"])).toEqual({ excluded: ["p1"], skipped: ["p2"] });
+    expect(await previewExclusion({ userId, organizationId: app.organizationId!, role: "admin", channel: "token" }, row!.number, ["p1"])).toEqual({ excluded: ["p1"], skipped: ["p2"] });
   });
 
   it("seconda proposta nella stessa run con la prima pending", async () => {

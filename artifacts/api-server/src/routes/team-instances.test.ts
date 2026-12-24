@@ -3,6 +3,8 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { db, pool, aiAccountsTable, aiModelsTable, appsTable, usersTable } from "@workspace/db";
 import { encryptSecret } from "../lib/secrets";
+import { asMember, devOrganizationId } from "../../test/org-fixtures";
+import { ORG_MESSAGES } from "../lib/org/messages";
 
 // Route delle squadre (istanze) sull'app completa senza login (AUTH_DISABLED=true)
 
@@ -76,7 +78,7 @@ beforeEach(async () => {
     .returning();
   const [model] = await db.insert(aiModelsTable).values({ accountId: account!.id, modelId: "m1", displayName: "M1" }).returning();
   modelId = model!.id;
-  const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "https://a.example.com" }).returning();
+  const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "https://a.example.com", organizationId: await devOrganizationId() }).returning();
   appId = app!.id;
 });
 
@@ -240,8 +242,8 @@ describe("route delle squadre", () => {
   });
 
   it("con un token: GET con api:read, scrittura solo con api:write", async () => {
-    const rt = (await createApiToken(userId, "lettura", 30, ["api:read"])).token;
-    const wt = (await createApiToken(userId, "scrittura", 30, ["api:write"])).token;
+    const rt = (await createApiToken(await asMember(userId), "lettura", 30, ["api:read"])).token;
+    const wt = (await createApiToken(await asMember(userId), "scrittura", 30, ["api:write"])).token;
     const body = { name: "S", ref: { appId, type: "wi", id: "1" }, roles: [role()] };
     expect((await api("GET", "/team-instances", undefined, rt)).status).toBe(200);
     expect((await api("POST", "/team-instances", body, rt)).status).toBe(403);
@@ -253,7 +255,7 @@ describe("concessione del merge: solo l'utente", () => {
   const DENIED = "il token non ha l'ambito per questa operazione: solo l'utente concede il merge a un ruolo";
   const dev = (over: Record<string, unknown> = {}) => role({ key: "dev", name: "Sviluppo", isLead: false, ...over });
   const body = (roles: unknown[]) => ({ name: "Squadra", roles, localSkills: [] });
-  const agentToken = async () => (await createApiToken(userId, "Agente", 30, ["agent"])).token;
+  const agentToken = async () => (await createApiToken(await asMember(userId), "Agente", 30, ["agent"])).token;
 
   beforeEach(async () => {
     // Un ruolo con il codice vuole l'App collegata a GitHub tramite installazione
@@ -323,15 +325,24 @@ describe("concessione del merge: solo l'utente", () => {
     expect((await api("POST", `/team-instances/${inst.json.id}/updates/apply`, { ids: ["role_changed:dev:code"] })).status).toBe(200);
   });
 
-  it("modelli di squadra: con il token d'agente niente ruolo nuovo che unisce, in creazione e in modifica", async () => {
+  it("modelli di squadra: il token d'agente non li scrive (propone) e non propone un ruolo nuovo che unisce", async () => {
     const token = await agentToken();
-    const created = await api("POST", "/team-templates", { name: "M", roles: [role(), dev({ code: "merge" })] }, token);
+    // Scrittura diretta sui cataloghi: solo l'admin (spec organizzazioni §6.5), anche senza merge
+    const created = await api("POST", "/team-templates", { name: "M", roles: [role(), dev({ code: "write" })] }, token);
     expect(created.status, created.text).toBe(403);
-    expect(created.json.error).toBe(DENIED);
-    const tpl = await api("POST", "/team-templates", { name: "M", roles: [role(), dev({ code: "write" })] }, token);
+    expect(created.json.error).toBe(ORG_MESSAGES.catalogAdminOnly);
+    // Le proposte vanno agli admin (qui l'utente stesso del token)
+    const propose = (method: string, path: string, payload: unknown) =>
+      api("POST", "/catalog-proposals", { method, path, body: payload, summary: "Modello" }, token);
+    const merge = await propose("POST", "/team-templates", { name: "M", roles: [role(), dev({ code: "merge" })] });
+    expect(merge.status, merge.text).toBe(403);
+    expect(merge.json.error).toBe(DENIED);
+    expect((await propose("POST", "/team-templates", { name: "M", roles: [role(), dev({ code: "write" })] })).status).toBe(201);
+    const tpl = await api("POST", "/team-templates", { name: "M", roles: [role(), dev({ code: "write" })] });
     expect(tpl.status, tpl.text).toBe(201);
-    expect((await api("PUT", `/team-templates/${tpl.json.id}`, { name: "M", roles: [role(), dev({ code: "merge" })] }, token)).status).toBe(403);
+    expect((await propose("PUT", `/team-templates/${tpl.json.id}`, { name: "M", roles: [role(), dev({ code: "merge" })] })).status).toBe(403);
     expect((await api("PUT", `/team-templates/${tpl.json.id}`, { name: "M", roles: [role(), dev({ code: "merge" })] })).status).toBe(200);
-    expect((await api("PUT", `/team-templates/${tpl.json.id}`, { name: "M2", roles: [role(), dev({ code: "merge" })] }, token)).status).toBe(200);
+    // Un ruolo che il merge l'aveva già lo tiene anche in una proposta dell'agente
+    expect((await propose("PUT", `/team-templates/${tpl.json.id}`, { name: "M2", roles: [role(), dev({ code: "merge" })] })).status).toBe(201);
   });
 });

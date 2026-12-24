@@ -21,6 +21,9 @@ import type { Executor, SkillKind } from "./skills";
 // crea la versione successiva (le precedenti restano leggibili). Le letture arricchiscono i ruoli con i
 // nomi di strumenti, skill e modelli (`describeRoles`, usata anche dalle istanze).
 
+// Indice del nome unico tra i non archiviati: il vecchio (solo nome, tolto dallo script -post delle organizzazioni) e quello per organizzazione
+const TEMPLATE_NAME_INDEXES = ["team_templates_name_active_unique", "team_templates_org_name_active_unique"];
+
 export const TEMPLATE_MESSAGES = {
   notFound: "modello non trovato",
   versionNotFound: "versione non trovata",
@@ -82,6 +85,11 @@ export type LocalSkillInfo = Map<string, { name: string; kind: SkillKind }>;
 export async function describeRoles(
   roles: TemplateRole[] | InstanceRole[],
   localSkills: LocalSkillInfo = new Map(),
+  /**
+   * Organizzazione del modello o della squadra (obbligatoria): skill (codice unico per organizzazione) e strumenti si leggono
+   * solo lì; uno strumento di un'altra organizzazione compare come eliminato. Senza organizzazione (null) non si trova nulla.
+   */
+  organizationId: number | null,
 ): Promise<RoleView[]> {
   const list: Array<TemplateRole | InstanceRole> = roles;
   const toolIds = [...new Set(list.flatMap((r) => r.tools))];
@@ -94,10 +102,16 @@ export async function describeRoles(
           .select({ tool: appToolsTable, appName: appsTable.name })
           .from(appToolsTable)
           .innerJoin(appsTable, eq(appsTable.id, appToolsTable.appId))
-          .where(inArray(appToolsTable.id, toolIds))
+          .where(and(inArray(appToolsTable.id, toolIds), eq(appsTable.organizationId, organizationId ?? 0)))
       : [];
   const toolById = new Map(tools.map((t) => [t.tool.id, t]));
-  const skills = codes.length > 0 ? await db.select().from(skillsTable).where(inArray(skillsTable.code, codes)) : [];
+  const skills =
+    codes.length > 0
+      ? await db
+          .select()
+          .from(skillsTable)
+          .where(and(inArray(skillsTable.code, codes), eq(skillsTable.organizationId, organizationId ?? 0)))
+      : [];
   const skillByCode = new Map(skills.map((s) => [s.code, s]));
   const models =
     modelIds.length > 0
@@ -166,7 +180,7 @@ async function toView(row: TeamTemplateRow, roles: TemplateRole[], links: RoleLi
     version: row.version,
     archived: row.archived,
     instanceCount: value,
-    roles: await describeRoles(roles),
+    roles: await describeRoles(roles, new Map(), row.organizationId),
     links,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -191,29 +205,32 @@ async function readVersionWithLinks(
   return { roles: TemplateRoleSchema.array().parse(row.manifest), links: readLinks(row.links) };
 }
 
-/** Scrive modello e versione 1 senza validare: chi chiama ha già validato i ruoli (fuori da ogni transazione). */
-export async function insertTemplateUnchecked(input: TemplateInput, executor: Executor = db): Promise<number> {
+/**
+ * Scrive modello e versione 1 nell'organizzazione data senza validare: chi chiama ha già validato i ruoli (fuori da ogni
+ * transazione). Il nome è unico tra i modelli non archiviati dell'organizzazione.
+ */
+export async function insertTemplateUnchecked(input: TemplateInput, organizationId: number, executor: Executor = db): Promise<number> {
   try {
     return await executor.transaction(async (tx) => {
       const [row] = await tx
         .insert(teamTemplatesTable)
-        .values({ name: input.name, description: input.description ?? "" })
+        .values({ name: input.name, description: input.description ?? "", organizationId })
         .returning({ id: teamTemplatesTable.id });
       await tx.insert(teamTemplateVersionsTable).values({ templateId: row!.id, version: 1, manifest: input.roles, links: input.links ?? [] });
       return row!.id;
     });
   } catch (err) {
-    if (isUniqueViolation(err, "team_templates_name_active_unique")) {
+    if (isUniqueViolation(err, TEMPLATE_NAME_INDEXES)) {
       throw new TemplateError(409, TEMPLATE_MESSAGES.duplicateName);
     }
     throw err;
   }
 }
 
-export async function createTemplate(userId: number, input: TemplateInput, executor: Executor = db): Promise<TemplateView> {
-  await validateRoles({ roles: input.roles, mode: "template", userId, previous: null });
+export async function createTemplate(userId: number, input: TemplateInput, organizationId: number, executor: Executor = db): Promise<TemplateView> {
+  await validateRoles({ roles: input.roles, mode: "template", userId, previous: null, organizationId });
   checkLinks(input.roles, input.links ?? []);
-  return getTemplate(await insertTemplateUnchecked(input, executor));
+  return getTemplate(await insertTemplateUnchecked(input, organizationId, executor));
 }
 
 /**
@@ -235,7 +252,7 @@ export async function appendTemplateVersionUnchecked(id: number, input: Template
       return version;
     });
   } catch (err) {
-    if (isUniqueViolation(err, "team_templates_name_active_unique")) {
+    if (isUniqueViolation(err, TEMPLATE_NAME_INDEXES)) {
       throw new TemplateError(409, TEMPLATE_MESSAGES.duplicateName);
     }
     throw err;
@@ -247,7 +264,7 @@ export async function saveTemplate(userId: number, id: number, input: TemplateIn
   const current = await getTemplateRow(id);
   if (current.archived) throw new TemplateError(409, TEMPLATE_MESSAGES.archived);
   const { roles: previous, links: previousLinks } = await readVersionWithLinks(id, current.version);
-  await validateRoles({ roles: input.roles, mode: "template", userId, previous });
+  await validateRoles({ roles: input.roles, mode: "template", userId, previous, organizationId: current.organizationId ?? 0 });
   const links = input.links ?? pruneLinks(input.roles, previousLinks);
   checkLinks(input.roles, links);
   await appendTemplateVersionUnchecked(id, { ...input, links }, executor);
@@ -266,11 +283,11 @@ export async function getTemplate(id: number): Promise<TemplateView> {
   return toView(row, roles, links);
 }
 
-export async function listTemplates({ archived }: { archived: boolean }): Promise<TemplateView[]> {
+export async function listTemplates({ archived, organizationId }: { archived: boolean; organizationId?: number }): Promise<TemplateView[]> {
   const rows = await db
     .select()
     .from(teamTemplatesTable)
-    .where(eq(teamTemplatesTable.archived, archived))
+    .where(and(eq(teamTemplatesTable.archived, archived), organizationId !== undefined ? eq(teamTemplatesTable.organizationId, organizationId) : undefined))
     .orderBy(desc(teamTemplatesTable.createdAt), desc(teamTemplatesTable.id));
   return Promise.all(
     rows.map(async (row) => {

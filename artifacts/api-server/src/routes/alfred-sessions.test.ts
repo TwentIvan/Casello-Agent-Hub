@@ -9,6 +9,7 @@ import { alfredInstructions, buildLiveConfig } from "../lib/alfred/instructions"
 import { ALFRED_TOOL_DECLARATIONS } from "../lib/alfred/tool-declarations";
 import { sweepAlfred } from "../lib/alfred/sessions";
 import { startFakeGemini, type FakeGemini } from "../../test/fake-gemini";
+import { asMember } from "../../test/org-fixtures";
 
 // Sessioni di Alfred sull'app completa senza login (utente dev@localhost). Gemini è finto. Il limite di 10 avvii
 // al minuto è disattivato salvo nella prova che lo verifica.
@@ -303,7 +304,7 @@ describe("POST /alfred/sessions", () => {
     try {
       process.env["ALLOWED_EMAILS"] = "token@example.com";
       const [user] = await db.insert(usersTable).values({ email: "token@example.com", name: "Token" }).returning();
-      const { token } = await createApiToken(user!.id, "Script", 30, ["mcp", "api:write"]);
+      const { token } = await createApiToken(await asMember(user!.id), "Script", 30, ["mcp", "api:write"]);
       expect((await api("POST", "/alfred/sessions", undefined, token)).status).toBe(403);
       expect((await api("POST", "/alfred/sessions/1/usage", { promptTokens: 1, completionTokens: 1 }, token)).status).toBe(403);
     } finally {

@@ -18,6 +18,7 @@ import {
 } from "@workspace/db";
 import { encryptSecret } from "../lib/secrets";
 import { MAX_PENDING_PER_AGENT } from "../lib/run-queue";
+import { createOrg } from "../../test/org-fixtures";
 
 // Webhook in entrata (spec §5) sull'app Express completa (porta 0). Lo scheduler delle run non parte: le run
 // create restano `pending`. Il logger è un pino che scrive in memoria, per verificare che il segreto non finisca
@@ -95,7 +96,7 @@ async function seed(opts: Seed = {}): Promise<{ trigger: AgentTrigger; agentId: 
     .insert(aiModelsTable)
     .values({ accountId: account!.id, modelId: "modello-base", displayName: "Base" })
     .returning();
-  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example" }).returning();
+  const [app] = await db.insert(appsTable).values({ organizationId: await createOrg(), name: "Mister", slug: "mister", baseUrl: "http://mister.example" }).returning();
   const [agent] = await db
     .insert(agentsTable)
     .values({ appId: app!.id, name: "Smistatore", role: "area", status: "active", model: "modello-base", aiModelId: model!.id, ...opts.agent })

@@ -16,6 +16,7 @@ import { recordPhaseResult } from "../architect/phase-record";
 import { PHASE_EXAMPLES } from "../architect/prompts";
 import { PHASES, PHASE_SCHEMAS } from "../architect/schemas";
 import { mcpRouter, type McpRouterOptions } from "./server";
+import { ensureMember } from "../../../test/org-fixtures";
 
 // Server MCP su un'app Express vera (porta 0) con il client MCP dello stesso SDK. GitHub è finto
 // (token di installazione e sha del branch); l'app analizzata espone un OpenAPI su un server locale.
@@ -68,6 +69,8 @@ let tokenId: number;
 let otherToken: string;
 let appId: number;
 let analysisId: number;
+/** Organizzazione dell'utente del token e dell'App analizzata; l'altro utente è in un'altra. */
+let orgId: number;
 
 /** Tutti i testi ricevuti dal server MCP nel test corrente (per cercare segreti). */
 let seen: string[] = [];
@@ -133,6 +136,7 @@ async function newLocalAnalysis(): Promise<number> {
     .insert(analysesTable)
     .values({
       appId,
+      organizationId: orgId,
       model: LOCAL_MODEL,
       aiModelId: null,
       executor: "local",
@@ -197,10 +201,12 @@ beforeEach(async () => {
 
   const [user] = await db.insert(usersTable).values({ email: "ivan@example.com" }).returning();
   userId = user!.id;
+  orgId = await ensureMember(userId);
   const created = await createApiToken(userId, "Mac", 30);
   token = created.token;
   tokenId = created.row.id;
   const [other] = await db.insert(usersTable).values({ email: "altro@example.com" }).returning();
+  await ensureMember(other!.id);
   otherToken = (await createApiToken(other!.id, "Altro", 30)).token;
 
   const [app] = await db
@@ -208,6 +214,7 @@ beforeEach(async () => {
     .values({
       name: "Fanta",
       slug: "fanta-mcp",
+      organizationId: orgId,
       baseUrl: appBase,
       functionalDescription: "Gestione del fantacalcio",
       sourceType: "github",
@@ -469,9 +476,9 @@ describe("strumenti", () => {
     await db.delete(analysesTable).where(eq(analysesTable.id, analysisId));
     const [own] = await db
       .insert(analysesTable)
-      .values({ id: 4242, appId, model: LOCAL_MODEL, aiModelId: null, executor: "local", status: "running", phase: "catalog", sources: { code: "github", openapi: false, description: true }, maxTokens: 1_000_000 })
+      .values({ id: 4242, appId, organizationId: orgId, model: LOCAL_MODEL, aiModelId: null, executor: "local", status: "running", phase: "catalog", sources: { code: "github", openapi: false, description: true }, maxTokens: 1_000_000 })
       .returning();
-    const client = await connect(await startMcp(), otherToken);
+    const client = await connect(await startMcp(), token);
     const res = await call(client, "submit_phase", { analysisId: own!.id, leaseToken: "rubato", phase: "catalog", result: PHASE_EXAMPLES.catalog });
     expect(res.isError).toBe(true);
     expect(res.json).toEqual({ error: "lease scaduta: chiedi di nuovo il compito" });
@@ -530,6 +537,79 @@ describe("strumenti", () => {
     const [row] = await db.select().from(analysesTable).where(eq(analysesTable.id, analysisId));
     expect(row!.status).toBe("failed");
     expectNoSecrets();
+    await client.close();
+  });
+});
+
+describe("organizzazioni", () => {
+  const NOT_FOUND = { error: "analisi non trovata o non tua" };
+
+  it("un utente di un'altra organizzazione non vede, non prende e non usa le analisi locali: stesso «non trovata» dell'inesistente", async () => {
+    let mcpHits = 0;
+    const mcpServer = http.createServer((_req, res) => {
+      mcpHits += 1;
+      res.writeHead(500);
+      res.end();
+    });
+    servers.push(mcpServer);
+    await db.update(appsTable).set({ mcpUrl: `${await listen(mcpServer)}/mcp` }).where(eq(appsTable.id, appId));
+
+    const botcaveMcp = await startMcp();
+    const intruder = await connect(botcaveMcp, otherToken);
+    expect((await call(intruder, "list_analyses")).json.analyses).toEqual([]);
+    const claim = await call(intruder, "claim_analysis", { analysisId, label: "Mac di B" });
+    expect(claim.isError).toBe(true);
+    expect(claim.json).toEqual(NOT_FOUND);
+    const [untouched] = await db.select().from(analysesTable).where(eq(analysesTable.id, analysisId));
+    expect(untouched!.status).toBe("queued");
+    expect(untouched!.leaseLabel).toBeNull();
+
+    // Il proprietario prende l'analisi; la lease rubata non serve a chi è fuori dall'organizzazione
+    const owner = await connect(await startMcp(), token);
+    const { leaseToken } = (await call(owner, "claim_analysis", { analysisId, label: "Mac di A" })).json;
+    const hitsAfterClaim = mcpHits;
+    const fetches: string[] = [];
+    globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      fetches.push(String(input));
+      return realFetch(input, init);
+    }) as typeof fetch;
+    try {
+      for (const [tool, args] of [
+        ["get_phase_instructions", {}],
+        ["read_openapi", {}],
+        ["read_mcp_tools", {}],
+        ["submit_phase", { phase: "map", result: PHASE_EXAMPLES.map }],
+        ["ping_analysis", {}],
+        ["abandon_analysis", { reason: "rubata" }],
+      ] as const) {
+        const res = await call(intruder, tool, { analysisId, leaseToken, ...args });
+        expect(res.isError, tool).toBe(true);
+        expect(res.json, tool).toEqual(NOT_FOUND);
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    // Nessuna lettura delle sorgenti dell'App di A (OpenAPI, server MCP) per conto di B: solo le richieste del client a /mcp
+    expect(fetches.filter((u) => u !== botcaveMcp)).toEqual([]);
+    expect(fetches.length).toBeGreaterThan(0);
+    expect(mcpHits).toBe(hitsAfterClaim);
+    const [row] = await db.select().from(analysesTable).where(eq(analysesTable.id, analysisId));
+    expect(row!.status).toBe("running");
+    expect(row!.leaseLabel).toBe("Mac di A");
+    expect(await db.select().from(analysisItemsTable).where(eq(analysisItemsTable.analysisId, analysisId))).toEqual([]);
+
+    // Per il proprietario tutto funziona
+    expect((await call(owner, "get_phase_instructions", { analysisId, leaseToken })).isError).toBe(false);
+    expectNoSecrets();
+    await intruder.close();
+    await owner.close();
+  });
+
+  it("analisi o App senza organizzazione: invisibili anche all'organizzazione dell'App", async () => {
+    await db.update(analysesTable).set({ organizationId: null }).where(eq(analysesTable.id, analysisId));
+    const client = await connect(await startMcp(), token);
+    expect((await call(client, "list_analyses")).json.analyses).toEqual([]);
+    expect((await call(client, "claim_analysis", { analysisId, label: "Mac" })).json).toEqual(NOT_FOUND);
     await client.close();
   });
 });

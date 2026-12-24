@@ -14,7 +14,16 @@ import type { GithubConfig } from "./config";
  * resta quello di prima (null per una nuova: non verificato). Il token si usa solo per la lettura e
  * non esce da qui.
  */
-export async function syncInstallations(cfg: GithubConfig, userId: number, userToken: string): Promise<void> {
+export async function syncInstallations(
+  cfg: GithubConfig,
+  userId: number,
+  userToken: string,
+  /**
+   * Organizzazione delle installazioni nuove (quella corrente dell'utente); le esistenti tengono la loro. Senza (utente
+   * senza organizzazioni) le nuove non si salvano: un'installazione senza organizzazione non è usabile.
+   */
+  organizationId: number | null = null,
+): Promise<void> {
   // Lettura fuori dalla transazione: nessuna connessione al DB tenuta aperta durante le chiamate HTTP
   const visible = await listUserInstallations(cfg, userToken);
   const ids = [...new Set(visible.map((i) => i.installationId))];
@@ -38,9 +47,17 @@ export async function syncInstallations(cfg: GithubConfig, userId: number, userT
     for (const inst of visible) {
       const repos = userRepos.get(inst.installationId);
       const checked = repos !== undefined ? { userRepos: repos, userReposCheckedAt: sql`now()` } : {};
+      if (organizationId === null) {
+        await tx
+          .update(githubInstallationsTable)
+          .set({ accountLogin: inst.accountLogin, accountType: inst.accountType, repositorySelection: inst.repositorySelection, ...checked, updatedAt: sql`now()` })
+          .where(and(eq(githubInstallationsTable.userId, userId), eq(githubInstallationsTable.installationId, inst.installationId)));
+        continue;
+      }
       await tx
         .insert(githubInstallationsTable)
         .values({
+          organizationId,
           userId,
           installationId: inst.installationId,
           accountLogin: inst.accountLogin,

@@ -7,6 +7,7 @@ import {
   pool,
   agentsTable,
   aiAccountsTable,
+  organizationsTable,
   aiModelsTable,
   analysesTable,
   planConversationsTable,
@@ -19,6 +20,7 @@ import {
 import { allowTestLoopback, startFakeProvider, type FakeProvider } from "../../test/fake-provider";
 import { encryptSecret } from "../lib/secrets";
 import { monthLabel, monthStart, runBudgetBlock } from "../lib/budget";
+import { devOrganizationId } from "../../test/org-fixtures";
 
 // Tetti di spesa sull'app completa senza login (AUTH_DISABLED=true: l'utente corrente è dev@localhost).
 // Run, analisi e conversazioni con un costo si inseriscono a mano; le run avviate davvero falliscono subito
@@ -52,12 +54,20 @@ async function devUserId(): Promise<number> {
   return u!.id;
 }
 
+async function newOrganization(name: string): Promise<number> {
+  const [org] = await db.insert(organizationsTable).values({ name, slug: `org-${name}-${Math.random().toString(36).slice(2, 8)}` }).returning();
+  return org!.id;
+}
+
 /** Account verso il finto provider (null = account di sistema), con un modello prezzato. */
 async function modelOf(userId: number | null, name: string) {
+  // Un account senza utente è dell'organizzazione (vincolo ai_accounts_owner_check)
+  const organizationId = userId === null ? await newOrganization(name) : undefined;
   const [account] = await db
     .insert(aiAccountsTable)
     .values({
       userId,
+      organizationId,
       name,
       provider: "custom",
       baseUrl: fake.baseUrl,
@@ -109,7 +119,7 @@ async function addRun(
 ) {
   const [run] = await db
     .insert(runsTable)
-    .values({ agentId, aiModelId, status: "succeeded", costUsd, promptTokens: 100, completionTokens: 10, ...extra })
+    .values({ organizationId: await devOrganizationId(), agentId, aiModelId, status: "succeeded", costUsd, promptTokens: 100, completionTokens: 10, ...extra })
     .returning();
   return run!.id;
 }

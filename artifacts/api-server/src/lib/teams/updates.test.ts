@@ -6,6 +6,7 @@ import { createTemplate, saveTemplate } from "./templates";
 import { updateSkill } from "./skills";
 import { InstanceError, closeInstance, createInstance, getInstance, saveInstance } from "./instances";
 import { applyUpdates, computeUpdates, getUpdates } from "./updates";
+import { createOrgWithMember } from "../../../test/org-fixtures";
 
 // Aggiornamenti proposti alle istanze: calcolo puro e applicazione sul Postgres di prova (PGlite)
 
@@ -100,6 +101,7 @@ describe("computeUpdates", () => {
 
 describe("applyUpdates", () => {
   let userId: number;
+let orgId: number;
   let modelId: number;
   let appId: number;
   const ref = () => ({ appId, type: "wi", id: "1174" });
@@ -109,16 +111,17 @@ describe("applyUpdates", () => {
     await pool.query("TRUNCATE users, apps, ai_accounts, skills, team_templates, team_instances RESTART IDENTITY CASCADE");
     const [u] = await db.insert(usersTable).values({ email: "me@example.com", name: "Io" }).returning();
     userId = u!.id;
+    orgId = (await createOrgWithMember("admin", { userId })).organizationId;
     const [account] = await db
       .insert(aiAccountsTable)
       .values({ userId, name: "A", provider: "custom", baseUrl: "https://llm.example.com/v1", apiKeyEnc: encryptSecret("sk-test"), status: "ok" })
       .returning();
     const [model] = await db.insert(aiModelsTable).values({ accountId: account!.id, modelId: "m1", displayName: "Modello uno" }).returning();
     modelId = model!.id;
-    const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "https://a.example.com" }).returning();
+    const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "https://a.example.com", organizationId: orgId }).returning();
     appId = app!.id;
     for (const code of ["sap.review", "sap.test"]) {
-      const [skill] = await db.insert(skillsTable).values({ code, name: code, kind: "casello" }).returning();
+      const [skill] = await db.insert(skillsTable).values({ code, name: code, kind: "casello", organizationId: orgId }).returning();
       await db.insert(skillVersionsTable).values({ skillId: skill!.id, version: 1, content: "istruzioni" });
     }
   });
@@ -130,10 +133,10 @@ describe("applyUpdates", () => {
   const dev = (over: Partial<TemplateRole> = {}) => tr({ key: "dev", name: "Sviluppatore", isLead: false, ...over });
 
   it("applicazione parziale: la versione del modello resta finché restano voci del modello, poi passa alla corrente", async () => {
-    const template = await createTemplate(userId, { name: "Sviluppo", roles: [tr({ skills: ["sap.review"] })] });
+    const template = await createTemplate(userId, { name: "Sviluppo", roles: [tr({ skills: ["sap.review"] })] }, orgId);
     const inst = await createInstance(userId, { templateId: template.id, name: "S", ref: ref() });
     await saveTemplate(userId, template.id, { name: "Sviluppo", roles: [tr({ name: "Coordinatore", skills: ["sap.review", "sap.test"] }), dev()] });
-    await updateSkill("sap.review", { content: "v2" });
+    await updateSkill("sap.review", { content: "v2" }, orgId);
 
     const items = await getUpdates(inst.id);
     expect(items.map((i) => i.id)).toEqual(["role_changed:capo:name", "skill_added:capo:sap.test", "role_added:dev", "skill_version:capo:sap.review"]);
@@ -155,7 +158,7 @@ describe("applyUpdates", () => {
   });
 
   it("voce che toglierebbe l'unico capo → 400 e nessuna modifica", async () => {
-    const template = await createTemplate(userId, { name: "Sviluppo", roles: [tr(), dev()] });
+    const template = await createTemplate(userId, { name: "Sviluppo", roles: [tr(), dev()] }, orgId);
     const inst = await createInstance(userId, { templateId: template.id, name: "S", ref: ref() });
     await saveTemplate(userId, template.id, { name: "Sviluppo", roles: [tr({ isLead: false }), dev({ isLead: true })] });
     await expect(applyUpdates(userId, inst.id, ["role_changed:capo:isLead"])).rejects.toMatchObject({
@@ -175,7 +178,7 @@ describe("applyUpdates", () => {
   });
 
   it("id non più valido (modello cambiato di nuovo) → 409 senza modifiche", async () => {
-    const template = await createTemplate(userId, { name: "Sviluppo", roles: [tr()] });
+    const template = await createTemplate(userId, { name: "Sviluppo", roles: [tr()] }, orgId);
     const inst = await createInstance(userId, { templateId: template.id, name: "S", ref: ref() });
     await saveTemplate(userId, template.id, { name: "Sviluppo", roles: [tr({ task: "Nuovo" })] });
     expect((await getUpdates(inst.id)).map((i) => i.id)).toEqual(["role_changed:capo:task"]);
@@ -190,18 +193,18 @@ describe("applyUpdates", () => {
   });
 
   it("un modello salvato di nuovo senza cambiare nulla non propone voci; applicare una skill_version allinea la versione", async () => {
-    const template = await createTemplate(userId, { name: "Sviluppo", roles: [tr({ skills: ["sap.review"] })] });
+    const template = await createTemplate(userId, { name: "Sviluppo", roles: [tr({ skills: ["sap.review"] })] }, orgId);
     const inst = await createInstance(userId, { templateId: template.id, name: "S", ref: ref() });
     await saveTemplate(userId, template.id, { name: "Sviluppo", roles: [tr({ skills: ["sap.review"] })] });
     expect(await getUpdates(inst.id)).toEqual([]);
-    await updateSkill("sap.review", { content: "v2" });
+    await updateSkill("sap.review", { content: "v2" }, orgId);
     const applied = await applyUpdates(userId, inst.id, ["skill_version:capo:sap.review"]);
     expect(applied.template!.version).toBe(2);
   });
 
   it("istanza chiusa → 409 sia in lettura sia in applicazione; istanza inesistente → 404", async () => {
     const inst = await createInstance(userId, { name: "S", ref: ref(), roles: [{ ...tr(), skills: [{ code: "sap.review", version: 1 }], localSkills: [] }] });
-    await updateSkill("sap.review", { content: "v2" });
+    await updateSkill("sap.review", { content: "v2" }, orgId);
     expect((await getUpdates(inst.id)).map((i) => i.id)).toEqual(["skill_version:capo:sap.review"]);
     await closeInstance(inst.id);
     await expect(getUpdates(inst.id)).rejects.toMatchObject({ status: 409, message: "squadra chiusa" });
@@ -210,7 +213,7 @@ describe("applyUpdates", () => {
   });
 
   it("le skill specializzate dell'istanza restano valide durante l'applicazione", async () => {
-    const template = await createTemplate(userId, { name: "Sviluppo", roles: [tr()] });
+    const template = await createTemplate(userId, { name: "Sviluppo", roles: [tr()] }, orgId);
     const inst = await createInstance(userId, { templateId: template.id, name: "S", ref: ref() });
     await saveInstance(userId, inst.id, {
       name: "S",
@@ -224,7 +227,7 @@ describe("applyUpdates", () => {
   });
   it("relazioni: copiate dal modello, proposte come link_added / link_removed, potate con i ruoli e validate", async () => {
     const rev = (over: Partial<TemplateRole> = {}) => tr({ key: "rev", name: "Revisore", isLead: false, ...over });
-    const template = await createTemplate(userId, { name: "Sviluppo", roles: [tr(), dev(), rev()], links: [{ from: "dev", to: "rev", mode: "full" }] });
+    const template = await createTemplate(userId, { name: "Sviluppo", roles: [tr(), dev(), rev()], links: [{ from: "dev", to: "rev", mode: "full" }] }, orgId);
     expect(template.links).toEqual([{ from: "dev", to: "rev", mode: "full" }]);
     const inst = await createInstance(userId, { templateId: template.id, name: "S", ref: ref() });
     expect(inst.links).toEqual([{ from: "dev", to: "rev", mode: "full" }]);

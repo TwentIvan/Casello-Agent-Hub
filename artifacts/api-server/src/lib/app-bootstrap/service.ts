@@ -1,3 +1,4 @@
+import { ORG_MESSAGES } from "../org/messages";
 import { and, eq, inArray, lt } from "drizzle-orm";
 import {
   db,
@@ -81,7 +82,8 @@ function hostOf(baseUrl: string): string | null {
 /** Errore interno alla transazione della richiesta: la annulla e porta il messaggio della coda. */
 class QueueFullError extends Error {}
 
-export async function createBootstrap(userId: number, body: CreateBootstrapInput): Promise<CreateBootstrapResult> {
+/** Richiesta di un'App da zero: l'App nascerà nell'organizzazione data (quella attiva di chi chiede, admin). */
+export async function createBootstrap(userId: number, body: CreateBootstrapInput, organizationId: number): Promise<CreateBootstrapResult> {
   const name = body.name.trim();
   if (name.length < 1 || name.length > NAME_MAX) return bad(400, M.nameInvalid);
   const slug = body.slug.trim();
@@ -135,6 +137,7 @@ export async function createBootstrap(userId: number, body: CreateBootstrapInput
       const queued = await enqueueAppBootstrapItem(
         {
           userId,
+          organizationId,
           recipient: repo,
           summary: `Crea l'app ${name} da zero`,
           detail: {
@@ -273,6 +276,13 @@ async function modelFor(row: AppBootstrap): Promise<ModelChoice> {
 /** Passo `register`: App con lo slug esatto e il Responsabile, legati alla richiesta nella stessa transazione. */
 async function registerApp(row: AppBootstrap): Promise<number> {
   const choice = await modelFor(row);
+  // L'App nasce nell'organizzazione della voce approvata (quella in cui l'utente ha chiesto la nuova app)
+  const [action] =
+    row.pendingActionId === null
+      ? []
+      : await db.select({ organizationId: pendingActionsTable.organizationId }).from(pendingActionsTable).where(eq(pendingActionsTable.id, row.pendingActionId)).limit(1);
+  const organizationId = action?.organizationId ?? null;
+  if (organizationId === null) throw new StepError(ORG_MESSAGES.noOrganization);
   try {
     return await db.transaction(async (tx) => {
       const [app] = await tx
@@ -286,6 +296,7 @@ async function registerApp(row: AppBootstrap): Promise<number> {
           sourceInstallationId: row.installationId,
           sourceBranch: "main",
           functionalDescription: row.brief,
+          organizationId,
         })
         .returning({ id: appsTable.id, name: appsTable.name });
       await tx.insert(agentsTable).values({

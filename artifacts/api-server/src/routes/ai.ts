@@ -45,7 +45,8 @@ import {
   VerifyAiAccountParams,
   VerifyAiAccountResponse,
 } from "@workspace/api-zod";
-import { currentUserId, sessionOnly } from "../lib/auth";
+import { currentUserId, orgActor, sessionOnly } from "../lib/auth";
+import { ORG_MESSAGES } from "../lib/org/messages";
 import { estimateAnalysisCost } from "../lib/ai/estimate";
 import { discoverModels, ProviderError, type DiscoveredModel } from "../lib/ai/discovery";
 import { upsertDiscovered, verifyAccount, type Tx } from "../lib/ai/accounts";
@@ -318,44 +319,61 @@ async function lockUser(tx: Tx, userId: number): Promise<void> {
  * di evoluzione attivi e le analisi in coda o in corso; le analisi concluse (completate, fallite, interrotte)
  * perdono solo il collegamento (ON DELETE SET NULL) e tengono `model` e `cost_usd`. Non bloccano, perché degradano
  * da sole: le impostazioni dell'utente, le squadre in bozza, i modelli di squadra e i ripieghi degli account nodo.
+ *
+ * Il blocco è trasversale alle organizzazioni: l'account è personale e un suo modello può servire a oggetti di
+ * qualunque organizzazione dell'utente. Nel messaggio però si nominano solo gli oggetti dell'organizzazione attiva
+ * (`organizationId`; null = nessuna): quelli delle altre, o senza organizzazione, si contano in una riga fissa
+ * (`ORG_MESSAGES.usesElsewhere`), mai per nome.
  */
-async function usedByMessage(accountId: number, executor: Tx | typeof db = db): Promise<string | null> {
+async function usedByMessage(accountId: number, organizationId: number | null, executor: Tx | typeof db = db): Promise<string | null> {
   const modelIds = executor
     .select({ id: aiModelsTable.id })
     .from(aiModelsTable)
     .where(eq(aiModelsTable.accountId, accountId));
+  const here = (org: number | null): boolean => organizationId !== null && org === organizationId;
   const agents = await executor
-    .select({ name: agentsTable.name })
+    .select({ name: agentsTable.name, organizationId: appsTable.organizationId })
     .from(agentsTable)
+    .innerJoin(appsTable, eq(appsTable.id, agentsTable.appId))
     .where(inArray(agentsTable.aiModelId, modelIds))
-    .orderBy(asc(agentsTable.name), asc(agentsTable.id))
-    .limit(USED_BY_MAX_NAMES + 1);
+    .orderBy(asc(agentsTable.name), asc(agentsTable.id));
   const analyses = await executor
-    .select({ id: analysesTable.id })
+    .select({ id: analysesTable.id, organizationId: analysesTable.organizationId })
     .from(analysesTable)
     .where(and(inArray(analysesTable.aiModelId, modelIds), inArray(analysesTable.status, ["queued", "running"])))
-    .orderBy(asc(analysesTable.id))
-    .limit(USED_BY_MAX_NAMES + 1);
-  const teams = new Map<number, string>();
-  for (const use of await listModelUses({ accountId }, executor)) {
-    if (use.kind === "team_role" && use.teamStatus === "active") teams.set(use.refId, use.refName);
-  }
+    .orderBy(asc(analysesTable.id));
+  // Squadre attive con un ruolo su un modello dell'account: tutte (per il blocco) e quelle dell'organizzazione attiva (per i nomi)
+  const activeTeams = async (org?: number) => {
+    const out = new Map<number, string>();
+    for (const use of await listModelUses({ accountId, ...(org !== undefined ? { organizationId: org } : {}) }, executor)) {
+      if (use.kind === "team_role" && use.teamStatus === "active") out.set(use.refId, use.refName);
+    }
+    return out;
+  };
+  const allTeams = await activeTeams();
+  const teamsHere = organizationId === null ? new Map<number, string>() : await activeTeams(organizationId);
   const cycles = await executor
-    .select({ appName: appsTable.name })
+    .select({ appName: appsTable.name, organizationId: appsTable.organizationId })
     .from(evolutionCyclesTable)
     .innerJoin(appsTable, eq(evolutionCyclesTable.appId, appsTable.id))
     .where(and(inArray(evolutionCyclesTable.analysisAiModelId, modelIds), eq(evolutionCyclesTable.status, "active")))
-    .orderBy(asc(appsTable.name), asc(evolutionCyclesTable.id))
-    .limit(USED_BY_MAX_NAMES + 1);
+    .orderBy(asc(appsTable.name), asc(evolutionCyclesTable.id));
   const names = [
-    ...agents.map((a) => a.name),
-    ...[...teams.values()].map((name) => `squadra ${name}`),
-    ...cycles.map((c) => `evoluzione di ${c.appName}`),
-    ...analyses.map((a) => `analisi #${a.id}`),
+    ...agents.filter((a) => here(a.organizationId)).map((a) => a.name),
+    ...[...teamsHere.values()].map((name) => `squadra ${name}`),
+    ...cycles.filter((c) => here(c.organizationId)).map((c) => `evoluzione di ${c.appName}`),
+    ...analyses.filter((a) => here(a.organizationId)).map((a) => `analisi #${a.id}`),
   ];
-  if (!names.length) return null;
+  const elsewhere =
+    agents.filter((a) => !here(a.organizationId)).length +
+    (allTeams.size - teamsHere.size) +
+    cycles.filter((c) => !here(c.organizationId)).length +
+    analyses.filter((a) => !here(a.organizationId)).length;
+  if (!names.length && elsewhere === 0) return null;
   const shown = names.slice(0, USED_BY_MAX_NAMES);
-  return `account usato da: ${shown.join(", ")}${names.length > USED_BY_MAX_NAMES ? ", …" : ""}`;
+  const list = shown.length ? `${shown.join(", ")}${names.length > USED_BY_MAX_NAMES ? ", …" : ""}` : "";
+  const others = elsewhere > 0 ? ORG_MESSAGES.usesElsewhere(elsewhere) : "";
+  return `account usato da: ${list && others ? `${list} e ${others}` : list || others}`;
 }
 
 /** Violazione di chiave esterna (23503): un riferimento arrivato tra il controllo e l'eliminazione. */
@@ -758,6 +776,8 @@ export function createAiRouter(opts: { providerRateLimit?: RequestHandler; probe
     const { id } = parseRequest(DeleteAiAccountParams, req.params);
     const account = await findWritableAccount(id, userId, res);
     if (!account) return;
+    // Nel messaggio si nominano solo gli oggetti dell'organizzazione attiva (sessione della piattaforma: nessuna)
+    const organizationId = req.auth?.kind === "platform" ? null : orgActor(req).organizationId;
     let usedBy: string | null;
     try {
       usedBy = await db.transaction(async (tx): Promise<string | null> => {
@@ -765,7 +785,7 @@ export function createAiRouter(opts: { providerRateLimit?: RequestHandler; probe
         // FOR UPDATE sui modelli: chi li sta collegando (agente, nuova analisi) aspetta questa transazione,
         // quindi il controllo qui sotto vede tutti i riferimenti che contano
         await tx.select({ id: aiModelsTable.id }).from(aiModelsTable).where(eq(aiModelsTable.accountId, account.id)).for("update");
-        const inUse = await usedByMessage(account.id, tx);
+        const inUse = await usedByMessage(account.id, organizationId, tx);
         if (inUse) return inUse;
         const [deleted] = await tx.delete(aiAccountsTable).where(eq(aiAccountsTable.id, account.id)).returning();
         if (!deleted?.isDefault) return null;
@@ -782,7 +802,7 @@ export function createAiRouter(opts: { providerRateLimit?: RequestHandler; probe
     } catch (err) {
       if (!isForeignKeyViolation(err)) throw err;
       // Un agente l'ha scelto nel frattempo (rete di sicurezza: il FOR UPDATE lo rende improbabile)
-      res.status(409).json({ error: (await usedByMessage(account.id)) ?? "account in uso" });
+      res.status(409).json({ error: (await usedByMessage(account.id, organizationId)) ?? "account in uso" });
       return;
     }
     if (usedBy) {

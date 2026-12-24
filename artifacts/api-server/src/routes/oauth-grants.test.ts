@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { db, oauthClientsTable, oauthGrantsTable, oauthTokensTable, pool, usersTable } from "@workspace/db";
 import { sha256Hex } from "../lib/oauth/authorize";
+import { ensureMember } from "../../test/org-fixtures";
 
 // Route «App collegate» sull'app vera, senza login (AUTH_DISABLED: utente dev@localhost).
 
@@ -52,6 +53,8 @@ beforeEach(async () => {
   const [o] = await db.insert(usersTable).values({ email: "altro@example.test" }).returning();
   userId = u!.id;
   otherId = o!.id;
+  orgOf.set(userId, await ensureMember(userId));
+  orgOf.set(otherId, await ensureMember(otherId));
   const [c] = await db
     .insert(oauthClientsTable)
     .values({ clientId: "c1", kind: "dcr", name: "Claude", redirectUris: ["https://claude.ai/api/mcp/auth_callback"] })
@@ -59,8 +62,14 @@ beforeEach(async () => {
   clientRowId = c!.id;
 });
 
+/** Organizzazione di ogni utente del test. */
+const orgOf = new Map<number, number>();
+
 async function grant(uid: number, over: Partial<typeof oauthGrantsTable.$inferInsert> = {}) {
-  const [g] = await db.insert(oauthGrantsTable).values({ userId: uid, clientRowId, scopes: ["mcp", "api:write"], ...over }).returning();
+  const [g] = await db
+    .insert(oauthGrantsTable)
+    .values({ userId: uid, clientRowId, organizationId: orgOf.get(uid) ?? null, scopes: ["mcp", "api:write"], ...over })
+    .returning();
   return g!;
 }
 

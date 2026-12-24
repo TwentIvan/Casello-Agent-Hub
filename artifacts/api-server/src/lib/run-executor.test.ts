@@ -44,6 +44,7 @@ import { encryptSecret } from "./secrets";
 import { LEGACY_GATEWAY_PROVIDER } from "./ai/providers";
 import { ensureLegacyGatewayProvider } from "../../test/legacy-gateway";
 import { allowTestLoopback, FAKE_PROVIDER_ERROR_TEXT, startFakeProvider, type FakeProvider } from "../../test/fake-provider";
+import { createOrg } from "../../test/org-fixtures";
 
 // Finto provider compatibile OpenAI (modello dell'agente): risposte in coda, una per chiamata
 let llmReplies: unknown[];
@@ -231,7 +232,7 @@ async function seedRun(
 ): Promise<number> {
   const [a] = await db
     .insert(appsTable)
-    .values({
+    .values({ organizationId: await createOrg(),
       ...opts.app,
       name: "Mister",
       slug: "mister",

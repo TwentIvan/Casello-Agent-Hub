@@ -37,7 +37,11 @@ import { AGENT_WITHOUT_MODEL } from "../lib/run-executor";
 import { RUN_QUEUE_MESSAGES, createQueuedRun } from "../lib/run-queue";
 import { AgentError, createAreaAgent, setAgentTools, updateAgent } from "../lib/agents";
 import { budgetColumn, runBudgetBlock } from "../lib/budget";
-import { currentUserId } from "../lib/auth";
+import { currentUserId, runsTokenRestriction } from "../lib/auth";
+import { ORG_MESSAGES } from "../lib/org/messages";
+import { orgScope } from "../lib/org/scope";
+import { guarded as orgGuard, guardedOrg } from "../lib/org/route-guards";
+import { done, failed, serve, type CatalogCtx, type CatalogResult } from "../lib/org/catalog-service";
 import { ModelChoiceError, NO_MODEL, chooseOwnModel, type ModelChoice } from "../lib/ai/choice";
 import { resolveAgentModel } from "../lib/ai/default-model";
 import { EVALUATION_MESSAGES } from "../lib/model-evaluation/evaluate";
@@ -52,7 +56,7 @@ router.get("/agents", async (req, res) => {
   const agents = await db
     .select()
     .from(agentsTable)
-    .where(appId !== undefined ? eq(agentsTable.appId, appId) : undefined)
+    .where(and(orgScope(req, "agent"), appId !== undefined ? eq(agentsTable.appId, appId) : undefined))
     .orderBy(asc(agentsTable.id));
   res.json(ListAgentsResponse.parse(await withToolIds(agents)));
 });
@@ -60,33 +64,34 @@ router.get("/agents", async (req, res) => {
 // Gli agenti creati dalla UI sono sempre di area: il generale nasce con l'app.
 // Modello (chi configura paga): `aiModelId` deve essere un modello di un account dell'utente;
 // senza, il predefinito dell'utente (se è ancora suo), altrimenti nessuno.
-router.post("/agents", async (req, res) => {
-  const { aiModelId, ...body } = parseRequest(CreateAgentBody, req.body);
-  const [app] = await db.select({ id: appsTable.id }).from(appsTable).where(eq(appsTable.id, body.appId)).limit(1);
-  if (!app) {
-    res.status(404).json({ error: "App non trovata" });
-    return;
-  }
+/** POST /agents: l'App del corpo deve essere dell'organizzazione dell'attore (altrimenti 404, come inesistente). */
+export async function createAgentService(ctx: CatalogCtx): Promise<CatalogResult> {
+  const { aiModelId, ...body } = parseRequest(CreateAgentBody, ctx.body);
+  const [app] = await db
+    .select({ id: appsTable.id })
+    .from(appsTable)
+    .where(and(eq(appsTable.id, body.appId), eq(appsTable.organizationId, ctx.actor.organizationId)))
+    .limit(1);
+  if (!app) return failed(404, ORG_MESSAGES.notFound.app);
   let choice: ModelChoice;
   try {
-    choice = await resolveAgentModel(currentUserId(req), aiModelId);
+    choice = await resolveAgentModel(ctx.actor.userId, aiModelId);
   } catch (err) {
     if (!(err instanceof ModelChoiceError)) throw err;
-    res.status(400).json({ error: err.message });
-    return;
+    return failed(400, err.message);
   }
-  let agent;
   try {
-    agent = await createAreaAgent(body, choice);
+    const agent = await createAreaAgent(body, choice);
+    return done(CreateAgentResponse.parse(await withToolIdsOne(agent)), 201);
   } catch (err) {
     if (!(err instanceof AgentError)) throw err;
-    res.status(err.status).json({ error: err.message });
-    return;
+    return failed(err.status, err.message);
   }
-  res.status(201).json(CreateAgentResponse.parse(await withToolIdsOne(agent)));
-});
+}
 
-router.get("/agents/:id", async (req, res) => {
+router.post("/agents", guardedOrg("agent", "edit"), serve(createAgentService));
+
+router.get("/agents/:id", orgGuard("agent", "view"), async (req, res) => {
   const { id } = parseRequest(GetAgentParams, req.params);
   const [agent] = await db.select().from(agentsTable).where(eq(agentsTable.id, id)).limit(1);
   if (!agent) {
@@ -97,7 +102,7 @@ router.get("/agents/:id", async (req, res) => {
 });
 
 // Valutazione del modello (issue #112): solo letture, candidati tra i modelli degli account dell'utente
-router.get("/agents/:id/model-evaluation", async (req, res) => {
+router.get("/agents/:id/model-evaluation", orgGuard("agent", "view"), async (req, res) => {
   const { id } = parseRequest(GetAgentModelEvaluationParams, req.params);
   const evaluation = await evaluateAgentModel(id, currentUserId(req));
   if (!evaluation) {
@@ -135,9 +140,10 @@ function budgetRaised(saved: string | null, next: number | null): boolean {
   return next === null || Number(budgetColumn(next)) > Number(saved);
 }
 
-router.patch("/agents/:id", async (req, res) => {
-  const { id } = parseRequest(UpdateAgentParams, req.params);
-  const { aiModelId, monthlyBudgetUsd, confirmWrites, ...body } = parseRequest(UpdateAgentBody, req.body);
+/** PATCH /agents/:id. Con un token (non dalla console) i freni dell'agente si stringono ma non si allentano. */
+export async function updateAgentService(ctx: CatalogCtx): Promise<CatalogResult> {
+  const { id } = parseRequest(UpdateAgentParams, ctx.params);
+  const { aiModelId, monthlyBudgetUsd, confirmWrites, ...body } = parseRequest(UpdateAgentBody, ctx.body);
   const [current] = await db
     .select({
       aiModelId: agentsTable.aiModelId,
@@ -148,30 +154,20 @@ router.patch("/agents/:id", async (req, res) => {
     .from(agentsTable)
     .where(eq(agentsTable.id, id))
     .limit(1);
-  if (!current) {
-    res.status(404).json({ error: "Agente non trovato" });
-    return;
-  }
+  if (!current) return failed(404, ORG_MESSAGES.notFound.agent);
   // Con un token (agente di Botcave, script, pannello) i freni dell'agente si stringono ma non si allentano: spegnere la
   // conferma delle scritture, togliere o alzare il tetto si fa solo dalla console (sessione)
-  if (req.auth?.kind !== "session") {
+  if (ctx.actor.channel !== "session") {
     // Il Responsabile (general) ha la conferma sempre: il valore si ignora, quindi non allenta nulla
-    if (confirmWrites === false && current.confirmWrites && current.role !== "general") {
-      res.status(403).json({ error: AGENT_GUARD_MESSAGES.confirmOff });
-      return;
-    }
-    if (monthlyBudgetUsd !== undefined && budgetRaised(current.monthlyBudgetUsd, monthlyBudgetUsd)) {
-      res.status(403).json({ error: AGENT_GUARD_MESSAGES.budgetUp });
-      return;
-    }
+    if (confirmWrites === false && current.confirmWrites && current.role !== "general") return failed(403, AGENT_GUARD_MESSAGES.confirmOff);
+    if (monthlyBudgetUsd !== undefined && budgetRaised(current.monthlyBudgetUsd, monthlyBudgetUsd)) return failed(403, AGENT_GUARD_MESSAGES.budgetUp);
   }
   let modelFields: Partial<ModelChoice>;
   try {
-    modelFields = await modelUpdate(current, aiModelId, currentUserId(req));
+    modelFields = await modelUpdate(current, aiModelId, ctx.actor.userId);
   } catch (err) {
     if (!(err instanceof ModelChoiceError)) throw err;
-    res.status(400).json({ error: err.message });
-    return;
+    return failed(400, err.message);
   }
   try {
     const agent = await updateAgent(id, {
@@ -181,71 +177,62 @@ router.patch("/agents/:id", async (req, res) => {
       ...(confirmWrites !== undefined && current.role !== "general" && { confirmWrites }),
       ...(monthlyBudgetUsd !== undefined && { monthlyBudgetUsd: budgetColumn(monthlyBudgetUsd) }),
     });
-    res.json(UpdateAgentResponse.parse(await withToolIdsOne(agent)));
+    return done(UpdateAgentResponse.parse(await withToolIdsOne(agent)));
   } catch (err) {
     if (!(err instanceof AgentError)) throw err;
-    res.status(err.status).json({ error: err.message });
+    return failed(err.status, err.message);
   }
-});
+}
 
-router.delete("/agents/:id", async (req, res) => {
-  const { id } = parseRequest(DeleteAgentParams, req.params);
+router.patch("/agents/:id", orgGuard("agent", "edit"), serve(updateAgentService));
+
+/** DELETE /agents/:id: il Responsabile (general) non si elimina. */
+export async function deleteAgentService(ctx: CatalogCtx): Promise<CatalogResult> {
+  const { id } = parseRequest(DeleteAgentParams, ctx.params);
   const [agent] = await db.select().from(agentsTable).where(eq(agentsTable.id, id)).limit(1);
-  if (!agent) {
-    res.status(404).json({ error: "Agente non trovato" });
-    return;
-  }
-  if (agent.role === "general") {
-    res.status(409).json({ error: "L'agente generale non si può eliminare" });
-    return;
-  }
+  if (!agent) return failed(404, ORG_MESSAGES.notFound.agent);
+  if (agent.role === "general") return failed(409, "L'agente generale non si può eliminare");
   await db.delete(agentsTable).where(eq(agentsTable.id, id));
-  res.status(204).end();
-});
+  return { status: 204 };
+}
+
+router.delete("/agents/:id", orgGuard("agent", "edit"), serve(deleteAgentService));
 
 // ── Tool assegnati all'agente ───────────────────────────────────────────────
 
-router.put("/agents/:id/tools", async (req, res) => {
-  const { id } = parseRequest(SetAgentToolsParams, req.params);
-  const { toolIds } = parseRequest(SetAgentToolsBody, req.body);
-  let updated;
+/** PUT /agents/:id/tools: solo tool dell'App dell'agente (quindi della stessa organizzazione), altrimenti 400. */
+export async function setAgentToolsService(ctx: CatalogCtx): Promise<CatalogResult> {
+  const { id } = parseRequest(SetAgentToolsParams, ctx.params);
+  const { toolIds } = parseRequest(SetAgentToolsBody, ctx.body);
   try {
-    updated = await setAgentTools(id, toolIds);
+    const updated = await setAgentTools(id, toolIds);
+    return done(SetAgentToolsResponse.parse(await withToolIdsOne(updated)));
   } catch (err) {
     if (!(err instanceof AgentError)) throw err;
-    res.status(err.status).json({ error: err.message });
-    return;
+    return failed(err.status, err.message);
   }
-  res.json(SetAgentToolsResponse.parse(await withToolIdsOne(updated)));
-});
+}
+
+router.put("/agents/:id/tools", orgGuard("agent", "edit"), serve(setAgentToolsService));
 
 // ── Mappa dei modelli degli agenti di un'app ────────────────────────────────
 
 // Tutto o niente: prima si verifica ogni agente (dell'app) e ogni modello (dell'utente, come per
 // `PATCH /agents/:id`), poi si aggiorna in una sola transazione. null = nessun modello.
-router.put("/apps/:id/agent-models", async (req, res) => {
-  const { id } = parseRequest(SetAppAgentModelsParams, req.params);
-  const { assignments } = parseRequest(SetAppAgentModelsBody, req.body);
+export async function setAppAgentModelsService(ctx: CatalogCtx): Promise<CatalogResult> {
+  const { id } = parseRequest(SetAppAgentModelsParams, ctx.params);
+  const { assignments } = parseRequest(SetAppAgentModelsBody, ctx.body);
 
   const agentIds = assignments.map((a) => a.agentId);
-  if (new Set(agentIds).size !== agentIds.length) {
-    res.status(400).json({ error: "Un agente compare più volte" });
-    return;
-  }
+  if (new Set(agentIds).size !== agentIds.length) return failed(400, "Un agente compare più volte");
   const [app] = await db.select({ id: appsTable.id }).from(appsTable).where(eq(appsTable.id, id)).limit(1);
-  if (!app) {
-    res.status(404).json({ error: "App non trovata" });
-    return;
-  }
+  if (!app) return failed(404, ORG_MESSAGES.notFound.app);
   const owned = await db
     .select({ id: agentsTable.id })
     .from(agentsTable)
     .where(and(eq(agentsTable.appId, id), inArray(agentsTable.id, agentIds)));
-  if (owned.length !== agentIds.length) {
-    res.status(400).json({ error: "Alcuni agenti non esistono o non appartengono all'app" });
-    return;
-  }
-  const userId = currentUserId(req);
+  if (owned.length !== agentIds.length) return failed(400, "Alcuni agenti non esistono o non appartengono all'app");
+  const userId = ctx.actor.userId;
   let choices: ModelChoice[];
   try {
     choices = await Promise.all(
@@ -253,8 +240,7 @@ router.put("/apps/:id/agent-models", async (req, res) => {
     );
   } catch (err) {
     if (!(err instanceof ModelChoiceError)) throw err;
-    res.status(400).json({ error: err.message });
-    return;
+    return failed(400, err.message);
   }
 
   const updated = await db.transaction(async (tx) => {
@@ -269,18 +255,15 @@ router.put("/apps/:id/agent-models", async (req, res) => {
     }
     return rows;
   });
-  res.json(SetAppAgentModelsResponse.parse(await withToolIds(updated)));
-});
+  return done(SetAppAgentModelsResponse.parse(await withToolIds(updated)));
+}
+
+router.put("/apps/:id/agent-models", orgGuard("app", "edit"), serve(setAppAgentModelsService));
 
 // ── Skill dell'agente (create approvando le proposte dell'architetto) ───────
 
-router.get("/agents/:id/skills", async (req, res) => {
+router.get("/agents/:id/skills", orgGuard("agent", "view"), async (req, res) => {
   const { id } = parseRequest(ListAgentSkillsParams, req.params);
-  const [agent] = await db.select({ id: agentsTable.id }).from(agentsTable).where(eq(agentsTable.id, id)).limit(1);
-  if (!agent) {
-    res.status(404).json({ error: "Agente non trovato" });
-    return;
-  }
   const skills = await db
     .select()
     .from(agentSkillsTable)
@@ -290,22 +273,22 @@ router.get("/agents/:id/skills", async (req, res) => {
 });
 
 // La skill deve appartenere all'agente del percorso: altrimenti 404, come se non esistesse
-router.delete("/agents/:id/skills/:skillId", async (req, res) => {
-  const { id, skillId } = parseRequest(DeleteAgentSkillParams, req.params);
+/** DELETE /agents/:id/skills/:skillId: la skill deve appartenere all'agente del percorso (altrimenti 404). */
+export async function deleteAgentSkillService(ctx: CatalogCtx): Promise<CatalogResult> {
+  const { id, skillId } = parseRequest(DeleteAgentSkillParams, ctx.params);
   const [skill] = await db
     .delete(agentSkillsTable)
     .where(and(eq(agentSkillsTable.id, skillId), eq(agentSkillsTable.agentId, id)))
     .returning({ id: agentSkillsTable.id });
-  if (!skill) {
-    res.status(404).json({ error: "Skill non trovata" });
-    return;
-  }
-  res.status(204).end();
-});
+  if (!skill) return failed(404, "Skill non trovata");
+  return { status: 204 };
+}
+
+router.delete("/agents/:id/skills/:skillId", orgGuard("agent", "edit"), serve(deleteAgentSkillService));
 
 // ── Run (avviate su un agente) ──────────────────────────────────────────────
 
-router.post("/agents/:id/runs", runTriggerRateLimit, async (req, res) => {
+router.post("/agents/:id/runs", orgGuard("agent", "run"), runTriggerRateLimit, async (req, res) => {
   const { id } = parseRequest(TriggerRunParams, req.params);
   const body = parseRequest(TriggerRunBody, req.body);
   const userToken = userTokenFrom(req);
@@ -313,6 +296,13 @@ router.post("/agents/:id/runs", runTriggerRateLimit, async (req, res) => {
   const [agent] = await db.select().from(agentsTable).where(eq(agentsTable.id, id)).limit(1);
   if (!agent) {
     res.status(404).json({ error: "Agente non trovato" });
+    return;
+  }
+  // Token `runs`: solo sugli agenti della sua App (un vecchio token senza App: qualunque App della sua organizzazione,
+  // già controllata da `guarded`)
+  const restricted = runsTokenRestriction(req);
+  if (restricted !== null && restricted.appId !== null && agent.appId !== restricted.appId) {
+    res.status(403).json({ error: ORG_MESSAGES.runsTokenOtherApp });
     return;
   }
   // Niente più ripiego sul gateway: senza modello la run non parte (nessuna run creata)
@@ -330,7 +320,15 @@ router.post("/agents/:id/runs", runTriggerRateLimit, async (req, res) => {
   // Il modello si fissa sulla run: la spesa resta di chi pagava alla partenza anche se l'agente cambia modello.
   // La run va in coda: la avvia lo scheduler (run-queue.ts) quando c'è posto, e la UI ne segue lo stato con
   // GET /runs/:id. Tetti e modello si ricontrollano alla partenza.
-  const queued = await createQueuedRun({ agent, input: body.input ?? null, userToken, clientTools: body.clientTools ?? false });
+  const auth = req.auth;
+  const queued = await createQueuedRun({
+    agent,
+    input: body.input ?? null,
+    userToken,
+    clientTools: body.clientTools ?? false,
+    startedByUserId: currentUserId(req),
+    startedByTokenId: auth?.kind === "token" ? auth.tokenId : null,
+  });
   if (!queued.ok) {
     res.status(429).json({ error: RUN_QUEUE_MESSAGES.queueFull });
     return;

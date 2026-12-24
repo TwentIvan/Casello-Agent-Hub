@@ -2,14 +2,17 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { Router, type ErrorRequestHandler, type IRouter, type Request, type Response } from "express";
 import { eq } from "drizzle-orm";
 import { db, usersTable } from "@workspace/db";
-import { sessionUserId } from "../lib/auth";
+import { resolveSessionOrganization, sessionUserId } from "../lib/auth";
 import {
   AuthorizePageError,
   AuthorizeRedirectError,
   approve,
   buildRedirect,
+  embedGrantOrganization,
   validateAuthorizeRequest,
+  type AuthorizeParams,
 } from "../lib/oauth/authorize";
+import { ORG_MESSAGES } from "../lib/org/messages";
 import { consentPage, errorPage, sendPage } from "../lib/oauth/pages";
 import { authorizationServerMetadata, protectedResourceMetadata } from "../lib/oauth/metadata";
 import { registerClient } from "../lib/oauth/clients";
@@ -64,6 +67,24 @@ function saveSession(req: Request): Promise<void> {
   return new Promise((resolve, reject) => req.session.save((err) => (err ? reject(err) : resolve())));
 }
 
+/**
+ * Organizzazione a cui legare il collegamento: per il pannello incorporato la prima, tra quella attiva e poi le altre
+ * dell'utente per id, che ha un'App con l'origine del client (`embedGrantOrganization`); per l'app Claude quella attiva della
+ * sessione. Il messaggio da mostrare se non ce n'è una.
+ */
+async function grantOrganization(
+  req: Request,
+  userId: number,
+  params: AuthorizeParams,
+): Promise<{ organizationId: number } | { error: string }> {
+  const org = await resolveSessionOrganization(req, userId);
+  if (params.clientKind === "embed") {
+    const organizationId = await embedGrantOrganization(params.clientId, userId, org?.organizationId ?? null);
+    return organizationId === null ? { error: ORG_MESSAGES.embedNotMember } : { organizationId };
+  }
+  return org === null ? { error: ORG_MESSAGES.noOrganization } : { organizationId: org.organizationId };
+}
+
 /** Errori di validazione: pagina (client o ritorno non validi) o redirect con `error`. Altri errori: false. */
 function handleAuthorizeError(err: unknown, res: Response): boolean {
   if (err instanceof AuthorizePageError) {
@@ -110,6 +131,11 @@ export function oauthRouter(): IRouter {
         res.redirect(`/api/auth/login?returnTo=${encodeURIComponent(req.originalUrl)}`);
         return;
       }
+      const org = await grantOrganization(req, userId, params);
+      if ("error" in org) {
+        sendPage(res, 403, errorPage(org.error));
+        return;
+      }
       const [user] = await db.select({ email: usersTable.email }).from(usersTable).where(eq(usersTable.id, userId));
       const csrf = randomBytes(32).toString("base64url");
       req.session.oauthPending = { params, csrf };
@@ -142,8 +168,14 @@ export function oauthRouter(): IRouter {
         res.redirect(buildRedirect(params.redirectUri, { error: "access_denied", state: params.state }));
         return;
       }
+      // Ricontrollata al consenso: l'appartenenza può essere cambiata dalla pagina
+      const org = await grantOrganization(req, userId, params);
+      if ("error" in org) {
+        sendPage(res, 403, errorPage(org.error));
+        return;
+      }
       try {
-        res.redirect(await approve(userId, params));
+        res.redirect(await approve(userId, org.organizationId, params));
       } catch (err) {
         // Client documento non più valido al consenso (si salva solo ora): pagina d'errore, mai un redirect
         if (handleAuthorizeError(err, res)) return;

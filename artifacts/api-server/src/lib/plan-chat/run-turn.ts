@@ -144,9 +144,13 @@ async function activeToolNames(appId: number): Promise<string[]> {
   return rows.map((r) => r.name);
 }
 
-/** Scheda testuale di un'app per `read_app`: mai indirizzi né segreti. */
-async function readAppCard(slug: string): Promise<string | null> {
-  const [app] = await db.select().from(appsTable).where(eq(appsTable.slug, slug));
+/**
+ * Scheda testuale di un'app per `read_app`: mai indirizzi né segreti. Solo un'App dell'organizzazione dell'App del piano:
+ * un'App di un'altra organizzazione non esiste (null, come una inesistente).
+ */
+async function readAppCard(slug: string, organizationId: number | null): Promise<string | null> {
+  if (organizationId === null) return null;
+  const [app] = await db.select().from(appsTable).where(and(eq(appsTable.slug, slug), eq(appsTable.organizationId, organizationId)));
   if (!app) return null;
   const tools = await activeToolNames(app.id);
   const [analysis] = await db
@@ -267,7 +271,15 @@ async function executePlanTurnInner(conversationId: number, assistantMessageId: 
           toolItems.set(ref, { id: i.id, ref, chapter: i.chapter as PlanChapter, payload: i.payload, status: i.status, evidence: i.evidence });
         }
       }
-      const others = await db.select().from(appsTable).where(ne(appsTable.id, app.id)).orderBy(asc(appsTable.id));
+      // Le altre App della stessa organizzazione (integrazioni): mai quelle di un'altra
+      const others =
+        app.organizationId === null
+          ? []
+          : await db
+              .select()
+              .from(appsTable)
+              .where(and(ne(appsTable.id, app.id), eq(appsTable.organizationId, app.organizationId)))
+              .orderBy(asc(appsTable.id));
       const otherApps: OtherAppCard[] = [];
       for (const o of others) {
         otherApps.push({
@@ -308,7 +320,7 @@ async function executePlanTurnInner(conversationId: number, assistantMessageId: 
       const runner = new PlanToolRunner(
         {
         items: toolItems,
-        readApp: readAppCard,
+        readApp: (slug: string) => readAppCard(slug, app.organizationId),
         hash: itemHash,
         pageActions: () => app.pageActions,
         pagesSeen: () => app.embedPagesSeen,
@@ -332,7 +344,7 @@ async function executePlanTurnInner(conversationId: number, assistantMessageId: 
         conv.userId,
       );
       // Un solo lettore del codice per turno (un solo controllo dello sha per app)
-      const codeRunner = codeInfo.ok ? new CodeToolRunner(conv.userId, app.id) : null;
+      const codeRunner = codeInfo.ok ? new CodeToolRunner(conv.userId, app.id, app.organizationId) : null;
       // Un solo lettore di pagine web per turno (sempre offerto)
       const webReader = new WebPageReader(conv.userId);
       // Una sola ricerca delle best practice per turno (con l'interruttore acceso)
@@ -370,7 +382,7 @@ async function executePlanTurnInner(conversationId: number, assistantMessageId: 
               : isWebTool(call.name)
                 ? webReader.run(call)
                 : isArchitectureTool(call.name)
-                  ? runArchitectureChatTool(app, call.arguments)
+                  ? runArchitectureChatTool(app, call.arguments, app.organizationId)
                   : searcher && isBestPracticeTool(call.name)
                     ? searcher.run(parseToolArgs(call.arguments))
                     : runner.run(call),

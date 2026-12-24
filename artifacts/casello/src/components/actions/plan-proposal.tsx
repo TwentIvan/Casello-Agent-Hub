@@ -9,6 +9,7 @@ export const ACTION_KIND_LABELS: Record<QueuedActionKind, string> = {
   bug: "Bug",
   release: "Rilascio",
   app_bootstrap: "Nuova app",
+  catalog_change: "Modifica del catalogo",
 };
 
 export function isPlanItem(action: Pick<QueuedAction, "kind">): boolean {

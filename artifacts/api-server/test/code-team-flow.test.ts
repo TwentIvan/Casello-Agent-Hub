@@ -32,6 +32,7 @@ import { createNode } from "../src/lib/nodes/nodes";
 import { claimTask, gitTokenForTask, heartbeat, reportTask } from "../src/lib/nodes/protocol";
 import { getPlan, writePlanVersion } from "../src/lib/teams/plan";
 import { settleTaskExecutions, startTask } from "../src/lib/teams/task-runner";
+import { createOrg } from "./org-fixtures";
 
 // Prova di flusso degli strumenti GitHub delle squadre: finto provider per il modello del ruolo, finto GitHub con Git,
 // PR e CI, PGlite. Il capo si guida passo per passo (assegnazione con startTask, motivi dei turni letti dal DB).
@@ -149,7 +150,7 @@ describe("flusso: ruolo cloud con codice", () => {
     modelId = model!.id;
     const [app] = await db
       .insert(appsTable)
-      .values({ name: "The Hub Up", slug: "hub-up", baseUrl: "http://hub.example", sourceType: "github", sourceRepo: REPO, sourceInstallationId: INST })
+      .values({ organizationId: await createOrg(), name: "The Hub Up", slug: "hub-up", baseUrl: "http://hub.example", sourceType: "github", sourceRepo: REPO, sourceInstallationId: INST })
       .returning();
     const base = { runsOn: "cloud" as const, aiModelId: modelId, tools: [], skills: [], localSkills: [] };
     const roles: InstanceRoleData[] = [
@@ -354,7 +355,7 @@ describe("flusso: merge automatico (code: merge)", () => {
     const [model] = await db.insert(aiModelsTable).values({ accountId: account!.id, modelId: "fake-model", displayName: "Fake", priceInputPerMtok: "1000", priceOutputPerMtok: "2000" }).returning();
     const [app] = await db
       .insert(appsTable)
-      .values({ name: "The Hub Up", slug: "hub-up", baseUrl: "http://hub.example", sourceType: "github", sourceRepo: REPO, sourceInstallationId: INST })
+      .values({ organizationId: await createOrg(), name: "The Hub Up", slug: "hub-up", baseUrl: "http://hub.example", sourceType: "github", sourceRepo: REPO, sourceInstallationId: INST })
       .returning();
     const base = { runsOn: "cloud" as const, aiModelId: model!.id, tools: [], skills: [], localSkills: [] };
     const roles: InstanceRoleData[] = [
@@ -618,7 +619,7 @@ describe("flusso: lavoro su branch unico e Porta in produzione (§15.7)", () => 
     const [model] = await db.insert(aiModelsTable).values({ accountId: account!.id, modelId: "fake-model", displayName: "Fake", priceInputPerMtok: "1000", priceOutputPerMtok: "2000" }).returning();
     const [app] = await db
       .insert(appsTable)
-      .values({ name: "The Hub Up", slug: "hub-up", baseUrl: "http://hub.example", sourceType: "github", sourceRepo: REPO, sourceInstallationId: INST, stagingBranch: "staging", stagingUrl: "https://prova.hub.example" })
+      .values({ organizationId: await createOrg(), name: "The Hub Up", slug: "hub-up", baseUrl: "http://hub.example", sourceType: "github", sourceRepo: REPO, sourceInstallationId: INST, stagingBranch: "staging", stagingUrl: "https://prova.hub.example" })
       .returning();
     const base = { runsOn: "cloud" as const, aiModelId: model!.id, tools: [], skills: [], localSkills: [] };
     const roles: InstanceRoleData[] = [

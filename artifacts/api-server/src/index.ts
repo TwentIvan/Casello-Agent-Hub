@@ -38,6 +38,7 @@ import { startCatalogScheduler } from "./lib/catalog/scheduler";
 import { ensureProviderRegistry } from "./lib/catalog/provider-registry";
 import { assertSecretKey } from "./lib/secrets";
 import { pool } from "@workspace/db";
+import { allowedEmailsFromEnv, seedPlatformAdmins } from "./lib/org/platform";
 import { runMigrations, MigrationError, errorCode } from "./lib/migrations/runner";
 import { migrationsDir, migrationsDisabled } from "./lib/migrations/config";
 import { installShutdownHandlers, stopOnShutdown } from "./lib/shutdown";
@@ -78,6 +79,16 @@ if (!migrationsDisabled()) {
     );
     process.exit(1);
   }
+}
+
+// Amministratori della piattaforma da ALLOWED_EMAILS (spec organizzazioni §5): promossi se esistono, altrimenti invitati senza
+// scadenza; gli inviti della semina per email tolte dalla variabile si revocano; non toglie mai nessun amministratore.
+// Un errore non ferma l'avvio (la chiave d'emergenza vale comunque al login).
+try {
+  const { revokedInvites } = await seedPlatformAdmins(allowedEmailsFromEnv());
+  if (revokedInvites > 0) logger.info({ count: revokedInvites }, "Inviti della semina revocati: email non più in ALLOWED_EMAILS");
+} catch (err) {
+  logger.error({ errName: err instanceof Error ? err.name : "unknown" }, "Semina degli amministratori della piattaforma non riuscita");
 }
 
 // Lavoro interrotto (lib/interrupted-work.ts): all'avvio si chiude solo quello oltre le soglie, perché durante un deploy il

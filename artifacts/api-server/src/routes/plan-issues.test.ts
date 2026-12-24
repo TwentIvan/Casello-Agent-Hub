@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { eq } from "drizzle-orm";
 import { db, pool, analysesTable, analysisItemsTable, appsTable, githubInstallationsTable } from "@workspace/db";
 import { startFakeGithub, type FakeGithub, type FakeGithubRequest } from "../../test/fake-github";
+import { devOrganizationId } from "../../test/org-fixtures";
 
 // Creazione delle issue GitHub dalle voci approvate del piano (POST /apps/:id/plan/issues), con il
 // finto GitHub. Senza login (AUTH_DISABLED=true: utente di sviluppo). Le richieste passano da un
@@ -207,7 +208,7 @@ beforeEach(async () => {
   });
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example", sourceType: "github", sourceRepo: REPO, sourceInstallationId: 11 })
+    .values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example", sourceType: "github", sourceRepo: REPO, sourceInstallationId: 11, organizationId: await devOrganizationId() })
     .returning();
   appId = app!.id;
   analysisId = await newAnalysis(appId);
@@ -301,7 +302,7 @@ describe("POST /apps/:id/plan/issues", () => {
   it("voce di un'altra app → 400; voce non approvata → skipped", async () => {
     const [other] = await db
       .insert(appsTable)
-      .values({ name: "Altra", slug: "altra", baseUrl: "https://altra.example" })
+      .values({ name: "Altra", slug: "altra", baseUrl: "https://altra.example", organizationId: await devOrganizationId() })
       .returning();
     const foreign = await addItem("evolution", evolution("Altrove"), { analysisId: await newAnalysis(other!.id) });
     const mine = await addItem("evolution", evolution("Mia"));

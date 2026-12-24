@@ -8,6 +8,7 @@ import { createApiToken } from "../src/lib/api-tokens";
 import { ensureEmbedClients } from "../src/lib/embed/clients";
 import { resetPageSeen } from "../src/lib/embed/status";
 import { resetEmbedStatusLimits } from "../src/middlewares/rate-limit";
+import { ensureMember, asMember } from "./org-fixtures";
 
 // GET /api/embed/status: solo sessione o token del pannello, App ospite del client, tipi di pagina visti, limite 60/min.
 
@@ -46,14 +47,17 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await pool.query("TRUNCATE oauth_clients, apps, users RESTART IDENTITY CASCADE");
-  await db.insert(usersTable).values({ email: "dev@localhost" });
+  const [dev] = await db.insert(usersTable).values({ email: "dev@localhost" }).returning();
+  // Il pannello lavora nell'organizzazione dell'App ospite, di cui l'utente è membro
+  const organizationId = await ensureMember(dev!.id);
   await ensureEmbedClients();
   await db.insert(appsTable).values([
-    { name: "Botcave", slug: "casello", baseUrl: "http://casello.example" },
+    { name: "Botcave", slug: "casello", baseUrl: "http://casello.example", organizationId },
     {
       name: "The Hub Up",
       slug: "thu",
       baseUrl: ORIGIN,
+      organizationId,
       pageActions: [{ page: "task", label: "Esegui", request: "Esegui il task" }],
     },
   ]);
@@ -137,7 +141,7 @@ describe("GET /api/embed/status", () => {
     expect(r.status).toBe(200);
     expect(r.json.botNames.lead).toBe("Barbara");
     const [user] = await db.select().from(usersTable).where(eq(usersTable.email, "dev@localhost"));
-    const { token } = await createApiToken(user!.id, "t", 1, ["api:read"]);
+    const { token } = await createApiToken(await asMember(user!.id), "t", 1, ["api:read"]);
     expect((await status("page=dashboard", token)).status).toBe(403);
   });
 

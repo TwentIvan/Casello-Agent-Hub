@@ -7,6 +7,7 @@ import { encryptSecret } from "../lib/secrets";
 import { isAlfredModelName } from "../lib/alfred/config";
 import { startFakeGemini, type FakeGemini } from "../../test/fake-gemini";
 import { nodeModelFor } from "../../test/node-turn-fixture";
+import { asMember } from "../../test/org-fixtures";
 
 // Modello e voce di Alfred sull'app completa senza login (AUTH_DISABLED=true: utente dev@localhost). Gemini è finto:
 // GEMINI_NATIVE_BASE punta al finto, gli account hanno un indirizzo https segnaposto mai contattato.
@@ -256,7 +257,7 @@ describe("PUT /account/alfred", () => {
     try {
       process.env["ALLOWED_EMAILS"] = "token@example.com";
       const [user] = await db.insert(usersTable).values({ email: "token@example.com", name: "Token" }).returning();
-      const { token } = await createApiToken(user!.id, "Script", 30, ["api:read", "api:write"]);
+      const { token } = await createApiToken(await asMember(user!.id), "Script", 30, ["api:read", "api:write"]);
       const put = await api("PUT", "/account/alfred", { aiModelId: null }, token);
       expect(put.status).toBe(403);
       expect(put.json).toEqual({ error: "operazione disponibile solo con il login" });

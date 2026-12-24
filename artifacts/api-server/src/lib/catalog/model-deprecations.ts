@@ -28,9 +28,10 @@ export interface ModelUseDeprecation extends ModelUse {
 /**
  * Usi (tutte le sedi) il cui modello è ritirato o ha la dismissione entro `DEPRECATION_WARNING_DAYS` giorni, ordinati
  * per dismissione (i ritirati senza data per primi) e poi per testo. Il sostituto si cerca tra i modelli di
- * `candidatesFor` (es. l'utente della richiesta) o, senza, tra quelli del proprietario del modello.
+ * `candidatesFor` (es. l'utente della richiesta) o, senza, tra quelli del proprietario del modello. Con `organizationId` gli
+ * oggetti condivisi solo di quell'organizzazione (le route: mai nomi di oggetti di un'altra).
  */
-export async function findDeprecatingUses(opts: { now?: Date; candidatesFor?: number } = {}): Promise<ModelUseDeprecation[]> {
+export async function findDeprecatingUses(opts: { now?: Date; candidatesFor?: number; organizationId?: number } = {}): Promise<ModelUseDeprecation[]> {
   const now = opts.now ?? new Date();
   const limit = new Date(now.getTime() + DEPRECATION_WARNING_DAYS * DAY_MS);
   const models = await db
@@ -52,7 +53,7 @@ export async function findDeprecatingUses(opts: { now?: Date; candidatesFor?: nu
     );
   if (!models.length) return [];
   const byId = new Map(models.map((m) => [m.id, m]));
-  const uses = await listModelUses({ aiModelIds: [...byId.keys()] });
+  const uses = await listModelUses({ aiModelIds: [...byId.keys()], ...(opts.organizationId !== undefined ? { organizationId: opts.organizationId } : {}) });
   if (!uses.length) return [];
 
   const users = [...new Set(opts.candidatesFor !== undefined ? [opts.candidatesFor] : uses.map((u) => byId.get(u.aiModelId)!.ownerUserId!))];

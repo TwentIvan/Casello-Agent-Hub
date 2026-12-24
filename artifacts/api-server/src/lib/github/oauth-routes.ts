@@ -7,7 +7,8 @@ import { Router, type IRouter, type Request, type Response, type NextFunction } 
 import { currentUserId, requireAuth, safeReturnTo, sessionOnly, sessionUserId, type SessionUser } from "../auth";
 import { logger } from "../logger";
 import { recordAudit } from "../audit/record";
-import { IdentityConflictError, isAllowed, linkIdentity, resolveLogin, unlinkIdentity, type LoginIdentity } from "../users";
+import { IdentityConflictError, linkIdentity, unlinkIdentity, type LoginIdentity } from "../users";
+import { LoginDeniedError, admitLogin, chooseCurrentOrganization } from "../org/membership";
 import { exchangeCode, getGithubUser, getVerifiedEmails, GithubError } from "./app";
 import type { GithubConfig } from "./config";
 import { syncInstallations } from "./installations";
@@ -41,7 +42,7 @@ function errorSummary(err: unknown): { errName: string; status: number | null } 
  */
 async function syncWithoutBlocking(cfg: GithubConfig, userId: number, token: string): Promise<void> {
   try {
-    await syncInstallations(cfg, userId, token);
+    await syncInstallations(cfg, userId, token, await chooseCurrentOrganization(userId));
   } catch (err) {
     logger.warn(errorSummary(err), "Sincronizzazione delle installazioni GitHub fallita");
   }
@@ -116,15 +117,24 @@ export function githubAuthRouter(cfg: GithubConfig, opts: { publicAppUrl: string
       const primaryEmail = emails.primary ?? emails.all[0] ?? null;
 
       if (pending.mode === "login") {
-        // Senza email verificata o senza email ammessa non si crea nessun utente
-        if (primaryEmail === null || !isAllowed(emails.all)) {
-          logger.warn({ githubUserId: ghUser.id }, "Login GitHub rifiutato: email GitHub non autorizzata");
+        // Senza email verificata, o senza appartenenza né invito per una delle email verificate, non si crea nessun utente
+        if (primaryEmail === null) {
+          logger.warn({ githubUserId: ghUser.id }, "Login GitHub rifiutato: nessuna email verificata");
           res.redirect("/?auth=denied&provider=github");
           return;
         }
         const identity = toIdentity(ghUser, emails.all, primaryEmail);
-        const dbUser = await resolveLogin(identity);
+        let dbUser: Awaited<ReturnType<typeof admitLogin>>;
+        try {
+          dbUser = await admitLogin(identity, req.ip ?? null);
+        } catch (err) {
+          if (!(err instanceof LoginDeniedError)) throw err;
+          logger.warn({ githubUserId: ghUser.id }, "Login GitHub rifiutato: account non abilitato (nessuna organizzazione né invito)");
+          res.redirect("/?auth=denied&provider=github");
+          return;
+        }
         await syncWithoutBlocking(cfg, dbUser.id, token);
+        const currentOrganizationId = await chooseCurrentOrganization(dbUser.id);
         const user: SessionUser = { email: dbUser.email, name: dbUser.name, picture: dbUser.picture };
         // Nuovo id di sessione al login (contro la session fixation), come per Google
         req.session.regenerate((err) => {
@@ -136,6 +146,7 @@ export function githubAuthRouter(cfg: GithubConfig, opts: { publicAppUrl: string
           req.session.userId = dbUser.id;
           req.session.user = user;
           req.session.loginAt = Date.now();
+          if (currentOrganizationId !== null) req.session.currentOrganizationId = currentOrganizationId;
           void recordAudit({ userId: dbUser.id, action: "auth.login", objectType: null, detail: { provider: "github" }, via: "session", ip: req.ip ?? null });
           req.session.save(() => res.redirect(pending.returnTo));
         });

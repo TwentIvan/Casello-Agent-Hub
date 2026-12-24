@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { db, pool, appsTable, usersTable } from "@workspace/db";
 import { STAGING_MESSAGES } from "../src/lib/teams/staging";
+import { devOrganizationId } from "./org-fixtures";
 
 // Branch e indirizzo di prova dell'App (lavoro su branch unico) con PATCH /apps/:id, sull'app completa con AUTH_DISABLED=true.
 
@@ -48,7 +49,7 @@ beforeEach(async () => {
   await db.insert(usersTable).values({ email: DEV_EMAIL, name: "Dev" });
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "Hub", slug: "hub", baseUrl: "https://hub.example", sourceBranch: "develop" })
+    .values({ name: "Hub", slug: "hub", baseUrl: "https://hub.example", sourceBranch: "develop", organizationId: await devOrganizationId() })
     .returning();
   appId = app!.id;
 });

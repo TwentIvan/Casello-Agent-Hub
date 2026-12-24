@@ -22,6 +22,7 @@ import { scheduleRuns, startRunQueue, MAX_PENDING_PER_AGENT } from "./run-queue"
 import { ESCALATION_MESSAGES, ESCALATION_ORIGIN_INPUT_MAX, ESCALATION_TOOL_NAME, escalationInput } from "./escalation";
 import { encryptSecret } from "./secrets";
 import { allowTestLoopback } from "../../test/fake-provider";
+import { devOrganizationId } from "../../test/org-fixtures";
 
 // Segnalazione al Responsabile di prodotto. Il finto provider distingue le due run dal prompt di sistema: la run
 // dell'agente di area riceve le risposte in coda (`areaReplies`), quella del Responsabile risponde subito con un
@@ -164,7 +165,8 @@ async function seed(
   const [model] = await db.insert(aiModelsTable).values({ accountId: account!.id, modelId: "m", displayName: "M" }).returning();
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "The Hub Up", slug: "thu", baseUrl: "http://thu.example", userAuth: { header: "authorization", scheme: "Bearer" } })
+    // Organizzazione dell'utente di sviluppo: le run si leggono anche da GET /runs/:id con AUTH_DISABLED
+    .values({ organizationId: await devOrganizationId(), name: "The Hub Up", slug: "thu", baseUrl: "http://thu.example", userAuth: { header: "authorization", scheme: "Bearer" } })
     .returning();
   const [lead] = await db
     .insert(agentsTable)
@@ -176,7 +178,7 @@ async function seed(
     .returning();
   const [run] = await db
     .insert(runsTable)
-    .values({ agentId: area!.id, aiModelId: model!.id, input: opts.input ?? "Email del cliente" })
+    .values({ agentId: area!.id, aiModelId: model!.id, input: opts.input ?? "Email del cliente", organizationId: app!.organizationId })
     .returning();
   return { appId: app!.id, leadId: lead!.id, areaId: area!.id, runId: run!.id };
 }

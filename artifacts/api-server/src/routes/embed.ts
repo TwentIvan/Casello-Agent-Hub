@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
 import { GetEmbedConfigQueryParams, GetEmbedConfigResponse, GetEmbedStatusQueryParams, GetEmbedStatusResponse } from "@workspace/api-zod";
-import { currentUserId, sessionOrEmbed } from "../lib/auth";
+import { currentUserId, orgActor, sessionOrEmbed } from "../lib/auth";
 import { HttpError } from "../lib/ai/node-account";
 import { PAGE_ACTION_MESSAGES, PAGE_RE } from "../lib/apps/page-actions";
 import { requireHostApp } from "../lib/embed/host-app";
@@ -51,7 +51,7 @@ embedStatusRouter.get("/embed/status", sessionOrEmbed, async (req, res) => {
       // Il tipo di pagina visto è un di più: un errore di scrittura non deve far fallire lo stato
       logger.warn({ appId: app.id, err: e instanceof Error ? e.name : "errore" }, "embed: tipo di pagina non registrato");
     }
-    res.json(GetEmbedStatusResponse.parse(await embedStatus(userId, app, page)));
+    res.json(GetEmbedStatusResponse.parse(await embedStatus(orgActor(req), app, page)));
   } catch (err) {
     if (!(err instanceof HttpError)) throw err;
     res.status(err.status).json({ error: err.message });

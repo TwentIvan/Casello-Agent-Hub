@@ -27,6 +27,7 @@ import {
   localOpenApi,
   localPhaseInstructions,
   pingLocalAnalysis,
+  requireLocalInOrganization,
   submitLocalPhase,
   type LocalSourceOptions,
 } from "../architect/local-executor";
@@ -50,6 +51,7 @@ import {
 import { PROPOSAL_MESSAGES, PROPOSAL_STEPS_MAX } from "../actions/proposal";
 import { TOKEN_MESSAGES, type TokenScope } from "../api-tokens";
 import { requireApiToken } from "./auth";
+import type { OrgActor, OrgRole } from "../org/types";
 
 /** Chiamate al minuto per utente (spec §9). */
 export const MCP_RATE_LIMIT = { limit: 60, windowMs: 60_000 } as const;
@@ -103,8 +105,19 @@ function decodeResult(value: unknown): unknown {
 // --- Server -------------------------------------------------------------------------------------
 
 /** Server MCP con gli otto strumenti dell'agente locale. */
-export function createMcpServer(sources: LocalSourceOptions = {}, userId: number, scopes: readonly TokenScope[] = ["mcp"]): McpServer {
+export function createMcpServer(
+  sources: LocalSourceOptions = {},
+  userId: number,
+  scopes: readonly TokenScope[] = ["mcp"],
+  /** Organizzazione e ruolo del token (`requireApiToken`): il centralino applica le stesse regole delle route. */
+  org?: { organizationId: number; role: OrgRole },
+): McpServer {
   const server = new McpServer(SERVER_INFO);
+  // Gli strumenti dell'agente locale lavorano solo sulle analisi dell'organizzazione del token (cas_: quella della
+  // creazione; cao_: quella del collegamento). Senza organizzazione (non dovrebbe accadere) nessuna analisi è visibile.
+  const organizationId = org?.organizationId ?? 0;
+  /** Analisi di un'altra organizzazione → «non trovata», prima di toccare lease e sorgenti dell'App. */
+  const inOrg = (id: number) => requireLocalInOrganization(id, organizationId);
 
   server.registerTool(
     "list_analyses",
@@ -115,7 +128,7 @@ export function createMcpServer(sources: LocalSourceOptions = {}, userId: number
     },
     () =>
       run("list_analyses", async () => ({
-        analyses: (await listOpenLocalAnalyses()).map((a) => ({
+        analyses: (await listOpenLocalAnalyses(organizationId)).map((a) => ({
           ...a,
           leaseUntil: a.leaseUntil ? a.leaseUntil.toISOString() : null,
         })),
@@ -133,7 +146,7 @@ export function createMcpServer(sources: LocalSourceOptions = {}, userId: number
     },
     ({ analysisId: id, label }) =>
       run("claim_analysis", async () => {
-        const claim = await claimLocalAnalysis(id, label, new Date(), sources);
+        const claim = await claimLocalAnalysis(id, label, new Date(), sources, organizationId);
         return {
           analysisId: id,
           leaseToken: claim.leaseToken,
@@ -151,7 +164,11 @@ export function createMcpServer(sources: LocalSourceOptions = {}, userId: number
         "Istruzioni della fase corrente: `system` e `user` sono il prompt da seguire, con l'esempio JSON dell'esito e gli appunti delle fasi precedenti. Esegui la fase sul clone locale e consegna con submit_phase.",
       inputSchema: { analysisId, leaseToken },
     },
-    ({ analysisId: id, leaseToken: lease }) => run("get_phase_instructions", () => localPhaseInstructions(id, lease, new Date(), sources, userId)),
+    ({ analysisId: id, leaseToken: lease }) =>
+      run("get_phase_instructions", async () => {
+        await inOrg(id);
+        return localPhaseInstructions(id, lease, new Date(), sources, userId);
+      }),
   );
 
   server.registerTool(
@@ -170,6 +187,7 @@ export function createMcpServer(sources: LocalSourceOptions = {}, userId: number
     },
     ({ analysisId: id, leaseToken: lease, prefix, offset, method, path }) =>
       run("read_openapi", async () => {
+        await inOrg(id);
         const doc = await localOpenApi(id, lease, new Date(), sources);
         if (!doc) return { hasOpenApi: false, content: "L'app non espone un contratto OpenAPI raggiungibile." };
         const content =
@@ -195,6 +213,7 @@ export function createMcpServer(sources: LocalSourceOptions = {}, userId: number
     },
     ({ analysisId: id, leaseToken: lease, prefix, offset, name }) =>
       run("read_mcp_tools", async () => {
+        await inOrg(id);
         const tools = await localMcpTools(id, lease);
         if (!tools) return { hasMcp: false, content: "L'app non ha un server MCP raggiungibile." };
         const content = name
@@ -219,6 +238,7 @@ export function createMcpServer(sources: LocalSourceOptions = {}, userId: number
     },
     ({ analysisId: id, leaseToken: lease, phase, result, sourceCommit }) =>
       run("submit_phase", async () => {
+        await inOrg(id);
         const outcome = await submitLocalPhase(id, lease, phase, decodeResult(result), sourceCommit);
         if (!outcome.ok) return { ok: false, error: "esito non valido", issues: outcome.issues };
         return outcome;
@@ -233,6 +253,7 @@ export function createMcpServer(sources: LocalSourceOptions = {}, userId: number
     },
     ({ analysisId: id, leaseToken: lease }) =>
       run("ping_analysis", async () => {
+        await inOrg(id);
         const { leaseUntil } = await pingLocalAnalysis(id, lease);
         return { leaseUntil: leaseUntil.toISOString() };
       }),
@@ -250,12 +271,13 @@ export function createMcpServer(sources: LocalSourceOptions = {}, userId: number
     },
     ({ analysisId: id, leaseToken: lease, reason }) =>
       run("abandon_analysis", async () => {
+        await inOrg(id);
         await abandonLocalAnalysis(id, lease, reason);
         return { ok: true };
       }),
   );
 
-  registerCentralinoTools(server, userId, scopes);
+  registerCentralinoTools(server, userId, scopes, org);
 
   return server;
 }
@@ -264,8 +286,10 @@ export function createMcpServer(sources: LocalSourceOptions = {}, userId: number
  * Strumenti del centralino: Claude dell'utente segue le sue squadre e decide la coda delle conferme. Decidere la coda
  * (`approva`, `rifiuta`) vuole anche l'ambito `api:write` del token, come le route HTTP, e ne consuma il limite.
  */
-function registerCentralinoTools(server: McpServer, userId: number, scopes: readonly TokenScope[]): void {
+function registerCentralinoTools(server: McpServer, userId: number, scopes: readonly TokenScope[], org?: { organizationId: number; role: OrgRole }): void {
   const canDecide = scopes.includes("api:write");
+  // Senza organizzazione (non dovrebbe accadere: requireApiToken la mette sempre) nessuna squadra è visibile
+  const actor: OrgActor = { userId, organizationId: org?.organizationId ?? 0, role: org?.role ?? "member", channel: "token" };
   const scopeError = () => jsonResult({ error: TOKEN_MESSAGES.scope }, true);
   const teamId = z.number().int().positive().describe("Id della squadra (da squadre_stato)");
   const number = z.number().int().positive().describe("Numero della voce in coda (da coda_da_confermare)");
@@ -278,7 +302,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
-    () => run("squadre_stato", () => teamsStatus(userId)),
+    () => run("squadre_stato", () => teamsStatus(actor)),
   );
 
   server.registerTool(
@@ -287,7 +311,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
       description: "Eventi non letti delle squadre dell'utente, dal più recente. Gli eventi restituiti si segnano come letti.",
       inputSchema: {},
     },
-    () => run("bollettino", () => readBulletin(userId)),
+    () => run("bollettino", () => readBulletin(actor)),
   );
 
   server.registerTool(
@@ -297,7 +321,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
       inputSchema: { id: teamId },
       annotations: { readOnlyHint: true },
     },
-    ({ id }) => run("squadra_dettaglio", () => teamDetail(userId, id)),
+    ({ id }) => run("squadra_dettaglio", () => teamDetail(actor, id)),
   );
 
   server.registerTool(
@@ -306,7 +330,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
       description: "Scrive al capo di una squadra attiva: parte un turno del capo con la richiesta. Al massimo 10 messaggi al minuto.",
       inputSchema: { id: teamId, testo: z.string().max(4_000).describe("Richiesta per il capo, al massimo 4 000 caratteri") },
     },
-    ({ id, testo }) => run("invia_al_capo", () => messageToLead(userId, id, testo)),
+    ({ id, testo }) => run("invia_al_capo", () => messageToLead(actor, id, testo)),
   );
 
   server.registerTool(
@@ -317,7 +341,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
-    () => run("coda_da_confermare", () => pendingQueue(userId)),
+    () => run("coda_da_confermare", () => pendingQueue(actor)),
   );
 
   server.registerTool(
@@ -327,7 +351,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
-    () => run("elenca_app", () => listLeadApps(userId)),
+    () => run("elenca_app", () => listLeadApps(actor)),
   );
 
   server.registerTool(
@@ -341,7 +365,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
       },
     },
     ({ richiesta, app }) =>
-      canDecide ? run("chiedi_al_responsabile", () => askProductLead(userId, { richiesta, app })) : scopeError(),
+      canDecide ? run("chiedi_al_responsabile", () => askProductLead(actor, { richiesta, app })) : scopeError(),
   );
 
   server.registerTool(
@@ -353,7 +377,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
     },
     ({ id }) =>
       run("leggi_run", async () => {
-        const view = await readLeadRun(userId, id);
+        const view = await readLeadRun(actor, id);
         if (!view) throw new CentralinoError("run non trovata");
         return view;
       }),
@@ -380,7 +404,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
       return run("approva", async () => {
         const exclude = normalizeExclude(escludi);
         if (exclude === null) throw new CentralinoError(PROPOSAL_MESSAGES.badExclude);
-        return approvePending(userId, numero, userToken, exclude);
+        return approvePending(actor, numero, userToken, exclude);
       });
     },
   );
@@ -393,7 +417,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
       inputSchema: { numero: number, nota: z.string().max(500).optional().describe("Motivo del rifiuto") },
       annotations: { destructiveHint: true },
     },
-    ({ numero, nota }) => (canDecide ? run("rifiuta", () => rejectPending(userId, numero, nota)) : scopeError()),
+    ({ numero, nota }) => (canDecide ? run("rifiuta", () => rejectPending(actor, numero, nota)) : scopeError()),
   );
 }
 
@@ -418,7 +442,13 @@ export function mcpRouter(opts: McpRouterOptions = {}): Router {
   const limiter = rateLimit({ ...(opts.rateLimit ?? MCP_RATE_LIMIT), key: (req) => `user:${req.mcpUserId ?? "?"}` });
 
   const handle: RequestHandler = async (req, res) => {
-    const server = createMcpServer(opts.sources, req.mcpUserId!, req.mcpScopes); // impostati da requireApiToken
+    // impostati da requireApiToken
+    const server = createMcpServer(
+      opts.sources,
+      req.mcpUserId!,
+      req.mcpScopes,
+      req.mcpOrganizationId !== undefined && req.mcpRole !== undefined ? { organizationId: req.mcpOrganizationId, role: req.mcpRole } : undefined,
+    );
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       void transport.close();

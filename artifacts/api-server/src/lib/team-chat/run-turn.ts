@@ -187,12 +187,12 @@ async function executeTeamChatTurnInner(conversationId: number, assistantMessage
       const { history, userMessage } = await loadHistory(conversationId, assistantMessageId);
       // Codice dell'app di riferimento della squadra (un solo lettore per turno)
       const [refApp] = await db
-        .select({ app: appsTable })
+        .select({ app: appsTable, organizationId: teamInstancesTable.organizationId })
         .from(teamInstancesTable)
         .innerJoin(appsTable, eq(appsTable.id, teamInstancesTable.refAppId))
         .where(eq(teamInstancesTable.id, conv.teamInstanceId))
         .limit(1);
-      const codeRunner = refApp && (await codeAvailability(conv.userId, refApp.app)).ok ? new CodeToolRunner(conv.userId, refApp.app.id) : null;
+      const codeRunner = refApp && (await codeAvailability(conv.userId, refApp.app)).ok ? new CodeToolRunner(conv.userId, refApp.app.id, refApp.organizationId) : null;
       // Un solo lettore di pagine web per turno (sempre offerto)
       const webReader = new WebPageReader(conv.userId);
       const contextMessages = buildTeamChatMessages({
@@ -247,7 +247,8 @@ async function executeTeamChatTurnInner(conversationId: number, assistantMessage
                 : isWebTool(call.name)
                   ? webReader.run(call)
                   : isArchitectureTool(call.name)
-                    ? runArchitectureChatTool(refApp?.app ?? null, call.arguments)
+                    ? // Gli slug solo nell'organizzazione della squadra
+                      runArchitectureChatTool(refApp?.app ?? null, call.arguments, refApp?.organizationId ?? null)
                     : searcher && isBestPracticeTool(call.name)
                       ? searcher.run(parseToolArgs(call.arguments))
                       : runner.run(call),

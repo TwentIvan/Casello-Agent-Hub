@@ -1,5 +1,6 @@
-import { pgTable, pgEnum, serial, integer, text, timestamp, unique, numeric, jsonb, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { pgTable, pgEnum, serial, integer, text, timestamp, unique, numeric, jsonb, boolean, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { aiModelsTable } from "./ai-models";
+import { organizationsTable } from "./organizations";
 
 export const bestPracticeModeEnum = pgEnum("best_practice_mode", ["always", "on_request"]);
 
@@ -36,6 +37,10 @@ export const usersTable = pgTable(
     // 7 giorni senza scarti) e ultimo scarto. Avviso in «Oggi» per 7 giorni dall'ultimo
     queueFullDrops: integer("queue_full_drops").notNull().default(0),
     queueFullLastAt: timestamp("queue_full_last_at"),
+    // Amministratore della piattaforma (crea organizzazioni, invita altri amministratori)
+    platformAdmin: boolean("platform_admin").notNull().default(false),
+    // Ultima organizzazione scelta nella console; null = nessuna (si ripiega sulla prima)
+    lastOrganizationId: integer("last_organization_id").references((): AnyPgColumn => organizationsTable.id, { onDelete: "set null" }),
   },
   (table) => [unique("users_email_unique").on(table.email)],
 );

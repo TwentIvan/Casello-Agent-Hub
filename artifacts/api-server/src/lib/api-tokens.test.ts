@@ -1,7 +1,9 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { db, pool, apiTokensTable, usersTable } from "@workspace/db";
+import { db, pool, apiTokensTable, appsTable, usersTable } from "@workspace/db";
 import { ApiTokenInputError, type TokenScope, authenticateApiToken, createApiToken, listApiTokens, revokeApiToken } from "./api-tokens";
+import { resetCanEnterCache } from "./org/enter-cache";
+import { ensureMember, removeMemberRow } from "../../test/org-fixtures";
 
 // Token personali sul Postgres di prova (PGlite del global setup)
 
@@ -9,12 +11,16 @@ const savedAllowed = process.env.ALLOWED_EMAILS;
 const DAY = 86_400_000;
 
 let userId: number;
+let organizationId: number;
 
 beforeEach(async () => {
+  // Gli id degli utenti ripartono da 1 a ogni test: l'esito di canEnter in cache non deve passare da un test all'altro
+  resetCanEnterCache();
   process.env.ALLOWED_EMAILS = "ivan@example.com";
   await pool.query("TRUNCATE users RESTART IDENTITY CASCADE");
   const [user] = await db.insert(usersTable).values({ email: "ivan@example.com" }).returning();
   userId = user!.id;
+  organizationId = await ensureMember(userId);
 });
 
 afterAll(async () => {
@@ -29,7 +35,8 @@ describe("createApiToken", () => {
     expect(token).toMatch(/^cas_[A-Za-z0-9_-]{43}$/);
     expect(row.name).toBe("Portatile");
     expect(row.expiresAt.getTime()).toBeGreaterThan(Date.now() + 29 * DAY);
-    expect(await authenticateApiToken(token)).toEqual({ userId, tokenId: row.id, scopes: ["mcp"], nodeId: null });
+    expect(await authenticateApiToken(token)).toEqual({ userId, tokenId: row.id, scopes: ["mcp"], nodeId: null, organizationId, role: "admin", appId: null });
+    expect(row.organizationId).toBe(organizationId);
   });
 
   it("default mcp", async () => {
@@ -42,9 +49,11 @@ describe("createApiToken", () => {
     expect(row.scopes).toEqual(["mcp", "api:write"]);
   });
 
-  it("ambito runs accettato; node ancora rifiutato", async () => {
-    const { row } = await createApiToken(userId, "Hub", 30, ["runs"]);
+  it("ambito runs accettato con un'App dell'organizzazione; node ancora rifiutato", async () => {
+    const [app] = await db.insert(appsTable).values({ name: "Hub", slug: "hub", baseUrl: "https://hub.example.test", organizationId }).returning();
+    const { row } = await createApiToken(userId, "Hub", 30, ["runs"], { appId: app!.id });
     expect(row.scopes).toEqual(["runs"]);
+    expect(row.appId).toBe(app!.id);
     await expect(createApiToken(userId, "x", 30, ["node"] as TokenScope[])).rejects.toBeInstanceOf(ApiTokenInputError);
   });
 
@@ -86,7 +95,15 @@ describe("createApiToken", () => {
 describe("authenticateApiToken", () => {
   it("authenticate restituisce gli ambiti", async () => {
     const { token, row } = await createApiToken(userId, "Portatile", 30, ["api:read", "api:write"]);
-    expect(await authenticateApiToken(token)).toEqual({ userId, tokenId: row.id, scopes: ["api:read", "api:write"], nodeId: null });
+    expect(await authenticateApiToken(token)).toEqual({
+      userId,
+      tokenId: row.id,
+      scopes: ["api:read", "api:write"],
+      nodeId: null,
+      organizationId,
+      role: "admin",
+      appId: null,
+    });
   });
 
   it("null per un token sconosciuto", async () => {
@@ -106,9 +123,10 @@ describe("authenticateApiToken", () => {
     expect(await authenticateApiToken(token, new Date(row.expiresAt.getTime() + 1000))).toBeNull();
   });
 
-  it("null se l'email dell'utente non è più ammessa", async () => {
+  it("null se l'utente non è più membro dell'organizzazione del token", async () => {
     const { token } = await createApiToken(userId, "Portatile", 30);
-    process.env.ALLOWED_EMAILS = "altro@example.com";
+    expect(await authenticateApiToken(token)).not.toBeNull();
+    await removeMemberRow(organizationId, userId);
     expect(await authenticateApiToken(token)).toBeNull();
   });
 
@@ -133,6 +151,7 @@ describe("authenticateApiToken", () => {
 describe("listApiTokens e revokeApiToken", () => {
   it("elenca i più recenti prima, revocati compresi, e solo i propri", async () => {
     const [other] = await db.insert(usersTable).values({ email: "altro@example.com" }).returning();
+    await ensureMember(other!.id);
     const a = await createApiToken(userId, "A", 30);
     const b = await createApiToken(userId, "B", 30);
     await createApiToken(other!.id, "Altrui", 30);
@@ -145,6 +164,7 @@ describe("listApiTokens e revokeApiToken", () => {
 
   it("non revoca il token di un altro utente", async () => {
     const [other] = await db.insert(usersTable).values({ email: "altro@example.com" }).returning();
+    await ensureMember(other!.id);
     const { row } = await createApiToken(other!.id, "Altrui", 30);
     expect(await revokeApiToken(userId, row.id)).toBe(false);
   });

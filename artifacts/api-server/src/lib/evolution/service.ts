@@ -197,7 +197,14 @@ export async function saveCycle(appId: number, userId: number, input: CycleInput
     const [template] = await db
       .select({ id: teamTemplatesTable.id })
       .from(teamTemplatesTable)
-      .where(and(eq(teamTemplatesTable.id, settings.teamTemplateId), eq(teamTemplatesTable.archived, false)))
+      .where(
+        and(
+          eq(teamTemplatesTable.id, settings.teamTemplateId),
+          eq(teamTemplatesTable.archived, false),
+          // Il modello deve essere dell'organizzazione dell'App: un modello di un'altra organizzazione vale come inesistente
+          app.organizationId === null ? sql`false` : eq(teamTemplatesTable.organizationId, app.organizationId),
+        ),
+      )
       .limit(1);
     if (!template) throw new EvolutionError(400, EVOLUTION_MESSAGES.templateUnavailable);
     const [row] = await db.select({ version: teamTemplatesTable.version }).from(teamTemplatesTable).where(eq(teamTemplatesTable.id, template.id)).limit(1);
@@ -405,6 +412,7 @@ export async function startRound(cycleId: number, opts: { manual?: boolean } = {
         .insert(analysesTable)
         .values({
           appId: app.id,
+          organizationId: app.organizationId,
           model: choice.model,
           aiModelId: choice.aiModelId,
           maxTokens: EVOLUTION_ANALYSIS_LIMITS.maxTokens,

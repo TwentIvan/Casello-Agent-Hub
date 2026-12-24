@@ -44,6 +44,9 @@ import { requireNodeToken } from "../lib/nodes/auth";
 import { authRouter, requireAuth } from "../lib/auth";
 import { auditRoutes } from "../lib/audit/record";
 import { createAuditEventsRouter } from "./audit-events";
+import { createOrganizationsRouter } from "./organizations";
+import { createPlatformRouter } from "./platform";
+import { createCatalogProposalsRouter } from "./catalog-proposals";
 
 import { createLeadChatRouter } from "./lead-chat";
 
@@ -106,5 +109,8 @@ router.use(createAlfredRouter());
 router.use(createTriggersRouter());
 router.use(createFleetRouter());
 router.use(createReleaseTestsRouter());
+router.use(createOrganizationsRouter());
+router.use(createPlatformRouter());
+router.use(createCatalogProposalsRouter());
 
 export default router;

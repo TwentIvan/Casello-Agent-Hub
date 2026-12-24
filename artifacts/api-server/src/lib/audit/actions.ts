@@ -252,6 +252,17 @@ export const AUDIT_ROUTES: AuditRoute[] = [
   { method: "POST", pattern: re(`/team-instances/${n}/close`), action: "team.close", objectType: "team_instance" },
   { method: "PUT", pattern: re(`/team-instances/${n}/plan`), action: "team_plan.update", objectType: "team_instance" },
   { method: "PUT", pattern: re(`/team-instances/${n}/budget`), action: "team.budget.update", objectType: "team_instance" },
+  // Squadre: cessione (chi la riceve, mai il nome) e accettazione, pausa e ripresa dell'admin o di chi la guida
+  {
+    method: "POST",
+    pattern: re(`/team-instances/${n}/transfer`),
+    action: "team.transfer",
+    objectType: "team_instance",
+    extract: ({ body }) => ({ detail: { toUserId: idOf(field(body, "userId")) } }),
+  },
+  { method: "POST", pattern: re(`/team-instances/${n}/transfer/accept`), action: "team.transfer.accept", objectType: "team_instance" },
+  { method: "POST", pattern: re(`/team-instances/${n}/pause`), action: "team.pause", objectType: "team_instance" },
+  { method: "POST", pattern: re(`/team-instances/${n}/resume`), action: "team.resume", objectType: "team_instance" },
 ];
 
 export interface AuditMatch {

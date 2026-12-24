@@ -41,6 +41,7 @@ import { seedNodeTurnSetup } from "../../../test/node-turn-fixture";
 import { claimTurn, reportTurn } from "../node-turns/protocol";
 import { turnEntry } from "../node-turns/registry";
 import { createConversation } from "./conversations";
+import { createOrgWithMember } from "../../../test/org-fixtures";
 import { createTurnContext, decideCharacterProposal, recordProposal } from "./proposals";
 import { closeTurnAsStopped, queueChatMessage, stopChatTurn } from "../chat-turns/control";
 import { isLiveTurn } from "../stale-turns";
@@ -56,6 +57,9 @@ let fake: FakeProvider;
 let restoreLoopback: () => void;
 let unregister: () => void;
 let userId: number;
+// Organizzazione delle conversazioni (l'utente ne è admin) e delle App dei test
+let orgId: number;
+const org = () => ({ organizationId: orgId, userId, role: "admin" as const });
 let modelId: number;
 let conversationId: number;
 // L'argomento finto esiste finché questo flag è vero
@@ -106,6 +110,7 @@ beforeEach(async () => {
   await pool.query("TRUNCATE ai_accounts, users RESTART IDENTITY CASCADE");
   const [user] = await db.insert(usersTable).values({ email: "a@x.it" }).returning();
   userId = user!.id;
+  orgId = (await createOrgWithMember("admin", { userId })).organizationId;
   const [account] = await db
     .insert(aiAccountsTable)
     .values({ userId, name: "Account", provider: "custom", baseUrl: fake.baseUrl, allowPrivateNetwork: true, apiKeyEnc: encryptSecret(ACCOUNT_KEY), status: "ok" })
@@ -116,7 +121,7 @@ beforeEach(async () => {
     .returning();
   modelId = model!.id;
   await db.update(usersTable).set({ luciusAiModelId: modelId }).where(eq(usersTable.id, userId));
-  const conv = await createConversation(userId, "lucius", "skill", "prova");
+  const conv = await createConversation(org(), "lucius", "skill", "prova");
   conversationId = conv.id;
 });
 
@@ -154,9 +159,9 @@ describe("conversazioni dei personaggi", () => {
   it("createConversation: modello del personaggio, titolo dell'argomento; argomento non risolvibile → 404", async () => {
     const conv = await getConv();
     expect(conv).toMatchObject({ character: "lucius", subjectType: "skill", subjectId: "prova", subjectTitle: "Skill di prova", aiModelId: modelId });
-    await expect(createConversation(userId, "lucius", "skill", "altra")).rejects.toMatchObject({ status: 404, message: "argomento non trovato" });
+    await expect(createConversation(org(), "lucius", "skill", "altra")).rejects.toMatchObject({ status: 404, message: "argomento non trovato" });
     // Argomento di un altro personaggio
-    await expect(createConversation(userId, "alfred", "skill", "prova")).rejects.toMatchObject({ status: 404 });
+    await expect(createConversation(org(), "alfred", "skill", "prova")).rejects.toMatchObject({ status: 404 });
   });
 
   it("one_turn_at_a_time: un secondo turno mentre il primo è in corso → TurnBusyError", async () => {
@@ -351,7 +356,7 @@ describe("conversazioni dei personaggi", () => {
 
   it("max_ten_proposals_per_turn: l'11ª scheda → «troppe schede in questo turno»", async () => {
     const [msg] = await db.insert(characterMessagesTable).values({ conversationId, role: "assistant", content: "" }).returning();
-    const ctx = createTurnContext({ userId, conversationId, messageId: msg!.id, subjectId: "prova" });
+    const ctx = createTurnContext({ userId, org: org(), conversationId, messageId: msg!.id, subjectId: "prova" });
     for (let i = 0; i < 10; i++) {
       const r = await recordProposal(ctx, "skill_content", { content: `v${i}` }, "motivo", "hash");
       expect(r).toHaveProperty("id");
@@ -618,7 +623,7 @@ describe("lettura del codice nei turni dei personaggi", () => {
     await pool.query("TRUNCATE apps RESTART IDENTITY CASCADE");
     const [app] = await db
       .insert(appsTable)
-      .values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example", sourceType: "github", sourceRepo: "ivan/fanta", sourceBranch: "main", sourceInstallationId: 11 })
+      .values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example", sourceType: "github", sourceRepo: "ivan/fanta", sourceBranch: "main", sourceInstallationId: 11, organizationId: orgId })
       .returning();
     appId = app!.id;
     const [agent] = await db.insert(agentsTable).values({ appId, name: "Smistatore", role: "area" }).returning();
@@ -631,7 +636,7 @@ describe("lettura del codice nei turni dei personaggi", () => {
   });
 
   it("agente di un'app collegata: tre strumenti e istruzioni nel system; leggi_file restituisce l'intestazione", async () => {
-    const conv = await createConversation(userId, "lucius", "agent", String(agentId));
+    const conv = await createConversation(org(), "lucius", "agent", String(agentId));
     conversationId = conv.id;
     let n = 0;
     fake.chatReply = () => {
@@ -654,7 +659,7 @@ describe("lettura del codice nei turni dei personaggi", () => {
   });
 
   it("area Agenti: lo slug dell'app è nei dati; errore del lettore → ok:false senza prefisso; limiti da 12 giri", async () => {
-    const conv = await createConversation(userId, "lucius", "area_agents", null);
+    const conv = await createConversation(org(), "lucius", "area_agents", null);
     conversationId = conv.id;
     let n = 0;
     fake.chatReply = () => {
@@ -685,7 +690,7 @@ describe("lettura del codice nei turni dei personaggi", () => {
 
   it("agente di un'app zip: nessuno strumento del codice", async () => {
     await db.update(appsTable).set({ sourceType: "zip" }).where(eq(appsTable.id, appId));
-    const conv = await createConversation(userId, "lucius", "agent", String(agentId));
+    const conv = await createConversation(org(), "lucius", "agent", String(agentId));
     conversationId = conv.id;
     fake.chatReply = { content: "ok", toolCalls: [], usage: { prompt_tokens: 5, completion_tokens: 5 } };
     await startCharacterTurn(conversationId, "ciao", null);
@@ -694,7 +699,7 @@ describe("lettura del codice nei turni dei personaggi", () => {
   });
 
   it("area Agenti: strumenti offerti con almeno un'app leggibile, l'app va indicata", async () => {
-    const conv = await createConversation(userId, "lucius", "area_agents", null);
+    const conv = await createConversation(org(), "lucius", "area_agents", null);
     conversationId = conv.id;
     let n = 0;
     fake.chatReply = () => {
@@ -715,7 +720,7 @@ describe("lettura del codice nei turni dei personaggi", () => {
 
   it("area Agenti senza app leggibili: nessuno strumento del codice", async () => {
     await db.update(appsTable).set({ sourceType: "zip" }).where(eq(appsTable.id, appId));
-    const conv = await createConversation(userId, "lucius", "area_agents", null);
+    const conv = await createConversation(org(), "lucius", "area_agents", null);
     conversationId = conv.id;
     fake.chatReply = { content: "ok", toolCalls: [], usage: { prompt_tokens: 5, completion_tokens: 5 } };
     await startCharacterTurn(conversationId, "ciao", null);
@@ -732,7 +737,7 @@ describe("lettura di pagine web nei turni dei personaggi", () => {
   ] as const;
   const openConversation = async (s: (typeof SUBJECTS)[number]) => {
     if (s.character === "alfred") await db.update(usersTable).set({ alfredChatAiModelId: modelId }).where(eq(usersTable.id, userId));
-    const conv = await createConversation(userId, s.character, s.type, s.id);
+    const conv = await createConversation(org(), s.character, s.type, s.id);
     conversationId = conv.id;
   };
   const toolNames = (body: unknown): string[] => ((body as { tools?: { function: { name: string } }[] }).tools ?? []).map((t) => t.function.name);
@@ -807,7 +812,7 @@ describe("architettura e best practice nei turni dei personaggi", () => {
       searchQueries: 1,
     });
     await pool.query("TRUNCATE apps RESTART IDENTITY CASCADE");
-    const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example" }).returning();
+    const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example", organizationId: orgId }).returning();
     await db.insert(appArchitectureTable).values({ appId: app!.id, sha: "abcdef1234", summary: "SINTESI-ARCH di Mister", generatedAt: new Date() });
     const [agent] = await db.insert(agentsTable).values({ appId: app!.id, name: "Smistatore", role: "area" }).returning();
     agentId = agent!.id;
@@ -818,7 +823,7 @@ describe("architettura e best practice nei turni dei personaggi", () => {
     for (const u of unregisterReal) u();
   });
   const openAgent = async (bestPractice: boolean) => {
-    const conv = await createConversation(userId, "lucius", "agent", String(agentId));
+    const conv = await createConversation(org(), "lucius", "agent", String(agentId));
     conversationId = conv.id;
     await db.update(characterConversationsTable).set({ bestPractice }).where(eq(characterConversationsTable.id, conversationId));
   };
@@ -891,7 +896,7 @@ describe("architettura e best practice nei turni dei personaggi", () => {
 
   it("Alfred: mai la ricerca né leggi_architettura, anche con l'interruttore nel DB", async () => {
     await db.update(usersTable).set({ alfredChatAiModelId: modelId }).where(eq(usersTable.id, userId));
-    const conv = await createConversation(userId, "alfred", "alfred_thread", null);
+    const conv = await createConversation(org(), "alfred", "alfred_thread", null);
     conversationId = conv.id;
     await db.update(characterConversationsTable).set({ bestPractice: true }).where(eq(characterConversationsTable.id, conversationId));
     fake.chatReply = { content: "ok", toolCalls: [], usage: { prompt_tokens: 5, completion_tokens: 5 } };
@@ -914,9 +919,9 @@ describe("nome del personaggio per l'App nelle istruzioni", () => {
     await pool.query("TRUNCATE apps RESTART IDENTITY CASCADE");
     const [app] = await db
       .insert(appsTable)
-      .values({ name: "The Hub Up", slug: "thu", baseUrl: "https://thu.example", alfredName: "Jeeves", luciusName: "Edison" })
+      .values({ name: "The Hub Up", slug: "thu", baseUrl: "https://thu.example", alfredName: "Jeeves", luciusName: "Edison", organizationId: orgId })
       .returning();
-    await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example" });
+    await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example", organizationId: orgId });
     const [agent] = await db.insert(agentsTable).values({ appId: app!.id, name: "Smistatore", role: "area" }).returning();
     agentId = agent!.id;
     fake.chatReply = { content: "Ok", toolCalls: [], usage: { prompt_tokens: 10, completion_tokens: 5 } };
@@ -927,7 +932,7 @@ describe("nome del personaggio per l'App nelle istruzioni", () => {
   });
   const openAlfred = async () => {
     await db.update(usersTable).set({ alfredChatAiModelId: modelId }).where(eq(usersTable.id, userId));
-    conversationId = (await createConversation(userId, "alfred", "alfred_thread", null)).id;
+    conversationId = (await createConversation(org(), "alfred", "alfred_thread", null)).id;
   };
 
   it("Alfred: la pagina ospite dell'App con un nome personalizzato lo porta nelle istruzioni", async () => {
@@ -948,7 +953,7 @@ describe("nome del personaggio per l'App nelle istruzioni", () => {
   });
 
   it("Lucius: il nome viene dall'App dell'argomento", async () => {
-    conversationId = (await createConversation(userId, "lucius", "agent", String(agentId))).id;
+    conversationId = (await createConversation(org(), "lucius", "agent", String(agentId))).id;
     await startCharacterTurn(conversationId, "Ciao", null);
     await waitIdle(conversationId);
     expect(system()).toContain("In questa app ti chiami Edison.");

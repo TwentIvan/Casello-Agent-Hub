@@ -34,4 +34,8 @@ export interface TeamInstance {
   nodeWorkspace: string | null;
   /** Squadra per i bug dell'App di riferimento (riceve le segnalazioni approvate) */
   bugTeam: boolean;
+  /** Membro a cui la squadra è stata ceduta, in attesa che accetti (null = nessuna cessione) */
+  transferToUserId: number | null;
+  /** Pausa decisa dall'admin o da chi la guida (null = non in pausa) */
+  pausedAt: Date | null;
 }

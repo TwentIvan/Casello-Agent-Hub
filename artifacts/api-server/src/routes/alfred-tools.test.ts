@@ -37,6 +37,7 @@ import { logger } from "../lib/logger";
 import { ALFRED_TOOL_DECLARATIONS } from "../lib/alfred/tool-declarations";
 import { confirmDecision } from "../lib/alfred/confirmations";
 import { consumeActionDecision, consumeAlfredTool, consumeTeamMessage } from "../middlewares/rate-limit";
+import { createOrgWithMember, devOrganizationId } from "../../test/org-fixtures";
 
 // Strumenti di Alfred su /api/alfred/sessions/:id/tools/:name e conferma a doppio passo. App completa senza login
 // (utente dev@localhost). Nessun RESTART IDENTITY: i limiti sono per utente in memoria e gli id non devono ripetersi.
@@ -54,6 +55,7 @@ let dev: number;
 let other: number;
 let modelId: number;
 let appId: number;
+let otherAppId: number;
 let tool: CatalogTool;
 let sessionId: number;
 
@@ -84,7 +86,8 @@ async function accountModel(owner: number, name: string): Promise<number> {
 async function activeTeam(owner: number, name: string, ownerModel: number): Promise<number> {
   const created = await createInstance(owner, {
     name,
-    ref: { appId, type: "wi", id: name },
+    // Le squadre dell'altro utente stanno nella sua organizzazione (dev è admin della sua e le vedrebbe tutte)
+    ref: { appId: owner === other ? otherAppId : appId, type: "wi", id: name },
     roles: [{ key: "capo", name: "Capo", task: "", isLead: true, runsOn: "cloud", aiModelId: ownerModel, tools: [], code: "none", skills: [], localSkills: [] }],
   });
   await activateInstance(owner, created.id);
@@ -140,9 +143,11 @@ beforeEach(async () => {
   modelId = await accountModel(dev, "A");
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example", mcpUrl: mcpApp.url, serviceAuth: { header: "X-Key", scheme: null }, serviceSecretEnc: encryptSecret("seg") })
+    .values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example", organizationId: await devOrganizationId(), mcpUrl: mcpApp.url, serviceAuth: { header: "X-Key", scheme: null }, serviceSecretEnc: encryptSecret("seg") })
     .returning();
   appId = app!.id;
+  const otherOrg = (await createOrgWithMember("admin", { userId: other })).organizationId;
+  otherAppId = (await db.insert(appsTable).values({ name: "Altra", slug: "altra", baseUrl: "http://altra.example", organizationId: otherOrg }).returning())[0]!.id;
   const [row] = await db
     .insert(appToolsTable)
     .values({ appId, name: "set_pw", kind: "mcp", identity: "service", level: "L2", status: "active", paramsSchema: SCHEMA, definition: { mcpName: "set_pw" } } as InsertAppTool)
@@ -330,8 +335,9 @@ describe("conferma_decisione", () => {
     const sessionB = await newSession(dev);
     expect((await confirm({ codice: code }, sessionB)).json.error).toBe(msg);
     // altro utente (l'HTTP è sempre dell'utente di sviluppo: si prova la funzione), con la sua sessione o con quella del primo
-    await expect(confirmDecision(other, await newSession(other), code)).rejects.toThrow(msg);
-    await expect(confirmDecision(other, sessionId, code)).rejects.toThrow(msg);
+    const otherActor = { userId: other, organizationId: 0, role: "member" as const, channel: "session" as const };
+    await expect(confirmDecision(otherActor, await newSession(other), code)).rejects.toThrow(msg);
+    await expect(confirmDecision(otherActor, sessionId, code)).rejects.toThrow(msg);
     expect((await statusOf(n)).status).toBe("pending");
 
     vi.useFakeTimers({ toFake: ["Date"] });

@@ -43,6 +43,7 @@ import {
   sendToLead,
   settleTurnExecutions,
 } from "./turn-runner";
+import { createOrg } from "../../../test/org-fixtures";
 
 // Il calcolo della prontezza si può sostituire nei test (null = vero calcolo)
 const readinessOverride = vi.hoisted(() => ({ fn: null as null | (() => Promise<unknown>) }));
@@ -187,7 +188,7 @@ beforeEach(async () => {
     .values({ accountId: account!.id, modelId: "fake-model", displayName: "Fake", priceInputPerMtok: "1000", priceOutputPerMtok: "2000" })
     .returning();
   modelId = model!.id;
-  const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "https://hub.example" }).returning();
+  const [app] = await db.insert(appsTable).values({ organizationId: await createOrg(), name: "The Hub Up", slug: "hub-up", baseUrl: "https://hub.example" }).returning();
   appId = app!.id;
 });
 

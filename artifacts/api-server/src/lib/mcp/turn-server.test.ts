@@ -12,6 +12,7 @@ import { claimTurn, reportTurn } from "../node-turns/protocol";
 import { registerTurn, unregisterTurn } from "../node-turns/registry";
 import { mcpRouter } from "./server";
 import { mcpTurnRouter, TURN_ELSEWHERE_MESSAGE, type McpTurnRouterOptions } from "./turn-server";
+import { ensureMember } from "../../../test/org-fixtures";
 
 // Server MCP del turno: app Express vera con il client MCP dell'SDK; turno `running` ottenuto con claimTurn.
 
@@ -129,6 +130,7 @@ describe("/mcp/turn", () => {
   it("401 per token di un turno chiuso, cas_/cao_ e senza token", async () => {
     const url = `${await start()}/mcp/turn`;
     expect((await rawPost(url, null)).status).toBe(401);
+    await ensureMember(setup.userId);
     const cas = await createApiToken(setup.userId, "t", 30, ["mcp"]);
     expect((await rawPost(url, cas.token)).status).toBe(401);
     expect((await rawPost(url, "cao_abc")).status).toBe(401);

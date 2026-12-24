@@ -121,6 +121,8 @@ export async function expireUnclaimedReanalyses(now = new Date()): Promise<numbe
 /** Un giro: chiude le analisi automatiche scadute e controlla al più 20 App idonee, le meno recenti prima. */
 export async function runReanalysisRound(): Promise<number> {
   await expireUnclaimedReanalyses();
+  // Trasversale alle organizzazioni (giro dello scheduler): ogni App si controlla da sola; l'analisi messa in coda copia
+  // l'organizzazione dell'App
   const apps = await db
     .select()
     .from(appsTable)

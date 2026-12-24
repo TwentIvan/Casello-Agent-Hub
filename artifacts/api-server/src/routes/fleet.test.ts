@@ -13,6 +13,8 @@ import {
   runsTable,
   usersTable,
 } from "@workspace/db";
+import { eq } from "drizzle-orm";
+import { asMember, devOrganizationId } from "../../test/org-fixtures";
 
 // Flotta degli agenti su un'app Express vera (porta 0), senza login (AUTH_DISABLED=true: utente di sviluppo).
 
@@ -64,8 +66,16 @@ beforeEach(async () => {
   await pool.query("TRUNCATE apps, users, fleet_policy RESTART IDENTITY CASCADE");
 });
 
+/** Utente di sviluppo (le richieste senza token): admin della sua organizzazione e, se richiesto, della piattaforma. */
+async function devUser(platformAdmin: boolean): Promise<void> {
+  await devOrganizationId();
+  await db.update(usersTable).set({ platformAdmin }).where(eq(usersTable.email, "dev@localhost"));
+}
+
 async function seed() {
-  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example" }).returning();
+  // Organizzazione dell'utente di sviluppo (admin): vede tutte le run e gli inneschi dell'organizzazione
+  const organizationId = await devOrganizationId();
+  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example", organizationId }).returning();
   const values = (name: string, status: "active" | "inactive") => ({ appId: app!.id, name, role: "area" as const, status });
   const [sano, rotto, spento, innesco] = await db
     .insert(agentsTable)
@@ -74,6 +84,7 @@ async function seed() {
   const now = new Date();
   const run = (agentId: number, status: "succeeded" | "failed" | "cancelled" | "pending", error: string | null = null, costUsd: string | null = null) => ({
     agentId,
+    organizationId,
     status,
     errorMessage: error,
     costUsd,
@@ -90,7 +101,7 @@ async function seed() {
     // Fuori dalla finestra delle 24 ore
     { ...run(rotto!.id, "failed", "vecchio"), finishedAt: new Date(now.getTime() - 48 * 3_600_000) },
   ]);
-  await db.insert(agentTriggersTable).values({ agentId: innesco!.id, kind: "webhook", name: "hook", secretHash: "h", status: "error" });
+  await db.insert(agentTriggersTable).values({ agentId: innesco!.id, kind: "webhook", name: "hook", secretHash: "h", status: "error", organizationId });
   return { sano: sano!, rotto: rotto!, spento: spento!, innesco: innesco! };
 }
 
@@ -119,6 +130,7 @@ describe("flotta degli agenti", () => {
   });
 
   it("PUT /fleet/policy salva i limiti e lascia un evento nel registro", async () => {
+    await devUser(true);
     const bad = await api("PUT", "/fleet/policy", { maxRunningRuns: 3, maxRunningPerAgent: 4 });
     expect(bad.status).toBe(400);
     expect(bad.json.error).toContain("limiti della flotta non validi");
@@ -132,6 +144,7 @@ describe("flotta degli agenti", () => {
   });
 
   it("pausa e ripresa: 409 se già nello stato, motivo controllato e nome di chi ha messo in pausa", async () => {
+    await devUser(true);
     expect((await api("POST", "/fleet/pause", { reason: "riga\nsbagliata" })).status).toBe(400);
     const paused = await api("POST", "/fleet/pause", { reason: "manutenzione del provider" });
     expect(paused.status, paused.text).toBe(200);
@@ -146,9 +159,26 @@ describe("flotta degli agenti", () => {
     expect(again.json.error).toBe("la flotta non è in pausa");
   });
 
+  it("pausa, ripresa e limiti solo all'amministratore della piattaforma: l'admin di un'organizzazione legge ma riceve 403", async () => {
+    await devUser(false);
+    expect((await api("GET", "/fleet")).status).toBe(200);
+    const msg = "pausa e limiti della flotta li cambia solo l'amministratore della piattaforma";
+    for (const [method, path, body] of [
+      ["POST", "/fleet/pause", { reason: "prova" }],
+      ["POST", "/fleet/resume", undefined],
+      ["PUT", "/fleet/policy", { maxRunningRuns: 10, maxRunningPerAgent: 3 }],
+    ] as const) {
+      const res = await api(method, path, body);
+      expect(res.status, path).toBe(403);
+      expect(res.json.error, path).toBe(msg);
+    }
+    expect(await db.select().from(fleetPolicyTable)).toHaveLength(0);
+  });
+
   it("con un token personale si legge ma non si governa", async () => {
+    await devUser(true);
     const [user] = await db.insert(usersTable).values({ email: TOKEN_EMAIL }).returning();
-    const { token } = await createApiToken(user!.id, "Script", 30, ["api:write"]);
+    const { token } = await createApiToken(await asMember(user!.id), "Script", 30, ["api:write"]);
     expect((await api("GET", "/fleet", undefined, token)).status).toBe(200);
     expect((await api("POST", "/fleet/pause", {}, token)).status).toBe(403);
     expect((await api("PUT", "/fleet/policy", { maxRunningRuns: 6, maxRunningPerAgent: 2 }, token)).status).toBe(403);

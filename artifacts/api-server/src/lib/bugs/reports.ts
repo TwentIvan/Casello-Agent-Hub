@@ -171,6 +171,8 @@ export async function createBugReport(
         steps,
         expected,
         pageContext,
+        // Copia dell'organizzazione dell'App, scritta alla creazione (spec organizzazioni §4.2)
+        organizationId: app.organizationId,
       })
       .returning();
     return created!;

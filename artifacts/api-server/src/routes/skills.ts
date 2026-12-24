@@ -1,4 +1,4 @@
-import { Router, type IRouter, type Response } from "express";
+import { Router, type IRouter } from "express";
 import {
   ListSkillsQueryParams,
   ListSkillsResponse,
@@ -26,16 +26,20 @@ import {
   updateSkill,
 } from "../lib/teams/skills";
 import { parseRequest } from "../middlewares/error-handler";
+import { orgActor } from "../lib/auth";
+import { guarded as orgGuard, guardedOrg } from "../lib/org/route-guards";
+import { done, failed, serve, type CatalogCtx, type CatalogResult } from "../lib/org/catalog-service";
 
-// Catalogo delle skill codificate e versionate. Con un token personale valgono gli ambiti per metodo.
+// Catalogo delle skill codificate e versionate, per organizzazione (il codice è unico nell'organizzazione). Con un token
+// personale valgono gli ambiti per metodo. Le scritture sono dell'admin (i membri propongono: lib/org/catalog-proposals.ts).
 
 /** Esegue la richiesta e traduce gli errori del catalogo nel loro stato HTTP. */
-async function guarded(res: Response, run: () => Promise<void>): Promise<void> {
+async function catchSkillError(run: () => Promise<CatalogResult>): Promise<CatalogResult> {
   try {
-    await run();
+    return await run();
   } catch (err) {
     if (!(err instanceof SkillError)) throw err;
-    res.status(err.status).json({ error: err.message });
+    return failed(err.status, err.message);
   }
 }
 
@@ -43,51 +47,48 @@ const router: IRouter = Router();
 
 router.get("/skills", async (req, res) => {
   const { kind, q, deprecated } = parseRequest(ListSkillsQueryParams, req.query);
-  const filter = { kind, q, deprecated: deprecated === undefined ? undefined : deprecated === "true" };
+  const filter = { kind, q, deprecated: deprecated === undefined ? undefined : deprecated === "true", organizationId: orgActor(req).organizationId };
   res.json(ListSkillsResponse.parse(await listSkills(filter)));
 });
 
-router.post("/skills", async (req, res) => {
-  const body = parseRequest(CreateSkillBody, req.body);
-  await guarded(res, async () => {
-    res.status(201).json(GetSkillResponse.parse(await createSkill(body)));
-  });
-});
+/** POST /skills: skill nuova nell'organizzazione dell'attore. */
+export async function createSkillService(ctx: CatalogCtx): Promise<CatalogResult> {
+  const body = parseRequest(CreateSkillBody, ctx.body);
+  return catchSkillError(async () => done(GetSkillResponse.parse(await createSkill(body, ctx.actor.organizationId)), 201));
+}
 
-router.get("/skills/:code", async (req, res) => {
-  const { code } = parseRequest(GetSkillParams, req.params);
-  await guarded(res, async () => {
-    res.json(GetSkillResponse.parse(await getSkill(code)));
-  });
-});
+router.post("/skills", guardedOrg("skill", "edit"), serve(createSkillService));
 
-router.patch("/skills/:code", async (req, res) => {
-  const { code } = parseRequest(UpdateSkillParams, req.params);
-  const body = parseRequest(UpdateSkillBody, req.body);
-  await guarded(res, async () => {
-    res.json(UpdateSkillResponse.parse(await updateSkill(code, body)));
-  });
-});
+router.get("/skills/:code", orgGuard("skill", "view", { param: "code" }), serve(async (ctx) => {
+  const { code } = parseRequest(GetSkillParams, ctx.params);
+  return catchSkillError(async () => done(GetSkillResponse.parse(await getSkill(code, ctx.actor.organizationId))));
+}));
 
-router.post("/skills/:code/deprecate", async (req, res) => {
-  const { code } = parseRequest(DeprecateSkillParams, req.params);
-  await guarded(res, async () => {
-    res.json(DeprecateSkillResponse.parse(await deprecateSkill(code)));
-  });
-});
+/** PATCH /skills/:code: nome e descrizione, o una versione nuova del contenuto. */
+export async function updateSkillService(ctx: CatalogCtx): Promise<CatalogResult> {
+  const { code } = parseRequest(UpdateSkillParams, ctx.params);
+  const body = parseRequest(UpdateSkillBody, ctx.body);
+  return catchSkillError(async () => done(UpdateSkillResponse.parse(await updateSkill(code, body, ctx.actor.organizationId))));
+}
 
-router.get("/skills/:code/versions", async (req, res) => {
-  const { code } = parseRequest(ListSkillVersionsParams, req.params);
-  await guarded(res, async () => {
-    res.json(ListSkillVersionsResponse.parse(await listSkillVersions(code)));
-  });
-});
+router.patch("/skills/:code", orgGuard("skill", "edit", { param: "code" }), serve(updateSkillService));
 
-router.get("/skills/:code/versions/:version", async (req, res) => {
-  const { code, version } = parseRequest(GetSkillVersionParams, req.params);
-  await guarded(res, async () => {
-    res.json(GetSkillVersionResponse.parse(await getSkillVersion(code, version)));
-  });
-});
+/** POST /skills/:code/deprecate. */
+export async function deprecateSkillService(ctx: CatalogCtx): Promise<CatalogResult> {
+  const { code } = parseRequest(DeprecateSkillParams, ctx.params);
+  return catchSkillError(async () => done(DeprecateSkillResponse.parse(await deprecateSkill(code, ctx.actor.organizationId))));
+}
+
+router.post("/skills/:code/deprecate", orgGuard("skill", "edit", { param: "code" }), serve(deprecateSkillService));
+
+router.get("/skills/:code/versions", orgGuard("skill", "view", { param: "code" }), serve(async (ctx) => {
+  const { code } = parseRequest(ListSkillVersionsParams, ctx.params);
+  return catchSkillError(async () => done(ListSkillVersionsResponse.parse(await listSkillVersions(code, ctx.actor.organizationId))));
+}));
+
+router.get("/skills/:code/versions/:version", orgGuard("skill", "view", { param: "code" }), serve(async (ctx) => {
+  const { code, version } = parseRequest(GetSkillVersionParams, ctx.params);
+  return catchSkillError(async () => done(GetSkillVersionResponse.parse(await getSkillVersion(code, version, ctx.actor.organizationId))));
+}));
 
 export default router;

@@ -33,6 +33,8 @@ export const ARCH_PARALLEL = 2;
 export async function runArchitectureRound(): Promise<number> {
   // Generazioni perse (come `lib/stale-turns.ts` per le chat): un container fermato a metà non blocca l'App
   await failInterruptedArchitecture();
+  // Trasversale alle organizzazioni (giro dello scheduler): ogni App si elabora da sola, con il Responsabile e il pagatore
+  // della sua riga; il lettore del codice resta nell'organizzazione dell'App (`generate.ts`)
   const apps = await db
     .select({ app: appsTable })
     .from(appsTable)

@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { db, pool, teamCodeTasksTable, aiAccountsTable, aiModelsTable, appsTable, teamTurnsTable, usersTable } from "@workspace/db";
 import { encryptSecret } from "../lib/secrets";
+import { devOrganizationId } from "../../test/org-fixtures";
 
 // Route del PLAN delle squadre sull'app completa senza login (AUTH_DISABLED=true)
 
@@ -59,7 +60,7 @@ beforeEach(async () => {
     .returning();
   const [model] = await db.insert(aiModelsTable).values({ accountId: account!.id, modelId: "m1", displayName: "M1" }).returning();
   modelId = model!.id;
-  const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "https://a.example.com" }).returning();
+  const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "https://a.example.com", organizationId: await devOrganizationId() }).returning();
   const created = await api("POST", "/team-instances", {
     name: "S",
     ref: { appId: app!.id, type: "wi", id: "1" },

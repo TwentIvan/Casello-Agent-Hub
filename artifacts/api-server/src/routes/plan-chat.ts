@@ -1,5 +1,9 @@
 import { readTurnProgress } from "../lib/turn-progress/progress";
-import { Router, type IRouter } from "express";
+import { Router, type IRouter, type Request } from "express";
+import { can } from "../lib/org/permissions";
+import { ORG_MESSAGES } from "../lib/org/messages";
+import { actorFor } from "../lib/org/scope";
+import { guarded as orgGuard } from "../lib/org/route-guards";
 import { and, asc, desc, eq, gt, inArray, isNull } from "drizzle-orm";
 import {
   db,
@@ -123,6 +127,33 @@ async function publicProposals(proposals: PlanProposal[]) {
   });
 }
 
+/** id del percorso come intero valido per una colonna integer, altrimenti null (404). */
+function pathId(req: Request): number | null {
+  const id = Number(req.params["id"]);
+  return Number.isSafeInteger(id) && id >= 1 && id <= 2_147_483_647 ? id : null;
+}
+
+/** App della conversazione del piano del percorso (l'organizzazione si controlla sull'App), null se non c'è. */
+async function conversationAppId(req: Request): Promise<number | null> {
+  const id = pathId(req);
+  if (id === null) return null;
+  const [row] = await db.select({ appId: planConversationsTable.appId }).from(planConversationsTable).where(eq(planConversationsTable.id, id)).limit(1);
+  return row?.appId ?? null;
+}
+
+/** App della scheda del piano del percorso, null se non c'è. */
+async function proposalAppId(req: Request): Promise<number | null> {
+  const id = pathId(req);
+  if (id === null) return null;
+  const [row] = await db
+    .select({ appId: planConversationsTable.appId })
+    .from(planProposalsTable)
+    .innerJoin(planConversationsTable, eq(planConversationsTable.id, planProposalsTable.conversationId))
+    .where(eq(planProposalsTable.id, id))
+    .limit(1);
+  return row?.appId ?? null;
+}
+
 export function createPlanChatRouter(opts: { messageLimit?: number } = {}): IRouter {
   const router: IRouter = Router();
   // 10 messaggi al minuto per utente: ogni turno consuma token sul modello dell'utente
@@ -132,7 +163,7 @@ export function createPlanChatRouter(opts: { messageLimit?: number } = {}): IRou
     key: (req) => String(currentUserId(req)),
   });
 
-  router.get("/apps/:id/plan", async (req, res) => {
+  router.get("/apps/:id/plan", orgGuard("app", "view"), async (req, res) => {
     const { id } = parseRequest(GetAppPlanParams, req.params);
     if (!(await appExists(id))) {
       res.status(404).json({ error: APP_NOT_FOUND });
@@ -144,7 +175,7 @@ export function createPlanChatRouter(opts: { messageLimit?: number } = {}): IRou
     res.json(GetAppPlanResponse.parse({ analysisId, items: items.map(toPublicItem), issues }));
   });
 
-  router.get("/apps/:id/plan-conversations", async (req, res) => {
+  router.get("/apps/:id/plan-conversations", orgGuard("app", "view"), async (req, res) => {
     const { id } = parseRequest(ListPlanConversationsParams, req.params);
     if (!(await appExists(id))) {
       res.status(404).json({ error: APP_NOT_FOUND });
@@ -158,7 +189,7 @@ export function createPlanChatRouter(opts: { messageLimit?: number } = {}): IRou
     res.json(ListPlanConversationsResponse.parse(rows.map(toPublicPlanConversation)));
   });
 
-  router.post("/apps/:id/plan-conversations", async (req, res) => {
+  router.post("/apps/:id/plan-conversations", orgGuard("app", "view"), async (req, res) => {
     const { id } = parseRequest(CreatePlanConversationParams, req.params);
     const body = parseRequest(CreatePlanConversationBody, req.body);
     const userId = currentUserId(req);
@@ -213,7 +244,7 @@ export function createPlanChatRouter(opts: { messageLimit?: number } = {}): IRou
     res.status(201).json(toPublicPlanConversation(conv!));
   });
 
-  router.get("/plan-conversations/:id", async (req, res) => {
+  router.get("/plan-conversations/:id", orgGuard("app", "view", { resolve: conversationAppId }), async (req, res) => {
     const { id } = parseRequest(GetPlanConversationParams, req.params);
     const conv = await findConversation(id, currentUserId(req));
     if (!conv) {
@@ -250,7 +281,7 @@ export function createPlanChatRouter(opts: { messageLimit?: number } = {}): IRou
     );
   });
 
-  router.patch("/plan-conversations/:id", async (req, res) => {
+  router.patch("/plan-conversations/:id", orgGuard("app", "view", { resolve: conversationAppId }), async (req, res) => {
     const { id } = parseRequest(UpdatePlanConversationParams, req.params);
     const { aiModelId, bestPractice } = parseRequest(UpdatePlanConversationBody, req.body);
     const userId = currentUserId(req);
@@ -306,7 +337,7 @@ export function createPlanChatRouter(opts: { messageLimit?: number } = {}): IRou
     res.json(UpdatePlanConversationResponse.parse(toPublicPlanConversation(updated)));
   });
 
-  router.delete("/plan-conversations/:id", async (req, res) => {
+  router.delete("/plan-conversations/:id", orgGuard("app", "view", { resolve: conversationAppId }), async (req, res) => {
     const { id } = parseRequest(DeletePlanConversationParams, req.params);
     // Messaggi e proposte vanno a cascata; le voci accettate restano (conversation_id → null)
     const deleted = await db
@@ -320,7 +351,7 @@ export function createPlanChatRouter(opts: { messageLimit?: number } = {}): IRou
     res.status(204).end();
   });
 
-  router.post("/plan-conversations/:id/messages", messageRateLimit, async (req, res) => {
+  router.post("/plan-conversations/:id/messages", orgGuard("app", "view", { resolve: conversationAppId }), messageRateLimit, async (req, res) => {
     const { id } = parseRequest(SendPlanMessageParams, req.params);
     const body = parseRequest(SendPlanMessageBody, req.body);
     // Un messaggio di soli spazi non è un messaggio; titolo e cronologia usano il testo senza spazi ai bordi
@@ -363,7 +394,7 @@ export function createPlanChatRouter(opts: { messageLimit?: number } = {}): IRou
     });
   });
 
-  router.post("/plan-conversations/:id/stop", async (req, res) => {
+  router.post("/plan-conversations/:id/stop", orgGuard("app", "view", { resolve: conversationAppId }), async (req, res) => {
     const { id } = parseRequest(StopPlanTurnParams, req.params);
     const userId = currentUserId(req);
     if (!(await findConversation(id, userId))) {
@@ -378,7 +409,7 @@ export function createPlanChatRouter(opts: { messageLimit?: number } = {}): IRou
     res.json(StopPlanTurnResponse.parse({ stopped }));
   });
 
-  router.delete("/plan-conversations/:id/queued", async (req, res) => {
+  router.delete("/plan-conversations/:id/queued", orgGuard("app", "view", { resolve: conversationAppId }), async (req, res) => {
     const { id } = parseRequest(CancelQueuedPlanMessageParams, req.params);
     if (!(await findConversation(id, currentUserId(req)))) {
       res.status(404).json({ error: CONVERSATION_NOT_FOUND });
@@ -388,9 +419,15 @@ export function createPlanChatRouter(opts: { messageLimit?: number } = {}): IRou
     res.status(204).end();
   });
 
-  router.post("/plan-proposals/:id/decision", async (req, res) => {
+  // Accettare una scheda cambia il piano (o le azioni della pagina) dell'App: solo l'admin; rifiutarla resta di chi chatta
+  router.post("/plan-proposals/:id/decision", orgGuard("app", "view", { resolve: proposalAppId }), async (req, res) => {
     const { id } = parseRequest(DecidePlanProposalParams, req.params);
     const { action } = parseRequest(DecidePlanProposalBody, req.body);
+    const app = res.locals.orgObject!;
+    if (action === "accept" && can(actorFor(req, "app", "edit"), "edit", app) !== "allow") {
+      res.status(403).json({ error: ORG_MESSAGES.catalogAdminOnly });
+      return;
+    }
     try {
       const { proposal, item } = await decideProposal(id, currentUserId(req), action);
       const [publicProposal] = await publicProposals([proposal]);

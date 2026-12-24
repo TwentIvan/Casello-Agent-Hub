@@ -1,7 +1,7 @@
 // Strumenti di sola lettura del codice delle app per Lucius: elenca_cartella, leggi_file, cerca_nel_codice.
 // Esito sempre testo (mai eccezioni). Il contenuto del repository è dato non attendibile e non finisce mai nei log.
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { ChatCompletionFunctionTool } from "openai/resources/chat/completions";
 import { appsTable, db } from "@workspace/db";
 import type { ChatToolCall } from "../ai/chat-types";
@@ -110,13 +110,18 @@ function checkArgs(name: CodeToolName, a: Args): string | null {
   return problems.length ? `argomenti non validi: ${problems.join("; ")}` : null;
 }
 
-/** Un runner per turno: un solo `getAppSource` (e quindi un solo controllo dello sha) per app. */
+/**
+ * Un runner per turno: un solo `getAppSource` (e quindi un solo controllo dello sha) per app. Le App (per slug o di
+ * partenza) si cercano solo in `organizationId`, l'organizzazione della conversazione, della squadra o dell'App: un'App di
+ * un'altra organizzazione è «non trovata», come una inesistente (null: nessuna App).
+ */
 export class CodeToolRunner {
   private readonly sources = new Map<number, AppSource>();
 
   constructor(
     private readonly userId: number,
     private readonly defaultAppId: number | null,
+    private readonly organizationId: number | null,
   ) {}
 
   /** Usa un albero già caricato per l'app (es. quello della raccolta della sintesi), senza rileggerlo. */
@@ -186,7 +191,10 @@ export class CodeToolRunner {
   private async resolveApp(slug: string | undefined) {
     const where = slug ? eq(appsTable.slug, slug) : this.defaultAppId != null ? eq(appsTable.id, this.defaultAppId) : null;
     if (!where) throw new CodeReaderError(CODE_MESSAGES.needApp);
-    const [app] = await db.select().from(appsTable).where(where);
+    const [app] =
+      this.organizationId === null
+        ? []
+        : await db.select().from(appsTable).where(and(where, eq(appsTable.organizationId, this.organizationId)));
     if (!app) throw new CodeReaderError(slug ? CODE_MESSAGES.appNotFound(slug) : CODE_MESSAGES.appGone);
     return app;
   }

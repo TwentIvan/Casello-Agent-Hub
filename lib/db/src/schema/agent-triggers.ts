@@ -16,6 +16,7 @@ import { sql } from "drizzle-orm";
 import { agentsTable } from "./agents";
 import { appToolsTable } from "./app-tools";
 import { usersTable } from "./users";
+import { organizationsTable } from "./organizations";
 
 export const triggerKindEnum = pgEnum("trigger_kind", ["poll", "webhook", "schedule"]);
 export const triggerStatusEnum = pgEnum("trigger_status", ["active", "paused", "error"]);
@@ -59,6 +60,8 @@ export const agentTriggersTable = pgTable(
     lastError: text("last_error"),
     consecutiveErrors: integer("consecutive_errors").notNull().default(0),
     runsCreated: integer("runs_created").notNull().default(0),
+    // Copia dell'organizzazione dell'App, scritta alla creazione
+    organizationId: integer("organization_id").references(() => organizationsTable.id, { onDelete: "restrict" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -76,6 +79,7 @@ export const agentTriggersTable = pgTable(
     check("agent_triggers_cursor_check", sql`${table.cursorParam} IS NULL OR ${table.cursorField} IS NOT NULL`),
     index("agent_triggers_due_idx").on(table.status, table.nextPollAt),
     index("agent_triggers_agent_idx").on(table.agentId),
+    index("agent_triggers_organization_idx").on(table.organizationId),
   ],
 );
 

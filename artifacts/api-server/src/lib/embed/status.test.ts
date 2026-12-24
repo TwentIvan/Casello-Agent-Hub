@@ -16,6 +16,7 @@ import {
 } from "@workspace/db";
 import { encryptSecret } from "../secrets";
 import { PAGE_SEEN_MAX, PAGE_SEEN_WRITE_MS, embedStatus, recordPageSeen, resetPageSeen } from "./status";
+import { createOrg } from "../../../test/org-fixtures";
 
 // Stato del pannello: contatori, azioni del tipo di pagina, Responsabile al lavoro; elenco dei tipi di pagina visti.
 
@@ -76,9 +77,11 @@ describe("embedStatus", () => {
   it("azioni del tipo di pagina, nomi dei bot, segnalazioni da vagliare e voci dell'utente", async () => {
     const me = await seedUser();
     const other = await seedUser();
+    const organizationId = await createOrg();
     const [app] = await db
       .insert(appsTable)
       .values({
+        organizationId,
         name: "Hub",
         slug: "hub",
         baseUrl: "https://hub.example",
@@ -90,25 +93,31 @@ describe("embedStatus", () => {
         ],
       })
       .returning();
-    const base = { appId: app!.id, reporterKind: "browser" as const, title: "t", description: "d" };
+    const base = { appId: app!.id, reporterKind: "browser" as const, title: "t", description: "d", organizationId };
     await db.insert(bugReportsTable).values([
       { ...base, number: 1, status: "received" },
       { ...base, number: 2, status: "triage" },
       { ...base, number: 3, status: "in_progress" },
       { ...base, number: 4, status: "fixed" },
     ]);
-    const item = { kind: "plan" as const, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "s" };
+    const item = { kind: "plan" as const, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "s", organizationId };
+    const otherOrg = await createOrg();
     await db.insert(pendingActionsTable).values([
       { ...item, userId: me.userId, number: 1 },
+      // Voce dell'utente in un'altra organizzazione: non conta nel pannello di questa App
+      { ...item, userId: me.userId, number: 3, organizationId: otherOrg },
       { ...item, userId: me.userId, number: 2, status: "rejected" as const },
       { ...item, userId: other.userId, number: 1 },
     ]);
 
-    const s = await embedStatus(me.userId, app!, "task");
+    const actor = { userId: me.userId, organizationId, role: "admin" as const, channel: "embed" as const };
+    const s = await embedStatus(actor, app!, "task");
     expect(s).toMatchObject({ pending: 1, bugs: 2, leadAvailable: false, leadWorking: false });
     expect(s.actions).toEqual([{ label: "Esegui" }, { label: "Controlla" }]);
     expect(s.botNames).toEqual({ alfred: "Alfred", lucius: "Lucius", lead: "Gina" });
-    expect((await embedStatus(me.userId, app!, "altro")).actions).toEqual([]);
+    expect((await embedStatus(actor, app!, "altro")).actions).toEqual([]);
+    // Un membro che non guida la squadra per i bug dell'App non vede le segnalazioni
+    expect((await embedStatus({ ...actor, role: "member" }, app!, "task")).bugs).toBe(0);
   });
 
   it("leadWorking: vero con una run del Responsabile pending o running di una conversazione dell'utente su quell'App", async () => {
@@ -130,11 +139,12 @@ describe("embedStatus", () => {
     await message(me.userId, app!.id, leadHub.id, "succeeded");
     await message(other.userId, app!.id, leadHub.id, "running");
     await message(me.userId, otherApp!.id, leadOther.id, "running");
-    const idle = await embedStatus(me.userId, app!, "task");
+    const actor = { userId: me.userId, organizationId: 0, role: "member" as const, channel: "embed" as const };
+    const idle = await embedStatus(actor, app!, "task");
     expect(idle.leadWorking).toBe(false);
     expect(idle.leadAvailable).toBe(true);
 
     await message(me.userId, app!.id, leadHub.id, "pending");
-    expect((await embedStatus(me.userId, app!, "task")).leadWorking).toBe(true);
+    expect((await embedStatus(actor, app!, "task")).leadWorking).toBe(true);
   });
 });

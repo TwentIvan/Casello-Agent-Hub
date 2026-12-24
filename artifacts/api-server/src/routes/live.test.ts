@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { db, agentsTable, appsTable, pendingActionsTable, runsTable, usersTable } from "@workspace/db";
 import { publishRunChange, runChangeListenerCount } from "../lib/live/events";
+import { asMember, devOrganizationId } from "../../test/org-fixtures";
 
 // Aggiornamenti in tempo reale (issue #108) sull'app completa senza login (AUTH_DISABLED=true: utente dev@localhost).
 // Nessuno scheduler delle run: le run inserite a mano restano nello stato scelto.
@@ -34,13 +35,14 @@ async function devUserId(): Promise<number> {
 
 async function createAgent(): Promise<{ appId: number; agentId: number }> {
   const slug = `live-${Math.random().toString(36).slice(2, 8)}`;
-  const [app] = await db.insert(appsTable).values({ name: slug, slug, baseUrl: "http://live.example" }).returning();
+  // Organizzazione dell'utente di sviluppo (admin): vede tutte le run dell'organizzazione
+  const [app] = await db.insert(appsTable).values({ name: slug, slug, baseUrl: "http://live.example", organizationId: await devOrganizationId() }).returning();
   const [agent] = await db.insert(agentsTable).values({ appId: app!.id, name: "Area", status: "active" }).returning();
   return { appId: app!.id, agentId: agent!.id };
 }
 
 async function addRun(agentId: number, status: (typeof runsTable.$inferInsert)["status"], parentRunId: number | null = null) {
-  const [run] = await db.insert(runsTable).values({ agentId, status, input: "x", parentRunId }).returning();
+  const [run] = await db.insert(runsTable).values({ agentId, status, input: "x", parentRunId, organizationId: await devOrganizationId() }).returning();
   return run!.id;
 }
 
@@ -113,6 +115,7 @@ describe("GET /api/agent-activity", () => {
       userId,
       number: 900_000 + Math.floor(Math.random() * 99_999),
       kind: "proposal",
+      organizationId: await devOrganizationId(),
       appId: waiting.appId,
       runId: waitingRun,
       agentId: waiting.agentId,
@@ -156,9 +159,14 @@ describe("GET /api/live", () => {
     await waitFor(() => runChangeListenerCount() === before + 1);
     expect(liveStreamCount(userId)).toBe(1);
 
-    publishRunChange(41, 7);
-    publishRunChange(41, null);
-    publishRunChange(42, null);
+    // Avvisi di run che l'utente vede (admin della loro organizzazione); una run inesistente non arriva
+    const { agentId } = await createAgent();
+    const first = await addRun(agentId, "running");
+    const second = await addRun(agentId, "running");
+    publishRunChange(first, 7);
+    publishRunChange(first, null);
+    publishRunChange(second, null);
+    publishRunChange(999_999, null);
     const text = await readStream(controller, res, (t) => t.includes("event: runs"));
     controller.abort();
 
@@ -166,7 +174,7 @@ describe("GET /api/live", () => {
     const runsEvents = text.split("\n\n").filter((block) => block.includes("event: runs"));
     expect(runsEvents).toHaveLength(1);
     const data = JSON.parse(runsEvents[0]!.split("\n").find((l) => l.startsWith("data: "))!.slice(6));
-    expect(data).toEqual({ runs: [{ runId: 41, agentId: 7 }, { runId: 42, agentId: null }] });
+    expect(data).toEqual({ runs: [{ runId: first, agentId: 7 }, { runId: second, agentId: null }] });
 
     await waitFor(() => runChangeListenerCount() === before);
     expect(runChangeListenerCount()).toBe(before);
@@ -194,7 +202,7 @@ describe("GET /api/live", () => {
 
   it("con un token personale → 403 (solo login); l'attività degli agenti vale anche con api:read", async () => {
     const { createApiToken } = await import("../lib/api-tokens");
-    const { token } = await createApiToken(await devUserId(), "live", 1, ["api:read"]);
+    const { token } = await createApiToken(await asMember(await devUserId()), "live", 1, ["api:read"]);
     const auth = { authorization: `Bearer ${token}` };
     const res = await api("GET", "/live", auth);
     expect(res.status).toBe(403);

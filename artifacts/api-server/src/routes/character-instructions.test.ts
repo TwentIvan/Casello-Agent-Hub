@@ -10,6 +10,7 @@ import {
   characterInstructionProposalsTable,
   characterMessagesTable,
 } from "@workspace/db";
+import { asMember } from "../../test/org-fixtures";
 
 // Istruzioni personali dei personaggi: route sull'app completa senza login (AUTH_DISABLED=true: utente dev@localhost).
 
@@ -126,9 +127,9 @@ describe("istruzioni personali dei personaggi", () => {
     try {
       process.env["ALLOWED_EMAILS"] = "token@example.com";
       const [user] = await db.insert(usersTable).values({ email: "token@example.com", name: "Token" }).returning();
-      const read = (await createApiToken(user!.id, "R", 30, ["api:read"])).token;
-      const write = (await createApiToken(user!.id, "W", 30, ["api:read", "api:write"])).token;
-      const agent = (await createApiToken(user!.id, "A", 30, ["agent"])).token;
+      const read = (await createApiToken(await asMember(user!.id), "R", 30, ["api:read"])).token;
+      const write = (await createApiToken(await asMember(user!.id), "W", 30, ["api:read", "api:write"])).token;
+      const agent = (await createApiToken(await asMember(user!.id), "A", 30, ["agent"])).token;
       expect((await api("GET", `${BASE}/alfred`, undefined, read)).status).toBe(200);
       const put = await api("PUT", `${BASE}/alfred`, { content: "x", baseVersion: 0 }, write);
       expect(put.status).toBe(403);
@@ -231,8 +232,8 @@ describe("istruzioni personali dei personaggi", () => {
       try {
         process.env["ALLOWED_EMAILS"] = "token@example.com";
         const [user] = await db.insert(usersTable).values({ email: "token@example.com", name: "Token" }).returning();
-        const write = (await createApiToken(user!.id, "W", 30, ["api:read", "api:write"])).token;
-        const agent = (await createApiToken(user!.id, "A", 30, ["agent"])).token;
+        const write = (await createApiToken(await asMember(user!.id), "W", 30, ["api:read", "api:write"])).token;
+        const agent = (await createApiToken(await asMember(user!.id), "A", 30, ["agent"])).token;
         for (const t of [write, agent]) {
           expect((await api("GET", `${PBASE}?conversationKind=character&conversationId=1`, undefined, t)).status).toBe(403);
           expect((await api("POST", `${PBASE}/1/decision`, { action: "accept" }, t)).status).toBe(403);

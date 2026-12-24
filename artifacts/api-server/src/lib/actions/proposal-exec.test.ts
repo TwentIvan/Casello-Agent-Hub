@@ -22,6 +22,7 @@ import { enqueueProposal } from "./queue";
 import * as planDecisions from "../teams/plan-decisions";
 import * as executor from "../tools/executor";
 import * as catalog from "../tools/catalog";
+import { createOrg } from "../../../test/org-fixtures";
 
 vi.mock("../teams/plan-decisions", async (orig) => {
   const actual = await orig<typeof import("../teams/plan-decisions")>();
@@ -72,7 +73,7 @@ async function setup(tools: FakeTool[] = DEFAULT_TOOLS) {
   userId = u!.id;
   const [app] = await db
     .insert(appsTable)
-    .values({
+    .values({ organizationId: await createOrg(),
       name: "Mister",
       slug: "mister",
       baseUrl: "http://mister.example",

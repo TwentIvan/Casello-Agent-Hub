@@ -4,7 +4,7 @@
 // appeso. Ogni cambio di stato con UPDATE condizionati. Chi annulla o chiude per tempo scrive stato ed errore PRIMA di fermare
 // l'agente. Log: solo id, sha a 7 ed esiti.
 
-import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import {
   appsTable,
   db,
@@ -209,6 +209,8 @@ async function scheduleOnce(): Promise<void> {
         and(
           eq(releaseTestsTable.status, "queued"),
           sql`not exists (select 1 from release_tests active where active.app_id = ${releaseTestsTable.appId} and active.status in ('dispatching', 'running'))`,
+          // Squadra in pausa: i suoi collaudi non partono (li chiude il controllo periodico)
+          sql`not exists (select 1 from team_instances t where t.id = ${releaseTestsTable.instanceId} and t.paused_at is not null)`,
         ),
       )
       .orderBy(releaseTestsTable.createdAt, releaseTestsTable.id)
@@ -392,7 +394,7 @@ export async function sweepReleaseTests(now: Date = new Date()): Promise<void> {
     await expireOpenCommands(row.id);
   }
 
-  // Rete di sicurezza: collaudi aperti di squadre chiuse o con il ciclo di evoluzione in pausa (gli avvisi diretti possono mancare)
+  // Rete di sicurezza: collaudi aperti di squadre chiuse, in pausa o con il ciclo di evoluzione in pausa (gli avvisi diretti possono mancare)
   const stale = await db
     .selectDistinct({ instanceId: releaseTestsTable.instanceId })
     .from(releaseTestsTable)
@@ -402,6 +404,7 @@ export async function sweepReleaseTests(now: Date = new Date()): Promise<void> {
         inArray(releaseTestsTable.status, [...OPEN]),
         or(
           eq(teamInstancesTable.status, "closed"),
+          isNotNull(teamInstancesTable.pausedAt),
           sql`exists (select 1 from evolution_cycles c where c.team_instance_id = ${releaseTestsTable.instanceId} and c.status = 'paused')`,
         ),
       ),

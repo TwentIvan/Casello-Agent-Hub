@@ -50,6 +50,7 @@ import {
 import { decideTeamChatProposal } from "./decide";
 import { closeTurnAsStopped, queueChatMessage, stopChatTurn } from "../chat-turns/control";
 import { isLiveTurn } from "../stale-turns";
+import { devOrganizationId } from "../../../test/org-fixtures";
 
 const ACCOUNT_KEY = "sk-CHIAVE-DELLA-CHAT";
 const SECRET_URL = "https://segreto.example";
@@ -96,6 +97,7 @@ beforeEach(async () => {
     .values({
       name: "Mister",
       slug: "mister",
+      organizationId: await devOrganizationId(),
       baseUrl: SECRET_URL,
       internalBaseUrl: INTERNAL_URL,
       serviceSecretEnc: encryptSecret("SEGRETO-DI-SERVIZIO"),
@@ -115,7 +117,7 @@ beforeEach(async () => {
       paramsSchema: { type: "object", properties: { pin: { type: "string", "x-sensitive": true, default: "PIN-SEGRETO" } } },
     })
     .returning();
-  const [skill] = await db.insert(skillsTable).values({ code: "sap.review", name: "Review SAP", kind: "casello" }).returning();
+  const [skill] = await db.insert(skillsTable).values({ code: "sap.review", name: "Review SAP", kind: "casello", organizationId: await devOrganizationId() }).returning();
   await db.insert(skillVersionsTable).values({ skillId: skill!.id, version: 1, content: "Contenuto della review SAP" });
   const roles: InstanceRole[] = [
     { key: "capo", name: "Capo", task: "Coordina", isLead: true, runsOn: "cloud", aiModelId: modelId, tools: [], code: "none", skills: [], localSkills: [] },

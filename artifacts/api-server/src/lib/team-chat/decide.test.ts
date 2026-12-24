@@ -19,6 +19,7 @@ import type { InstanceRole } from "../teams/manifest";
 import { closeInstance, createInstance, getInstance, saveInstance } from "../teams/instances";
 import { TeamRuleError } from "../teams/rules";
 import { TEAM_CHAT_MESSAGES, TeamChatError, currentValueHash, decideTeamChatProposal } from "./decide";
+import { devOrganizationId } from "../../../test/org-fixtures";
 
 process.env["CASELLO_SECRET_KEY"] ??= "e".repeat(64);
 
@@ -66,7 +67,7 @@ beforeEach(async () => {
     .returning();
   const [model] = await db.insert(aiModelsTable).values({ accountId: account!.id, modelId: "m1", displayName: "Modello uno" }).returning();
   modelId = model!.id;
-  const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "https://a.example.com" }).returning();
+  const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "https://a.example.com", organizationId: await devOrganizationId() }).returning();
   const view = await createInstance(userId, {
     name: "Squadra",
     ref: { appId: app!.id, type: "wi", id: "1174" },
@@ -131,7 +132,7 @@ describe("decisione sulle schede della chat di squadra", () => {
   it("ruolo con 30 skill: le istruzioni non entrano (400) e la scheda resta pending", async () => {
     const codes = Array.from({ length: 30 }, (_, i) => `s${String(i).padStart(2, "0")}`);
     for (const code of codes) {
-      const [s] = await db.insert(skillsTable).values({ code, name: code, kind: "casello" }).returning();
+      const [s] = await db.insert(skillsTable).values({ code, name: code, kind: "casello", organizationId: await devOrganizationId() }).returning();
       await db.insert(skillVersionsTable).values({ skillId: s!.id, version: 1, content: "x" });
     }
     const current = await getInstance(instanceId);

@@ -16,6 +16,14 @@ export interface ChatKindSpec {
   messagesTable: string;
   /** Solo `character_messages` ha `page_context`. */
   hasPageContext: boolean;
-  /** Avvia un turno con il messaggio dell'utente (le stesse regole della route). */
-  start(conversationId: number, content: string, page: PageContext | null): Promise<{ id: number }>;
+  /**
+   * Solo `character_messages` ha `organization_id`: il messaggio in coda ricorda l'organizzazione da cui è stato scritto
+   * (il filo di Alfred lavora nell'organizzazione del messaggio che avvia il turno).
+   */
+  hasOrganization?: boolean;
+  /**
+   * Avvia un turno con il messaggio dell'utente (le stesse regole della route). `organizationId`: organizzazione da cui è
+   * stato scritto (null o assente = quella già salvata sulla conversazione).
+   */
+  start(conversationId: number, content: string, page: PageContext | null, organizationId?: number | null): Promise<{ id: number }>;
 }

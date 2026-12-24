@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   db,
   aiAccountsTable,
+  appsTable,
   aiModelsTable,
   catalogRunsTable,
   modelOffersTable,
@@ -25,7 +26,7 @@ import {
   ListCatalogProvidersResponse,
   RefreshCatalogResponse,
 } from "@workspace/api-zod";
-import { currentUserId } from "../lib/auth";
+import { currentUserId, orgActor } from "../lib/auth";
 import { LEGACY_GATEWAY_PROVIDER } from "../lib/ai/providers";
 import { findDeprecatingAgents, type AgentDeprecation } from "../lib/catalog/agent-deprecations";
 import { providerIssue } from "../lib/catalog/provider-issue";
@@ -207,7 +208,7 @@ function linkedToMyAccounts(offerId: SQL | typeof modelOffersTable.id, userId: n
  * riepilogo scritto da una versione precedente (senza `newProviders`) o non riconosciuto non fa fallire lo
  * stato: i campi mancanti diventano liste vuote e, se ancora non è valido, il riepilogo è null.
  */
-function toRunView(run: CatalogRun, userId: number) {
+function toRunView(run: CatalogRun, userId: number, orgAppIds: ReadonlySet<number> = new Set()) {
   const summary = run.summary as Partial<OfferSummary> | null;
   const list = <T>(v: T[] | undefined): T[] => (Array.isArray(v) ? v : []);
   const view = {
@@ -226,9 +227,10 @@ function toRunView(run: CatalogRun, userId: number) {
               // Voci non oggetto (riepilogo non riconosciuto) ignorate
               .filter((a) => a !== null && typeof a === "object" && a.userId === userId)
               .map(({ accountId, accountName, missing }) => ({ accountId, accountName, missing })),
-            // Riepiloghi precedenti senza `agents`: lista vuota; solo i modelli degli account dell'utente
+            // Riepiloghi precedenti senza `agents`: lista vuota; solo i modelli degli account dell'utente, sugli agenti delle
+            // App dell'organizzazione della richiesta (il riepilogo del giro del catalogo è di tutte le organizzazioni)
             agents: list(summary.agents)
-              .filter((a) => a !== null && typeof a === "object" && a.ownerUserId === userId)
+              .filter((a) => a !== null && typeof a === "object" && a.ownerUserId === userId && orgAppIds.has(a.appId))
               .map(publicDeprecation),
           }
         : null,
@@ -239,6 +241,13 @@ function toRunView(run: CatalogRun, userId: number) {
 /** Voce pubblica: senza il proprietario del modello. */
 function publicDeprecation({ ownerUserId: _owner, ...rest }: AgentDeprecation) {
   return rest;
+}
+
+/** App dell'organizzazione della richiesta (vuoto per la sessione della piattaforma, senza organizzazione). */
+async function orgAppIdsOf(req: Parameters<typeof orgActor>[0]): Promise<Set<number>> {
+  if (req.auth?.kind === "platform") return new Set();
+  const rows = await db.select({ id: appsTable.id }).from(appsTable).where(eq(appsTable.organizationId, orgActor(req).organizationId));
+  return new Set(rows.map((r) => r.id));
 }
 
 export function createCatalogRouter(opts: { refreshRateLimit?: RequestHandler; fetchImpl?: typeof fetch } = {}): IRouter {
@@ -369,6 +378,7 @@ export function createCatalogRouter(opts: { refreshRateLimit?: RequestHandler; f
 
   router.get("/catalog/status", async (req, res) => {
     const userId = currentUserId(req);
+    const orgApps = await orgAppIdsOf(req);
     const [latest] = await db.select().from(catalogRunsTable).orderBy(desc(catalogRunsTable.startedAt), desc(catalogRunsTable.id)).limit(1);
     const [running] = await db.select({ id: catalogRunsTable.id }).from(catalogRunsTable).where(eq(catalogRunsTable.status, "running")).limit(1);
     // Le novità vengono dall'ultima esecuzione riuscita, anche mentre ne gira o ne è fallita un'altra
@@ -381,24 +391,24 @@ export function createCatalogRouter(opts: { refreshRateLimit?: RequestHandler; f
     res.json(
       GetCatalogStatusResponse.parse({
         running: Boolean(running),
-        latest: latest ? toRunView(latest, userId) : null,
-        lastCompleted: lastCompleted ? toRunView(lastCompleted, userId) : null,
+        latest: latest ? toRunView(latest, userId, orgApps) : null,
+        lastCompleted: lastCompleted ? toRunView(lastCompleted, userId, orgApps) : null,
         health: await catalogHealth(),
       }),
     );
   });
 
-  // Agenti di tutte le App (sono condivisi), sostituto tra i modelli dell'utente della richiesta
+  // Agenti delle App dell'organizzazione della richiesta, sostituto tra i modelli dell'utente della richiesta
   router.get("/catalog/agent-deprecations", async (req, res) => {
-    const items = await findDeprecatingAgents({ candidatesFor: currentUserId(req) });
+    const items = await findDeprecatingAgents({ candidatesFor: currentUserId(req), organizationId: orgActor(req).organizationId });
     res.json(ListAgentModelDeprecationsResponse.parse({ items: items.map(publicDeprecation) }));
   });
 
-  // Tutte le sedi: gli oggetti condivisi (agenti, squadre, modelli di squadra) per tutti, le impostazioni personali
-  // (predefinito, personaggi, ciclo, ripiego) solo dell'utente della richiesta
+  // Tutte le sedi: gli oggetti condivisi (agenti, squadre, modelli di squadra) dell'organizzazione della richiesta, le
+  // impostazioni personali (predefinito, personaggi, ciclo, ripiego) solo dell'utente della richiesta
   router.get("/catalog/model-deprecations", async (req, res) => {
     const userId = currentUserId(req);
-    const items = await findDeprecatingUses({ candidatesFor: userId });
+    const items = await findDeprecatingUses({ candidatesFor: userId, organizationId: orgActor(req).organizationId });
     res.json(
       ListModelUseDeprecationsResponse.parse({
         items: items

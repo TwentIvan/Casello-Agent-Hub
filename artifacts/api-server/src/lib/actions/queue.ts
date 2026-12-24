@@ -1,4 +1,5 @@
-import { db, pendingActionStepsTable, pendingActionsTable, usersTable } from "@workspace/db";
+import { appsTable, db, pendingActionStepsTable, pendingActionsTable, teamInstancesTable, usersTable } from "@workspace/db";
+import { ORG_MESSAGES } from "../org/messages";
 import { and, count, eq, sql } from "drizzle-orm";
 import { logger } from "../logger";
 import { isUniqueViolation } from "../pg-errors";
@@ -90,6 +91,30 @@ type QueuedValues = Omit<typeof pendingActionsTable.$inferInsert, "userId" | "nu
 export type QueueExecutor = Pick<typeof db, "select" | "insert" | "transaction">;
 
 /**
+ * Organizzazione della voce (spec organizzazioni §4.2, copia scritta alla creazione): quella data, altrimenti quella della
+ * squadra, altrimenti quella dell'App. Null se non si ricava: la voce non si accoda (non la vedrebbe nessuno).
+ */
+async function queueOrganization(values: QueuedValues, executor: QueueExecutor): Promise<number | null> {
+  if (values.organizationId != null) return values.organizationId;
+  if (values.teamInstanceId != null) {
+    // La squadra sta nell'organizzazione della sua App di riferimento: quella vale se la riga della squadra non la porta
+    const [team] = await executor
+      .select({ organizationId: teamInstancesTable.organizationId, refOrganizationId: appsTable.organizationId })
+      .from(teamInstancesTable)
+      .leftJoin(appsTable, eq(appsTable.id, teamInstancesTable.refAppId))
+      .where(eq(teamInstancesTable.id, values.teamInstanceId))
+      .limit(1);
+    const organizationId = team?.organizationId ?? team?.refOrganizationId ?? null;
+    if (organizationId !== null) return organizationId;
+  }
+  if (values.appId != null) {
+    const [app] = await executor.select({ organizationId: appsTable.organizationId }).from(appsTable).where(eq(appsTable.id, values.appId)).limit(1);
+    if (app?.organizationId != null) return app.organizationId;
+  }
+  return null;
+}
+
+/**
  * Limite per utente e numerazione progressiva (con nuovo tentativo sull'unico), uguali per ogni tipo di voce. Dentro
  * una transazione del chiamante ogni tentativo d'inserimento è un savepoint: una violazione dell'unico non annulla
  * la transazione intera. Con `recordDrop` una coda piena si registra (`recordQueueDrop`): vale per le voci che nessuno
@@ -113,6 +138,11 @@ async function insertQueued(
     }
     return { ok: false, message: TOO_MANY_PENDING_MESSAGE };
   }
+  const organizationId = await queueOrganization(values, executor);
+  if (organizationId === null) {
+    logger.warn({ userId, kind: values.kind ?? "action" }, "Voce non accodata: organizzazione non ricavabile");
+    return { ok: false, message: ORG_MESSAGES.queueNoOrganization };
+  }
 
   for (let attempt = 1; ; attempt++) {
     try {
@@ -121,6 +151,7 @@ async function insertQueued(
           .insert(pendingActionsTable)
           .values({
             ...values,
+            organizationId,
             userId,
             // Numero letto e scritto nella stessa istruzione: il massimo dell'utente + 1
             number: sql`(select coalesce(max(${pendingActionsTable.number}), 0) + 1 from ${pendingActionsTable} where ${pendingActionsTable.userId} = ${userId})`,
@@ -294,6 +325,8 @@ export async function enqueueBugItem(input: EnqueueBugInput, executor: QueueExec
 
 export interface EnqueueAppBootstrapInput {
   userId: number;
+  /** Organizzazione in cui nascerà l'App (quella attiva di chi chiede). */
+  organizationId: number;
   /** Repository di destinazione. */
   recipient: string;
   summary: string;
@@ -311,7 +344,43 @@ export async function enqueueAppBootstrapItem(input: EnqueueAppBootstrapInput, e
       kind: "app_bootstrap",
       appId: null,
       toolId: null,
+      organizationId: input.organizationId,
       argsEnc: encryptSecret(JSON.stringify(input.detail)),
+      argsPublic: input.detail,
+      recipient: input.recipient,
+      summary: input.summary,
+    },
+    executor,
+  );
+}
+
+export interface EnqueueCatalogChangeInput {
+  /** Admin che riceve la voce. */
+  userId: number;
+  organizationId: number;
+  /** App toccata dalla modifica (per App, agenti e tool), altrimenti null. */
+  appId: number | null;
+  recipient: string;
+  summary: string;
+  /** Richiesta da rieseguire all'approvazione (metodo, percorso, corpo): cifrata. */
+  request: Record<string, unknown>;
+  /** Copia leggibile per la coda (stessa richiesta, nessun segreto: le modifiche dei segreti non si propongono). */
+  detail: Record<string, unknown>;
+}
+
+/**
+ * Accoda una proposta di modifica di un catalogo (voce `catalog_change`, senza tool) per un admin dell'organizzazione:
+ * stessa coda, limite e numerazione delle azioni. Con `executor` nella transazione del chiamante.
+ */
+export async function enqueueCatalogChangeItem(input: EnqueueCatalogChangeInput, executor: QueueExecutor = db): Promise<EnqueueResult> {
+  return insertQueued(
+    input.userId,
+    {
+      kind: "catalog_change",
+      appId: input.appId,
+      toolId: null,
+      organizationId: input.organizationId,
+      argsEnc: encryptSecret(JSON.stringify(input.request)),
       argsPublic: input.detail,
       recipient: input.recipient,
       summary: input.summary,

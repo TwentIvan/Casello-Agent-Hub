@@ -17,6 +17,7 @@ import {
   teamWorksTable,
 } from "@workspace/db";
 import { ensureUser } from "../../test/team-node-fixture";
+import { addMember, asMember, devOrganizationId } from "../../test/org-fixtures";
 
 // Route del collaudo su un'app Express vera (porta 0), senza login (AUTH_DISABLED=true: utente di sviluppo). Senza
 // COLLAUDO_REPO ogni richiesta di collaudo nasce `skipped`: niente lancio né runner.
@@ -90,10 +91,10 @@ const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3
 
 /** App con squadra, lavoro in attesa di «Porta in produzione» con la sua voce e un collaudo concluso con problemi. */
 async function seed(opts: { owner?: number } = {}) {
-  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example.com" }).returning();
+  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example.com", organizationId: await devOrganizationId() }).returning();
   const [instance] = await db
     .insert(teamInstancesTable)
-    .values({ name: "Squadra", refAppId: app!.id, refType: "piano", refId: "1", refTitle: "Piano", roles: [], status: "active", createdBy: userId, activatedBy: userId })
+    .values({ name: "Squadra", refAppId: app!.id, refType: "piano", refId: "1", refTitle: "Piano", roles: [], status: "active", createdBy: userId, activatedBy: userId, organizationId: app!.organizationId })
     .returning();
   const queued = await enqueueReleaseItem({ userId: opts.owner ?? userId, instanceId: instance!.id, recipient: "ivan/mister", summary: "Porta in produzione il lavoro 1", detail: {} });
   if (!queued.ok) throw new Error("voce non accodata");
@@ -245,7 +246,7 @@ describe("Riaccendi", () => {
     const { testId, appId } = await seed();
     const [other] = await db
       .insert(teamInstancesTable)
-      .values({ name: "Altra", refAppId: appId, refType: "piano", refId: "2", refTitle: "Piano", roles: [], status: "active", createdBy: userId, activatedBy: userId })
+      .values({ name: "Altra", refAppId: appId, refType: "piano", refId: "2", refTitle: "Piano", roles: [], status: "active", createdBy: userId, activatedBy: userId, organizationId: await devOrganizationId() })
       .returning();
     const [otherWork] = await db
       .insert(teamWorksTable)
@@ -288,7 +289,7 @@ describe("Riaccendi", () => {
   it("il token agent non può (403) e nulla cambia", async () => {
     const { testId, workId } = await seed();
     const agent = await ensureUser(AGENT_EMAIL);
-    const { token } = await createApiToken(agent, "Agente", 30, ["agent"]);
+    const { token } = await createApiToken(await asMember(agent), "Agente", 30, ["agent"]);
     const res = await api("POST", `/release-tests/${testId}/relight`, undefined, token);
     expect(res.status).toBe(403);
     expect(await db.select().from(releaseTestsTable).where(eq(releaseTestsTable.workId, workId))).toHaveLength(1);
@@ -383,7 +384,10 @@ describe("ricetta di avvio", () => {
   it("il token agent legge ma non scrive", async () => {
     const { appId } = await seed();
     const agent = await ensureUser(AGENT_EMAIL);
-    const { token } = await createApiToken(agent, "Agente", 30, ["agent"]);
+    // Il token è legato all'organizzazione dell'App (spec §6.5)
+    const org = await devOrganizationId();
+    await addMember(org, agent, "admin");
+    const { token } = await createApiToken(agent, "Agente", 30, ["agent"], { organizationId: org });
     expect((await api("GET", `/apps/${appId}/test-recipe`, undefined, token)).status).toBe(200);
     expect((await api("PUT", `/apps/${appId}/test-recipe`, { recipe }, token)).status).toBe(403);
   });
@@ -418,13 +422,13 @@ describe("«Da confermare» e configurazione", () => {
     await db.update(releaseTestsTable).set({ status: "failed", error: "ricetta di avvio non riuscita", tunnelUrl: null, tunnelUntil: null }).where(eq(releaseTestsTable.id, relight!.id));
     expect((await api("POST", `/release-tests/${testId}/relight`)).status).toBe(202);
     const { pendingQueue } = await import("../lib/teams/centralino");
-    expect((await pendingQueue(userId)).actions[0]).toMatchObject({ releaseTest: { outcome: "problems", summary: "Esito" } });
+    expect((await pendingQueue({ userId, organizationId: await devOrganizationId(), role: "admin", channel: "session" })).actions[0]).toMatchObject({ releaseTest: { outcome: "problems", summary: "Esito" } });
   });
 
   it("coda del centralino con l'esito e la sintesi del resoconto", async () => {
     await seed();
     const { pendingQueue } = await import("../lib/teams/centralino");
-    const queue = await pendingQueue(userId);
+    const queue = await pendingQueue({ userId, organizationId: await devOrganizationId(), role: "admin", channel: "session" });
     expect(queue.actions[0]).toMatchObject({ kind: "release", releaseTest: { status: "done", outcome: "problems", summary: "Esito" } });
   });
 
@@ -434,7 +438,7 @@ describe("«Da confermare» e configurazione", () => {
     expect(ok.json).toEqual({ repo: null, installed: false, workflow: false, actionsWrite: false });
     expect((await api("POST", "/collaudo/setup/verify")).json).toMatchObject({ repo: null });
     const agent = await ensureUser(AGENT_EMAIL);
-    const { token } = await createApiToken(agent, "Script", 30, ["api:write"]);
+    const { token } = await createApiToken(await asMember(agent), "Script", 30, ["api:write"]);
     expect((await api("GET", "/collaudo/setup", undefined, token)).status).toBe(403);
     expect((await api("POST", "/collaudo/setup/verify", undefined, token)).status).toBe(403);
   });

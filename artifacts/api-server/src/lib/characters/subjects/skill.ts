@@ -1,6 +1,7 @@
 // Argomento `skill` di Lucius: una skill del catalogo (soggetto = codice). Lettura del contenuto e delle versioni, proposta
 // di un nuovo contenuto (`skill_content`: l'accettazione crea la versione successiva). Alla proposta si controlla il
-// contenuto con `validateSkillContent`; il resto è dell'accettazione.
+// contenuto con `validateSkillContent`; il resto è dell'accettazione. Il codice si cerca sempre nell'organizzazione della
+// conversazione (unico per organizzazione).
 
 import { z } from "zod";
 import type { ChatToolCall } from "../../ai/chat-types";
@@ -43,16 +44,17 @@ const isToolName = (name: string): name is ToolName => Object.hasOwn(SCHEMAS, na
 async function runTool(call: ChatToolCall, ctx: TurnContext): Promise<string> {
   if (!isToolName(call.name)) return toolFail(LUCIUS_MESSAGES.unknownTool);
   const code = ctx.subjectId;
+  const org = ctx.org.organizationId;
   try {
-    const skill = code === null ? null : await findSkill(code);
+    const skill = code === null ? null : await findSkill(code, org);
     if (!skill || code === null) return toolFail(CHARACTER_MESSAGES.subjectGone);
     const parsed = SCHEMAS[call.name].safeParse(parseArgs(call.arguments));
     if (!parsed.success) return toolFail(LUCIUS_MESSAGES.badArgs);
     switch (call.name) {
       case "leggi_skill":
-        return await readSkillTool({ code });
+        return await readSkillTool({ code }, org);
       case "leggi_versione_skill": {
-        const v = await getSkillVersion(code, (parsed.data as { version: number }).version);
+        const v = await getSkillVersion(code, (parsed.data as { version: number }).version, org);
         return toolOk({ code: v.code, version: v.version, content: v.content, toolHints: v.toolHints });
       }
       case "proponi_contenuto_skill": {
@@ -62,7 +64,7 @@ async function runTool(call: ChatToolCall, ctx: TurnContext): Promise<string> {
         const error = validateSkillContent(skill.kind, a.content);
         if (error) return toolFail(error);
         if (skill.kind === "node" && (a.toolHints?.length ?? 0) > 0) return toolFail("i suggerimenti sugli strumenti valgono solo per le skill Botcave");
-        const hash = await subjectHash("skill", code);
+        const hash = await subjectHash("skill", code, org);
         if (hash === null) return toolFail(CHARACTER_MESSAGES.subjectGone);
         const payload = a.toolHints === undefined ? { content: a.content } : { content: a.content, toolHints: a.toolHints };
         const out = await recordProposal(ctx, "skill_content", payload, rationale.data, hash);
@@ -79,14 +81,14 @@ async function runTool(call: ChatToolCall, ctx: TurnContext): Promise<string> {
 export const skillSubject: SubjectHandler = {
   character: "lucius",
   type: "skill",
-  resolve: async (_userId, subjectId) => {
-    const skill = subjectId === null ? null : await findSkill(subjectId);
+  resolve: async (org, subjectId) => {
+    const skill = subjectId === null ? null : await findSkill(subjectId, org.organizationId);
     return skill ? { title: `Skill · ${skill.code}` } : null;
   },
-  context: async (_userId, subjectId) => {
-    const skill = subjectId === null ? null : await findSkill(subjectId);
+  context: async (org, subjectId) => {
+    const skill = subjectId === null ? null : await findSkill(subjectId, org.organizationId);
     if (!skill) return [];
-    const versions = (await listSkillVersions(skill.code)).length;
+    const versions = (await listSkillVersions(skill.code, org.organizationId)).length;
     return [
       JSON.stringify({
         code: skill.code,

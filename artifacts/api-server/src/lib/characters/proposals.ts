@@ -2,6 +2,9 @@
 // decisione (`decideCharacterProposal`). Accettare una scheda di Lucius applica la proposta in una transazione con la
 // scheda e l'oggetto bloccati e l'impronta ricontrollata; la scheda `decision` di Alfred decide una voce della coda.
 
+import { chooseCurrentOrganization, membership } from "../org/membership";
+import { ORG_MESSAGES } from "../org/messages";
+import { loadOrgObject } from "../org/load";
 import { createHash } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -213,10 +216,15 @@ class StaleProposal extends Error {}
 
 type Target = { type: "agent" | "skill" | "team_template"; id: string };
 
-/** Blocca la riga dell'oggetto (FOR UPDATE): false se non c'è più. */
-async function lockTarget(tx: Tx, target: Target): Promise<boolean> {
+/** Blocca la riga dell'oggetto (FOR UPDATE): false se non c'è più. La skill per organizzazione e codice, mai per solo codice. */
+async function lockTarget(tx: Tx, target: Target, organizationId: number): Promise<boolean> {
   if (target.type === "skill") {
-    const rows = await tx.select({ id: skillsTable.id }).from(skillsTable).where(eq(skillsTable.code, target.id)).limit(1).for("update");
+    const rows = await tx
+      .select({ id: skillsTable.id })
+      .from(skillsTable)
+      .where(and(eq(skillsTable.code, target.id), eq(skillsTable.organizationId, organizationId)))
+      .limit(1)
+      .for("update");
     return rows.length > 0;
   }
   const numeric = Number(target.id);
@@ -231,7 +239,12 @@ async function lockTarget(tx: Tx, target: Target): Promise<boolean> {
  * (deve essere `pending`), oggetto `FOR UPDATE`, impronta ricalcolata con `tx`, applicazione con `tx` (le transazioni
  * interne diventano savepoint) e scheda `accepted`. Dentro la transazione non si legge mai dal pool.
  */
-async function acceptLucius(userId: number, proposal: CharacterProposal, conv: CharacterConversation): Promise<CharacterProposal> {
+async function acceptLucius(
+  userId: number,
+  proposal: CharacterProposal,
+  conv: CharacterConversation,
+  organizationId: number,
+): Promise<CharacterProposal> {
   const kind = proposal.kind as keyof typeof SUBJECT_OF;
   if (conv.character !== "lucius" || conv.subjectType !== SUBJECT_OF[kind]) throw invalid();
   const subjectId = conv.subjectId;
@@ -241,10 +254,27 @@ async function acceptLucius(userId: number, proposal: CharacterProposal, conv: C
 
   const stale = (): Promise<never> => markStale(proposal.id, CHARACTER_MESSAGES.staleObject);
 
-  if (kind === "agent_trigger_create") return acceptTriggerCreate(userId, proposal, subjectId);
+  // Prima di ogni scrittura: l'oggetto della scheda (agente, modello, App dell'agente nuovo) deve essere dell'organizzazione di
+  // chi accetta, che deve esserne membro. Un oggetto di un'altra organizzazione vale come inesistente: come un oggetto sparito
+  // (scheda `stale` per le schede dei cataloghi, 404 con la scheda in attesa per l'innesco). Vale anche per l'innesco: su un
+  // agente di un'altra organizzazione userebbe a ogni giro il segreto di servizio di quell'App.
+  const role = await membership(userId, organizationId);
+  const inOrg = async (type: "agent" | "team_template" | "app", id: unknown): Promise<boolean> => {
+    const found = typeof id === "number" || (typeof id === "string" && /^\d{1,10}$/.test(id)) ? await loadOrgObject(type, Number(id)) : null;
+    return role !== null && found?.organizationId === organizationId;
+  };
+  if (kind === "agent_trigger_create") {
+    if (!(await inOrg("agent", subjectId))) throw new CharacterError(404, ORG_MESSAGES.notFound.agent);
+    // Gli inneschi sono di chi li crea (spec §6.2): ogni membro li crea sugli agenti dell'organizzazione
+    return acceptTriggerCreate(userId, proposal, subjectId);
+  }
+  if (target && target.type !== "skill" && !(await inOrg(target.type === "agent" ? "agent" : "team_template", target.id))) await stale();
+  if (kind === "agent_create" && !(await inOrg("app", (proposal.payload as { appId?: unknown } | null)?.appId))) await stale();
+  // Le schede di Lucius scrivono nei cataloghi dell'organizzazione: solo l'admin le accetta (spec organizzazioni §6.2)
+  if (role !== "admin") throw new CharacterError(403, ORG_MESSAGES.catalogAdminOnly);
 
   // Prima verifica dal pool: un oggetto già cambiato non merita le validazioni
-  if (target && (await subjectHash(target.type, target.id)) !== proposal.targetHash) await stale();
+  if (target && (await subjectHash(target.type, target.id, organizationId)) !== proposal.targetHash) await stale();
 
   let apply: (tx: Tx) => Promise<unknown>;
   try {
@@ -261,7 +291,8 @@ async function acceptLucius(userId: number, proposal: CharacterProposal, conv: C
       }
       case "skill_content": {
         const p = parsePayload(PAYLOADS.skill_content, proposal.payload);
-        apply = (tx) => updateSkill(subjectId!, { content: p.content, ...(p.toolHints !== undefined && { toolHints: p.toolHints }) }, tx);
+        apply = (tx) =>
+          updateSkill(subjectId!, { content: p.content, ...(p.toolHints !== undefined && { toolHints: p.toolHints }) }, organizationId, tx);
         break;
       }
       case "template_roles": {
@@ -272,7 +303,7 @@ async function acceptLucius(userId: number, proposal: CharacterProposal, conv: C
         const current = await getTemplateRow(templateId);
         if (current.archived) throw new TemplateError(409, TEMPLATE_MESSAGES.archived);
         const previous = await getTemplateVersion(templateId, current.version);
-        await validateRoles({ roles: p.roles, mode: "template", userId, previous });
+        await validateRoles({ roles: p.roles, mode: "template", userId, previous, organizationId });
         apply = async (tx) => {
           const [locked] = await tx.select().from(teamTemplatesTable).where(eq(teamTemplatesTable.id, templateId)).limit(1);
           return appendTemplateVersionUnchecked(templateId, { name: locked!.name, description: locked!.description, roles: p.roles }, tx);
@@ -292,13 +323,13 @@ async function acceptLucius(userId: number, proposal: CharacterProposal, conv: C
       }
       case "skill_create": {
         const p = parsePayload(PAYLOADS.skill_create, proposal.payload);
-        apply = (tx) => createSkill(p, tx);
+        apply = (tx) => createSkill(p, organizationId, tx);
         break;
       }
       case "template_create": {
         const p = parsePayload(PAYLOADS.template_create, proposal.payload);
-        await validateRoles({ roles: p.roles, mode: "template", userId, previous: null });
-        apply = (tx) => insertTemplateUnchecked(p, tx);
+        await validateRoles({ roles: p.roles, mode: "template", userId, previous: null, organizationId });
+        apply = (tx) => insertTemplateUnchecked(p, organizationId, tx);
         break;
       }
     }
@@ -313,8 +344,8 @@ async function acceptLucius(userId: number, proposal: CharacterProposal, conv: C
       const [locked] = await tx.select().from(characterProposalsTable).where(eq(characterProposalsTable.id, proposal.id)).limit(1).for("update");
       if (!locked || locked.status !== "pending") throw new CharacterError(409, CHARACTER_MESSAGES.alreadyDecided);
       if (target) {
-        if (!(await lockTarget(tx, target))) throw new StaleProposal();
-        if ((await subjectHash(target.type, target.id, tx)) !== proposal.targetHash) throw new StaleProposal();
+        if (!(await lockTarget(tx, target, organizationId))) throw new StaleProposal();
+        if ((await subjectHash(target.type, target.id, organizationId, tx)) !== proposal.targetHash) throw new StaleProposal();
       }
       await apply(tx);
       return markDecided(tx, proposal.id, "accepted");
@@ -353,7 +384,7 @@ const sha256 = (text: string): string => createHash("sha256").update(text).diges
  * decisa». Poi il limite di 20/min (`consumeActionDecision`) e la decisione. Se la decisione non avviene la
  * prenotazione si toglie (scheda di nuovo `pending`), o la scheda diventa `stale` se la voce è stata decisa altrove.
  */
-async function acceptDecision(userId: number, proposal: CharacterProposal, conv: CharacterConversation): Promise<CharacterProposal> {
+async function acceptDecision(userId: number, proposal: CharacterProposal, conv: CharacterConversation, organizationId: number): Promise<CharacterProposal> {
   if (conv.character !== "alfred" || conv.subjectType !== "alfred_thread") throw invalid();
   const p = parsePayload(PAYLOADS.decision, proposal.payload);
 
@@ -362,7 +393,8 @@ async function acceptDecision(userId: number, proposal: CharacterProposal, conv:
     .select({ action: pendingActionsTable, identity: appToolsTable.identity })
     .from(pendingActionsTable)
     .leftJoin(appToolsTable, eq(appToolsTable.id, pendingActionsTable.toolId))
-    .where(and(eq(pendingActionsTable.userId, userId), eq(pendingActionsTable.number, p.number)))
+    // Solo una voce dell'organizzazione della richiesta: il numero è per utente, non per organizzazione
+    .where(and(eq(pendingActionsTable.userId, userId), eq(pendingActionsTable.number, p.number), eq(pendingActionsTable.organizationId, organizationId)))
     .limit(1);
   if (!item || item.action.status !== "pending" || sha256(`pending\n${item.action.summary}`) !== proposal.targetHash) {
     await markStale(proposal.id, CHARACTER_MESSAGES.staleItem);
@@ -399,7 +431,13 @@ async function acceptDecision(userId: number, proposal: CharacterProposal, conv:
  * conversazione archiviata → 409 «conversazione archiviata» (prima di ogni effetto); già decisa → 409; oggetto o voce cambiati → scheda `stale` e 409; errori di regola col loro stato (scheda `pending`);
  * limite delle decisioni sulla coda → 429. Rifiutare non ha effetti; `handoff` accettata non ha effetti sul server.
  */
-export async function decideCharacterProposal(userId: number, proposalId: number, decision: "accept" | "reject"): Promise<ProposalView> {
+export async function decideCharacterProposal(
+  userId: number,
+  proposalId: number,
+  decision: "accept" | "reject",
+  /** Organizzazione della richiesta (cataloghi in cui scrivono le schede di Lucius); senza, quella corrente dell'utente. */
+  organizationId?: number,
+): Promise<ProposalView> {
   const [found] = await db
     .select({ proposal: characterProposalsTable, conv: characterConversationsTable })
     .from(characterProposalsTable)
@@ -414,6 +452,13 @@ export async function decideCharacterProposal(userId: number, proposalId: number
   if (decision === "reject") return toProposalView(await markDecided(db, proposalId, "rejected"));
   const kind = proposal.kind as ProposalKind;
   if (kind === "handoff") return toProposalView(await markDecided(db, proposalId, "accepted"));
-  if (kind === "decision") return toProposalView(await acceptDecision(userId, proposal, conv));
-  return toProposalView(await acceptLucius(userId, proposal, conv));
+  const org = organizationId ?? (await chooseCurrentOrganization(userId));
+  if (org === null) throw new CharacterError(403, ORG_MESSAGES.noOrganization);
+  // Una scheda si accetta solo dall'organizzazione della sua conversazione: da un'altra non esiste, con lo stesso 404 del
+  // controllo per organizzazione della route («conversazione non trovata»). Vale per il filo di Alfred, che il controllo
+  // della route lascia passare da ogni organizzazione dell'utente (lib/org/load.ts): accettarne una scheda da un'organizzazione
+  // diversa da quella timbrata scriverebbe nei cataloghi o deciderebbe voci dell'organizzazione sbagliata
+  if (conv.organizationId !== org) throw new CharacterError(404, CHARACTER_MESSAGES.notFound);
+  if (kind === "decision") return toProposalView(await acceptDecision(userId, proposal, conv, org));
+  return toProposalView(await acceptLucius(userId, proposal, conv, org));
 }

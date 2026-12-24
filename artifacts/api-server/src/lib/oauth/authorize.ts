@@ -4,6 +4,8 @@ import { db, oauthCodesTable, oauthGrantsTable } from "@workspace/db";
 import { sameResource, scopeAllowed } from "./config";
 import { embedCallbackUri, originOfEmbedClient } from "../embed/origins";
 import { downloadClientDocument, redirectMatches, resolveClient, saveDocumentClient, type DocumentDownloader } from "./clients";
+import { embedHostApp } from "../embed/host-app";
+import { listMemberships } from "../org/membership";
 
 export const CODE_TTL_MS = 10 * 60 * 1000;
 export const CONNECTOR_SCOPES = ["mcp", "api:write"];
@@ -142,11 +144,31 @@ async function documentClientRowId(p: AuthorizeParams, deps: AuthorizeDeps): Pro
 }
 
 /**
- * Consenso: salva il client documento se serve (solo qui, mai all'apertura della pagina), poi in una sola transazione
- * revoca il collegamento attivo dello stesso utente e client, crea il nuovo e il codice d'autorizzazione (solo l'hash
- * nel DB). Restituisce l'URL di ritorno con `code` e `state`.
+ * Organizzazione di un collegamento del pannello incorporato. L'App ospite (un'App con il `base_url` dell'origine del
+ * client) si cerca sempre dentro un'organizzazione dell'utente: prima quella attiva, poi le altre sue in ordine di id; la
+ * prima che ne ha una dà l'organizzazione. Null se nessuna delle sue ha un'App con quell'origine (o l'origine non vale).
+ * Le App con la stessa origine di organizzazioni di cui l'utente non è membro non contano mai.
  */
-export async function approve(userId: number, p: AuthorizeParams, deps: AuthorizeDeps = {}): Promise<string> {
+export async function embedGrantOrganization(clientId: string, userId: number, activeOrganizationId: number | null): Promise<number | null> {
+  const origin = originOfEmbedClient(clientId);
+  if (origin === null) return null;
+  const mine = (await listMemberships(userId)).map((m) => m.organizationId);
+  const order = activeOrganizationId !== null && mine.includes(activeOrganizationId)
+    ? [activeOrganizationId, ...mine.filter((id) => id !== activeOrganizationId)]
+    : mine;
+  for (const organizationId of order) {
+    if (await embedHostApp(origin, organizationId)) return organizationId;
+  }
+  return null;
+}
+
+/**
+ * Consenso: salva il client documento se serve (solo qui, mai all'apertura della pagina), poi in una sola transazione
+ * revoca il collegamento attivo dello stesso utente e client, crea il nuovo legato all'organizzazione data (per l'app
+ * Claude quella attiva al consenso, per il pannello incorporato quella dell'App ospite) e il codice d'autorizzazione (solo
+ * l'hash nel DB). Restituisce l'URL di ritorno con `code` e `state`.
+ */
+export async function approve(userId: number, organizationId: number, p: AuthorizeParams, deps: AuthorizeDeps = {}): Promise<string> {
   const clientRowId = p.clientKind === "metadata" ? await documentClientRowId(p, deps) : p.clientRowId;
   const code = randomBytes(32).toString("base64url");
   await db.transaction(async (tx) => {
@@ -156,7 +178,7 @@ export async function approve(userId: number, p: AuthorizeParams, deps: Authoriz
       .where(and(eq(oauthGrantsTable.userId, userId), eq(oauthGrantsTable.clientRowId, clientRowId), isNull(oauthGrantsTable.revokedAt)));
     const [grant] = await tx
       .insert(oauthGrantsTable)
-      .values({ userId, clientRowId, scopes: p.clientKind === "embed" ? EMBED_SCOPES : CONNECTOR_SCOPES })
+      .values({ userId, clientRowId, organizationId, scopes: p.clientKind === "embed" ? EMBED_SCOPES : CONNECTOR_SCOPES })
       .returning({ id: oauthGrantsTable.id });
     await tx.insert(oauthCodesTable).values({
       codeHash: sha256Hex(code),

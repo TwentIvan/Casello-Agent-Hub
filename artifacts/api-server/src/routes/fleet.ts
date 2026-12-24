@@ -1,4 +1,4 @@
-import { Router, type IRouter } from "express";
+import { Router, type IRouter, type RequestHandler } from "express";
 import {
   GetFleetResponse,
   PauseFleetBody,
@@ -7,7 +7,9 @@ import {
   UpdateFleetPolicyBody,
   UpdateFleetPolicyResponse,
 } from "@workspace/api-zod";
-import { currentUserId, sessionOnly } from "../lib/auth";
+import { currentUserId, orgActor, sessionOnly } from "../lib/auth";
+import { ORG_MESSAGES } from "../lib/org/messages";
+import { isPlatformAdmin } from "../lib/org/platform";
 import { getFleet } from "../lib/fleet/service";
 import {
   FLEET_MESSAGES,
@@ -23,16 +25,31 @@ import { parseRequest } from "../middlewares/error-handler";
 
 // Flotta degli agenti (issue #117): vista con salute e attività (lettura con gli ambiti per metodo) e politica di
 // coordinamento comune. Pausa, ripresa e limiti si cambiano solo con il login: valgono per tutte le run di tutti.
+// Organizzazioni (spec organizzazioni §6.2): la vista conta ciò che l'attore vede; pausa e limiti restano globali di Botcave
+// (fermano o limitano le run di tutte le organizzazioni) e li cambia solo l'amministratore della piattaforma, in sessione:
+// l'admin di un'organizzazione non governa le altre.
+
+const platformAdminOnly: RequestHandler = (req, res, next) => {
+  isPlatformAdmin(currentUserId(req))
+    .then((ok) => {
+      if (!ok) {
+        res.status(403).json({ error: ORG_MESSAGES.fleetAdminOnly });
+        return;
+      }
+      next();
+    })
+    .catch(next);
+};
 
 export function createFleetRouter(): IRouter {
   const router: IRouter = Router();
 
   router.get("/fleet", async (req, res) => {
-    const view = await getFleet(currentUserId(req));
+    const view = await getFleet(orgActor(req));
     res.json(GetFleetResponse.parse(view));
   });
 
-  router.put("/fleet/policy", sessionOnly, async (req, res) => {
+  router.put("/fleet/policy", sessionOnly, platformAdminOnly, async (req, res) => {
     const body = parseRequest(UpdateFleetPolicyBody, req.body);
     const check = checkLimits(body.maxRunningRuns, body.maxRunningPerAgent);
     if (!check.ok) {
@@ -45,7 +62,7 @@ export function createFleetRouter(): IRouter {
     res.json(UpdateFleetPolicyResponse.parse(await readFleetPolicy()));
   });
 
-  router.post("/fleet/pause", sessionOnly, async (req, res) => {
+  router.post("/fleet/pause", sessionOnly, platformAdminOnly, async (req, res) => {
     const body = parseRequest(PauseFleetBody, req.body ?? {});
     const reason = cleanPauseReason(body.reason);
     if (!reason.ok) {
@@ -59,7 +76,7 @@ export function createFleetRouter(): IRouter {
     res.json(PauseFleetResponse.parse(await readFleetPolicy()));
   });
 
-  router.post("/fleet/resume", sessionOnly, async (req, res) => {
+  router.post("/fleet/resume", sessionOnly, platformAdminOnly, async (req, res) => {
     if (!(await resumeFleet(currentUserId(req)))) {
       res.status(409).json({ error: FLEET_MESSAGES.notPaused });
       return;

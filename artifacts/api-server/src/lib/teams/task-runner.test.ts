@@ -47,6 +47,7 @@ import {
   startTask,
 } from "./task-runner";
 import { reconcileStuckTasks } from "./task-reconcile";
+import { createOrg } from "../../../test/org-fixtures";
 
 // Compiti dei ruoli cloud: finto provider per il modello, una finta app HTTP per app e un finto server MCP
 
@@ -218,10 +219,10 @@ beforeEach(async () => {
     .returning();
   modelId = model!.id;
   const service = { serviceAuth: { header: "authorization", scheme: "Bearer" }, serviceSecretEnc: encryptSecret("segreto-servizio") };
-  const [a] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "http://hub.example", internalBaseUrl: appA.base, ...service }).returning();
+  const [a] = await db.insert(appsTable).values({ organizationId: await createOrg(), name: "The Hub Up", slug: "hub-up", baseUrl: "http://hub.example", internalBaseUrl: appA.base, ...service }).returning();
   const [b] = await db
     .insert(appsTable)
-    .values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example", mcpUrl: mcp.url, ...service })
+    .values({ organizationId: await createOrg(), name: "Mister", slug: "mister", baseUrl: "http://mister.example", mcpUrl: mcp.url, ...service })
     .returning();
   appAId = a!.id;
   appBId = b!.id;

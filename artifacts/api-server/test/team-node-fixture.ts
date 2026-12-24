@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import {
+  organizationMembersTable,
   aiAccountsTable,
   aiModelsTable,
   appsTable,
@@ -13,9 +14,23 @@ import {
 } from "@workspace/db";
 import { encryptSecret } from "../src/lib/secrets";
 import { writePlanVersion, type PlanTask } from "../src/lib/teams/plan";
+import { forgetCanEnter } from "../src/lib/org/enter-cache";
+import { devOrganizationId } from "./org-fixtures";
 
 // Squadre con ruoli `node` per i test del protocollo dei nodi: utente, app di riferimento, skill del catalogo
-// di tipo `node` (il contenuto è il nome della skill sul nodo), PLAN approvato.
+// di tipo `node` (il contenuto è il nome della skill sul nodo), PLAN approvato. App, skill e squadre stanno
+// nell'organizzazione iniziale (quella delle richieste di sviluppo, `devOrganizationId`), di cui gli utenti delle
+// squadre diventano membri: un nodo prende solo i compiti delle squadre nelle organizzazioni del suo utente.
+
+/** L'utente diventa membro (admin, se non lo è già) dell'organizzazione iniziale; ne restituisce l'id. */
+export async function fixtureOrganization(userId?: number): Promise<number> {
+  const organizationId = await devOrganizationId();
+  if (userId !== undefined) {
+    await db.insert(organizationMembersTable).values({ organizationId, userId, role: "admin" }).onConflictDoNothing();
+    forgetCanEnter(userId);
+  }
+  return organizationId;
+}
 
 export async function ensureUser(email: string): Promise<number> {
   const [user] = await db.select().from(usersTable).where(eq(usersTable.email, email));
@@ -24,9 +39,10 @@ export async function ensureUser(email: string): Promise<number> {
   return created!.id;
 }
 
-/** Skill del catalogo alla versione 1 (per `node`, `content` è il nome della skill sul nodo). */
+/** Skill del catalogo alla versione 1 (per `node`, `content` è il nome della skill sul nodo), nell'organizzazione iniziale. */
 export async function catalogSkill(code: string, kind: "casello" | "node", content: string): Promise<void> {
-  const [skill] = await db.insert(skillsTable).values({ code, name: code, kind }).returning();
+  const organizationId = await fixtureOrganization();
+  const [skill] = await db.insert(skillsTable).values({ code, name: code, kind, organizationId }).returning();
   await db.insert(skillVersionsTable).values({ skillId: skill!.id, version: 1, content });
 }
 
@@ -78,8 +94,9 @@ export interface SeedTeamOptions {
 
 /** Squadra (attiva di default, attivata da `userId`) con il PLAN approvato. */
 export async function seedNodeTeam(opts: SeedTeamOptions): Promise<number> {
+  const organizationId = await fixtureOrganization(opts.userId);
   let [app] = await db.select().from(appsTable).where(eq(appsTable.slug, "hub-up"));
-  if (!app) [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "http://hub.example" }).returning();
+  if (!app) [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "http://hub.example", organizationId }).returning();
   const roles = opts.roles ?? [nodeRole()];
   const [row] = await db
     .insert(teamInstancesTable)
@@ -93,6 +110,7 @@ export async function seedNodeTeam(opts: SeedTeamOptions): Promise<number> {
       roles: [leadRole(), ...roles],
       createdBy: opts.userId,
       activatedBy: opts.userId,
+      organizationId,
       nodeWorkspace: opts.nodeWorkspace === undefined ? "SAP/AIMAG/WI_1174" : opts.nodeWorkspace,
       ...(opts.monthlyBudgetUsd ? { monthlyBudgetUsd: opts.monthlyBudgetUsd } : {}),
     })

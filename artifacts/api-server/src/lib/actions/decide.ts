@@ -16,6 +16,7 @@ import { notifyTurnQueued } from "../teams/turn-queue";
 import { PROPOSAL_MESSAGES } from "./proposal";
 import { approveProposal } from "./proposal-exec";
 import { approveBootstrap, rejectBootstrap } from "../app-bootstrap/service";
+import type { OrgActor } from "../org/types";
 
 // Decisione sulle azioni in coda: approvare esegue UNA volta la chiamata memorizzata (argomenti
 // originali, senza il modello), rifiutare la chiude. Ogni transizione è un UPDATE condizionato sullo
@@ -55,7 +56,8 @@ async function finish(id: number, set: { status: "done" | "failed"; result?: str
 export async function approveAction(
   userId: number,
   number: number,
-  opts: { userToken?: string; exclude?: string[] } = {},
+  /** `channel`: da dove decide l'utente (console = sessione); conta per le proposte sui cataloghi (default token). */
+  opts: { userToken?: string; exclude?: string[]; channel?: OrgActor["channel"] } = {},
 ): Promise<DecideResult> {
   const [action] = await db
     .select()
@@ -71,7 +73,7 @@ export async function approveAction(
 async function approvePendingAction(
   userId: number,
   action: PendingActionRow,
-  opts: { userToken?: string; exclude?: string[] },
+  opts: { userToken?: string; exclude?: string[]; channel?: OrgActor["channel"] },
 ): Promise<DecideResult> {
   const exclude = opts.exclude ?? [];
   // Le esclusioni valgono solo per i passi di una proposta
@@ -87,6 +89,9 @@ async function approvePendingAction(
   if (action.kind === "release") return approveRelease(userId, action);
   // Nascita di un'App da zero: passi in background sul repository creato dal modello (nessun token utente)
   if (action.kind === "app_bootstrap") return approveBootstrap(userId, action);
+  // Proposta di un membro su un catalogo: la esegue l'admin con le regole della route (nessun token utente)
+  // (import dinamico: il modulo delle proposte carica le route e lib/auth, che legge la configurazione del login all'import)
+  if (action.kind === "catalog_change") return (await import("../org/catalog-proposals")).approveCatalogChange(userId, action, opts.channel);
   const { toolId, appId } = action;
   if (toolId === null || appId === null) return fail(409, ACTION_MESSAGES.notExecutable);
 

@@ -7,6 +7,9 @@ import { agentsTable, aiAccountsTable, aiModelsTable, apiTokensTable, appToolsTa
 import { encryptSecret } from "../lib/secrets";
 import { startFakeGithub, type FakeGithub } from "../../test/fake-github";
 import type { TokenScope } from "../lib/api-tokens";
+import { resetCanEnterCache } from "../lib/org/enter-cache";
+import { ensureMember, removeMemberRow, devOrganizationId } from "../../test/org-fixtures";
+import { ORG_MESSAGES } from "../lib/org/messages";
 
 // Token personali su /api, sull'app completa (porta 0) con AUTH_DISABLED=true: senza header la
 // richiesta passa come «sessione» di sviluppo, con l'header conta solo il token. L'utente dei token
@@ -58,6 +61,7 @@ let base: string;
 let server: http.Server;
 let gh: FakeGithub;
 let userId: number;
+let organizationId: number;
 let createApiToken: typeof import("../lib/api-tokens").createApiToken;
 let revokeApiToken: typeof import("../lib/api-tokens").revokeApiToken;
 
@@ -78,8 +82,21 @@ async function api(method: string, path: string, opts: { token?: string; auth?: 
   return { status: res.status, text, json: isJson && text ? JSON.parse(text) : undefined };
 }
 
-async function tokenWith(scopes: TokenScope[], days = 30): Promise<string> {
-  return (await createApiToken(userId, "Script", days, scopes)).token;
+/** Token dell'utente nella sua organizzazione; con l'ambito runs legato a un'App nuova di quell'organizzazione. */
+async function tokenWith(scopes: TokenScope[], days = 30, forAgent?: number): Promise<string> {
+  let appId: number | null = null;
+  if (scopes.includes("runs") && forAgent !== undefined) {
+    // Il token runs avvia run solo sugli agenti della sua App
+    const [agent] = await db.select({ appId: agentsTable.appId }).from(agentsTable).where(eq(agentsTable.id, forAgent));
+    appId = agent!.appId;
+  } else if (scopes.includes("runs")) {
+    const [app] = await db
+      .insert(appsTable)
+      .values({ name: "Ospite", slug: `ospite-${Math.random().toString(36).slice(2, 8)}`, baseUrl: "http://ospite.example.com", organizationId })
+      .returning();
+    appId = app!.id;
+  }
+  return (await createApiToken(userId, "Script", days, scopes, { appId })).token;
 }
 
 beforeAll(async () => {
@@ -116,16 +133,19 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  // Gli id degli utenti ripartono da 1 a ogni test: l'esito di canEnter in cache non deve passare da un test all'altro
+  resetCanEnterCache();
   authFailure.error = null;
   process.env["ALLOWED_EMAILS"] = TOKEN_EMAIL;
   await pool.query("TRUNCATE users CASCADE");
   const [user] = await db.insert(usersTable).values({ email: TOKEN_EMAIL, name: "Token" }).returning();
   userId = user!.id;
+  organizationId = await ensureMember(userId);
 });
 
 /** Agente attivo con un modello dell'utente dei token (le run partono in background e falliscono: nessun provider raggiungibile). */
 async function runnableAgent(): Promise<number> {
-  const [app] = await db.insert(appsTable).values({ name: "Hub", slug: `hub-${Math.random().toString(36).slice(2, 8)}`, baseUrl: "http://app.example.com" }).returning();
+  const [app] = await db.insert(appsTable).values({ name: "Hub", slug: `hub-${Math.random().toString(36).slice(2, 8)}`, baseUrl: "http://app.example.com", organizationId: await devOrganizationId() }).returning();
   const [account] = await db
     .insert(aiAccountsTable)
     .values({ userId, name: "Conto", provider: "custom", baseUrl: "https://provider.invalid", apiKeyEnc: encryptSecret("sk-test"), status: "ok" })
@@ -140,8 +160,8 @@ async function runnableAgent(): Promise<number> {
 
 describe("ambito runs e limite delle run per token", () => {
   it("solo runs: POST /agents/:id/runs 202, GET /runs/:id 200, GET /runs/:id/steps 200", async () => {
-    const token = await tokenWith(["runs"]);
     const agentId = await runnableAgent();
+    const token = await tokenWith(["runs"], 30, agentId);
     const post = await api("POST", `/agents/${agentId}/runs`, { token, body: { input: "ciao" } });
     expect(post.status, post.text).toBe(202);
     expect((await api("GET", `/runs/${post.json.id}`, { token })).status).toBe(200);
@@ -149,8 +169,8 @@ describe("ambito runs e limite delle run per token", () => {
   });
 
   it("solo runs: protocollo dei tool ui (clientTools, clientAction, POST /runs/:id/client-result)", async () => {
-    const token = await tokenWith(["runs"]);
     const agentId = await runnableAgent();
+    const token = await tokenWith(["runs"], 30, agentId);
     const post = await api("POST", `/agents/${agentId}/runs`, { token, body: { input: "ciao", clientTools: true } });
     expect(post.status, post.text).toBe(202);
     expect(post.json).toMatchObject({ clientTools: true, clientAction: null });
@@ -202,8 +222,8 @@ describe("ambito runs e limite delle run per token", () => {
 
   it("61ª run nel minuto con lo stesso token → 429, un altro token no; con la sessione vale ancora 10/min per IP", async () => {
     const agentId = await runnableAgent();
-    const first = await tokenWith(["runs"]);
-    const second = await tokenWith(["runs"]);
+    const first = await tokenWith(["runs"], 30, agentId);
+    const second = await tokenWith(["runs"], 30, agentId);
     for (let i = 0; i < 60; i++) {
       const res = await api("POST", `/agents/${agentId}/runs`, { token: first, body: { input: "x" } });
       expect(res.status, `run ${i + 1}: ${res.text}`).toBe(202);
@@ -228,10 +248,13 @@ describe("token personali su /api", () => {
     expect(post.json).toEqual({ error: MESSAGES.scope });
   });
 
-  it("api:write: POST /apps 201", async () => {
+  it("api:write: POST /apps 403 (indirizzi e segreti solo dalla console), POST /skills 201", async () => {
     const token = await tokenWith(["api:write"]);
     const post = await api("POST", "/apps", { token, body: { name: "Mister", baseUrl: "https://mister.example.com" } });
-    expect(post.status, post.text).toBe(201);
+    expect(post.status, post.text).toBe(403);
+    expect(post.json).toEqual({ error: ORG_MESSAGES.secretsConsoleOnly });
+    const skill = await api("POST", "/skills", { token, body: { code: "token-write-test", name: "Prova", kind: "casello", content: "Istruzioni." } });
+    expect(skill.status, skill.text).toBe(201);
     // api:write include la lettura
     expect((await api("GET", "/apps", { token })).status).toBe(200);
   });
@@ -273,10 +296,10 @@ describe("token personali su /api", () => {
     }
   });
 
-  it("utente tolto da ALLOWED_EMAILS → 401", async () => {
+  it("utente tolto dall'organizzazione del token → 401", async () => {
     const token = await tokenWith(["api:read"]);
     expect((await api("GET", "/apps", { token })).status).toBe(200);
-    process.env["ALLOWED_EMAILS"] = "altro@example.com";
+    await removeMemberRow(organizationId, userId);
     const res = await api("GET", "/apps", { token });
     expect(res.status).toBe(401);
     expect(res.json).toEqual({ error: MESSAGES.invalid });
@@ -394,7 +417,7 @@ describe("livello dei tool e freni degli agenti: si allentano solo dalla console
   const BUDGET_UP = "il tetto di spesa di un agente si alza o si toglie solo dalla console";
 
   async function toolOf(level: "L0" | "L1" | "L2" | "L3", levelOverride: "L0" | "L1" | "L2" | "L3" | null = null) {
-    const [app] = await db.insert(appsTable).values({ name: "Hub", slug: `hub-${Math.random().toString(36).slice(2, 8)}`, baseUrl: "http://app.example.com" }).returning();
+    const [app] = await db.insert(appsTable).values({ name: "Hub", slug: `hub-${Math.random().toString(36).slice(2, 8)}`, baseUrl: "http://app.example.com", organizationId: await devOrganizationId() }).returning();
     const [tool] = await db
       .insert(appToolsTable)
       .values({
@@ -413,8 +436,18 @@ describe("livello dei tool e freni degli agenti: si allentano solo dalla console
     return { path: `/apps/${app!.id}/tools/${tool!.id}`, id: tool!.id };
   }
 
-  it.each([["agent"], ["api:write"]] as const)("token %s: il livello non scende, sale sì", async (scope) => {
-    const token = await tokenWith([scope]);
+  it("token agent: nessuna scrittura diretta sul tool (proposta), nemmeno per alzarlo", async () => {
+    const token = await tokenWith(["agent"]);
+    const { path } = await toolOf("L2");
+    for (const level of ["L0", "L3"]) {
+      const res = await api("PATCH", path, { token, body: { level } });
+      expect(res.status, level).toBe(403);
+      expect(res.json).toEqual({ error: ORG_MESSAGES.catalogAdminOnly });
+    }
+  });
+
+  it("token api:write: il livello non scende, sale sì", async () => {
+    const token = await tokenWith(["api:write"]);
     const { path } = await toolOf("L2");
     for (const level of ["L0", "L1"]) {
       const res = await api("PATCH", path, { token, body: { level } });
@@ -429,7 +462,7 @@ describe("livello dei tool e freni degli agenti: si allentano solo dalla console
   });
 
   it("token: togliere o abbassare la deroga che alza il livello → 403; alzarla sì", async () => {
-    const token = await tokenWith(["agent"]);
+    const token = await tokenWith(["api:write"]);
     const { path } = await toolOf("L0", "L2");
     for (const levelOverride of [null, "L1"]) {
       const res = await api("PATCH", path, { token, body: { levelOverride } });
@@ -457,7 +490,7 @@ describe("livello dei tool e freni degli agenti: si allentano solo dalla console
   });
 
   it("token: la conferma delle scritture non si spegne e il tetto non sale né si toglie", async () => {
-    const token = await tokenWith(["agent"]);
+    const token = await tokenWith(["api:write"]);
     const agentId = await runnableAgent();
     await db.update(agentsTable).set({ confirmWrites: true, monthlyBudgetUsd: "10.00" }).where(eq(agentsTable.id, agentId));
     const off = await api("PATCH", `/agents/${agentId}`, { token, body: { confirmWrites: false } });
@@ -524,18 +557,19 @@ describe("ambito agent", () => {
     ["DELETE", "/triggers/1"],
   ];
 
-  it("legge e scrive: GET /apps 200, HEAD non 403, POST /skills 201", async () => {
+  it("legge e propone: GET /apps 200, HEAD non 403, POST /skills 403 (i cataloghi si cambiano con una proposta)", async () => {
     const token = await tokenWith(["agent"]);
     expect((await api("GET", "/apps", { token })).status).toBe(200);
     expect((await api("HEAD", "/apps", { token })).status).not.toBe(403);
     const post = await api("POST", "/skills", { token, body: { code: "agent-scope-test", name: "Prova", kind: "casello", content: "Istruzioni." } });
-    expect(post.status, post.text).toBe(201);
+    expect(post.status, post.text).toBe(403);
+    expect(post.json).toEqual({ error: ORG_MESSAGES.catalogAdminOnly });
   });
 
   it("POST /apps e PATCH /apps/:id → 403 scope anche con un corpo valido", async () => {
     const token = await tokenWith(["agent"]);
-    const writer = await tokenWith(["api:write"]);
-    const created = await api("POST", "/apps", { token: writer, body: { name: "Mister agent", baseUrl: "https://mister-agent.example.com" } });
+    // L'App la crea la console (sessione): indirizzi e segreti
+    const created = await api("POST", "/apps", { body: { name: "Mister agent", baseUrl: "https://mister-agent.example.com" } });
     expect(created.status, created.text).toBe(201);
     const id = (created.json as { id: number }).id;
     const post = await api("POST", "/apps", { token, body: { name: "Altra", baseUrl: "https://altra.example.com" } });
@@ -558,10 +592,15 @@ describe("ambito agent", () => {
     }
   });
 
-  it("le stesse route con api:write non sono 403", async () => {
+  it("le stesse route con api:write non sono 403 d'ambito", async () => {
     const token = await tokenWith(["api:write"]);
     for (const [method, path] of DECISIONS) {
       const res = await api(method, path, { token, body: {} });
+      // La creazione di un'App (indirizzi e segreti) resta della console: 403 dell'organizzazione, non dell'ambito
+      if (method === "POST" && /^\/apps\/?$/i.test(path)) {
+        expect(res.json, `${method} ${path}`).toEqual({ error: ORG_MESSAGES.secretsConsoleOnly });
+        continue;
+      }
       expect(res.status, `${method} ${path}`).not.toBe(403);
     }
   });
@@ -605,10 +644,16 @@ describe("ambito agent", () => {
       expect(res.status, `${method} ${path}`).toBe(403);
       expect(res.json, `${method} ${path}`).toEqual({ error: MESSAGES.scope });
     }
-    // Una scrittura del catalogo passa (create_area_agent)
+    // Una scrittura del catalogo passa l'ambito (create_area_agent) ma è dell'admin: il token agent propone
     const [agentRow] = await db.select().from(agentsTable).where(eq(agentsTable.id, agentId));
     const created = await api("POST", "/agents", { token, body: { appId: agentRow!.appId, name: "Nuova area", systemPrompt: "x" } });
-    expect(created.status, created.text).toBe(201);
+    expect(created.status, created.text).toBe(403);
+    expect(created.json).toEqual({ error: ORG_MESSAGES.catalogAdminOnly });
+    const proposed = await api("POST", "/catalog-proposals", {
+      token,
+      body: { method: "POST", path: "/agents", body: { appId: agentRow!.appId, name: "Nuova area", systemPrompt: "x" }, summary: "Nuovo agente" },
+    });
+    expect(proposed.status, proposed.text).toBe(201);
   });
 
   it("approva su /mcp → 401", async () => {

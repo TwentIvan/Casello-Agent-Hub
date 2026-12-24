@@ -60,6 +60,8 @@ tags:
     description: Memoria dei personaggi (Alfred, Lucius) - appunti e storico delle conversazioni
   - name: triggers
     description: Inneschi degli agenti (sorveglianza di un tool e webhook in entrata)
+  - name: organizations
+    description: Organizzazioni, membri, inviti e amministratori della piattaforma
 
 paths:
   /healthz:
@@ -460,7 +462,8 @@ paths:
       summary: Crea un token personale
       description: >-
         Il valore del token (prefisso cas_) compare solo in questa risposta: a riposo resta solo
-        l'hash.
+        l'hash. Il token è legato all'organizzazione attiva della sessione e vale finché l'utente ne è membro;
+        con l'ambito runs va legato anche a un'App di quell'organizzazione (appId).
       requestBody:
         required: true
         content:
@@ -575,6 +578,368 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+
+  /account/organizations:
+    get:
+      operationId: listAccountOrganizations
+      tags: [organizations]
+      summary: Elenca le organizzazioni dell'utente
+      description: >-
+        Organizzazioni di cui l'utente è membro, con il ruolo e quella attiva nella sessione. Prima accetta gli inviti aperti
+        per le email verificate dell'utente. Solo con il login.
+      responses:
+        "200":
+          description: Organizzazioni dell'utente
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AccountOrganization"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /account/organizations/{id}/activate:
+    post:
+      operationId: activateAccountOrganization
+      tags: [organizations]
+      summary: Rende attiva un'organizzazione nella sessione
+      description: >-
+        L'organizzazione diventa quella attiva della sessione e l'ultima usata dall'utente. 404 «non fai parte di questa
+        organizzazione» se l'utente non ne è membro. Solo con il login.
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Organizzazione attiva
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountOrganization"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /organizations/current/members:
+    get:
+      operationId: listOrganizationMembers
+      tags: [organizations]
+      summary: Elenca i membri dell'organizzazione attiva
+      description: Tutti i membri la leggono. Solo con il login.
+      responses:
+        "200":
+          description: Membri, dal più vecchio
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/OrganizationMember"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      operationId: addOrganizationMember
+      tags: [organizations]
+      summary: Aggiunge un membro all'organizzazione attiva
+      description: >-
+        Solo l'admin. Crea (o rinnova) sempre un invito di 7 giorni, anche se l'email ha già un account: l'utente entra
+        accettandolo al login o rileggendo le sue organizzazioni. La risposta ha sempre `member: null` e non dice se
+        l'account esiste. Solo con il login.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrganizationMemberAdd"
+      responses:
+        "201":
+          description: Membro aggiunto o invito creato
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizationMemberAdded"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /organizations/current/members/{userId}:
+    patch:
+      operationId: updateOrganizationMember
+      tags: [organizations]
+      summary: Cambia il ruolo di un membro
+      description: >-
+        Solo l'admin. 409 «l'organizzazione deve avere almeno un admin» se si toglie il ruolo all'ultimo admin. Solo con il login.
+      parameters:
+        - $ref: "#/components/parameters/UserIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrganizationMemberUpdate"
+      responses:
+        "200":
+          description: Membro aggiornato
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizationMember"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      operationId: removeOrganizationMember
+      tags: [organizations]
+      summary: Toglie un membro dall'organizzazione attiva
+      description: >-
+        Solo l'admin. 409 «l'organizzazione deve avere almeno un admin» per l'ultimo admin. Solo con il login.
+      parameters:
+        - $ref: "#/components/parameters/UserIdParam"
+      responses:
+        "204":
+          description: Membro tolto
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /organizations/current/invites:
+    get:
+      operationId: listOrganizationInvites
+      tags: [organizations]
+      summary: Elenca gli inviti aperti dell'organizzazione attiva
+      description: Inviti non accettati né revocati, scaduti compresi. Solo l'admin, solo con il login.
+      responses:
+        "200":
+          description: Inviti aperti, dal più recente
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/OrganizationInvite"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      operationId: createOrganizationInvite
+      tags: [organizations]
+      summary: Invita un'email nell'organizzazione attiva
+      description: >-
+        Solo l'admin. Email in minuscolo, scadenza 7 giorni; un invito aperto per la stessa email si rinnova (ruolo e
+        scadenza nuovi). Solo con il login.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrganizationMemberAdd"
+      responses:
+        "201":
+          description: Invito creato o rinnovato
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrganizationInvite"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /organizations/current/invites/{id}:
+    delete:
+      operationId: revokeOrganizationInvite
+      tags: [organizations]
+      summary: Revoca un invito aperto
+      description: Solo l'admin. 404 se l'invito non è aperto o non è dell'organizzazione attiva. Solo con il login.
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "204":
+          description: Invito revocato
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /platform/organizations:
+    get:
+      operationId: listPlatformOrganizations
+      tags: [organizations]
+      summary: Elenca le organizzazioni di Botcave
+      description: >-
+        Solo gli amministratori della piattaforma, solo con il login; per tutti gli altri 404. Nome, slug e numero di membri,
+        nessun dato delle organizzazioni.
+      responses:
+        "200":
+          description: Organizzazioni, per nome
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PlatformOrganization"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      operationId: createPlatformOrganization
+      tags: [organizations]
+      summary: Crea un'organizzazione con il suo primo admin
+      description: >-
+        Solo gli amministratori della piattaforma (per gli altri 404). Il primo admin riceve sempre un invito admin di 7
+        giorni (anche se ha già un account: lo accetta al login o rileggendo le sue organizzazioni). Nome di 1..80 caratteri
+        dopo aver tolto gli spazi ai bordi (altrimenti 400). 409 se lo slug è già usato.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlatformOrganizationCreate"
+      responses:
+        "201":
+          description: Organizzazione creata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformOrganizationCreated"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /platform/admins:
+    get:
+      operationId: listPlatformAdmins
+      tags: [organizations]
+      summary: Elenca gli amministratori della piattaforma e gli inviti aperti
+      description: Solo gli amministratori della piattaforma (per gli altri 404), solo con il login.
+      responses:
+        "200":
+          description: Amministratori e inviti aperti
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformAdmins"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      operationId: addPlatformAdmin
+      tags: [organizations]
+      summary: Aggiunge un amministratore della piattaforma
+      description: >-
+        Solo gli amministratori della piattaforma (per gli altri 404). Un utente esistente lo diventa subito, altrimenti
+        riceve un invito di 7 giorni.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlatformAdminAdd"
+      responses:
+        "201":
+          description: Amministratore aggiunto o invitato
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformAdmins"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /platform/admins/invites/{id}:
+    delete:
+      operationId: revokePlatformAdminInvite
+      tags: [organizations]
+      summary: Revoca un invito ad amministratore della piattaforma
+      description: >-
+        Solo gli amministratori della piattaforma (per gli altri 404). 404 se l'invito non è aperto. Non toglie nessun
+        amministratore.
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "204":
+          description: Invito revocato
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /platform/admins/{userId}:
+    delete:
+      operationId: removePlatformAdmin
+      tags: [organizations]
+      summary: Toglie un amministratore della piattaforma
+      description: >-
+        Solo gli amministratori della piattaforma (per gli altri 404). 409 «la piattaforma deve avere almeno un
+        amministratore» per l'ultimo.
+      parameters:
+        - $ref: "#/components/parameters/UserIdParam"
+      responses:
+        "204":
+          description: Amministratore tolto
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
 
   /account/nodes:
     get:
@@ -4639,6 +5004,102 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /team-instances/{id}/transfer:
+    post:
+      operationId: transferTeamInstance
+      tags: [teams]
+      summary: Cede una squadra attiva a un altro membro (chi la guida o l'admin)
+      description: >-
+        La cessione resta in attesa finché il destinatario non la accetta; una nuova cessione sostituisce la precedente. Solo
+        squadre attive (altrimenti 409) e solo verso un membro della stessa organizzazione (altrimenti 404).
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TeamTransferInput"
+      responses:
+        "200":
+          description: Cessione in attesa
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamInstance"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /team-instances/{id}/transfer/accept:
+    post:
+      operationId: acceptTeamTransfer
+      tags: [teams]
+      summary: Il destinatario accetta la cessione e da allora guida la squadra
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Squadra ceduta
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamInstance"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /team-instances/{id}/pause:
+    post:
+      operationId: pauseTeamInstance
+      tags: [teams]
+      summary: Mette in pausa una squadra attiva (admin o chi la guida) senza chiuderla
+      description: >-
+        I compiti in coda e in attesa del nodo si annullano, i turni del capo restano in coda; niente lavoro nuovo finché la
+        squadra non riprende.
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Squadra in pausa
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamInstance"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /team-instances/{id}/resume:
+    post:
+      operationId: resumeTeamInstance
+      tags: [teams]
+      summary: Riprende una squadra in pausa (admin o chi la guida)
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: Squadra ripresa
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TeamInstance"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
   /team-instances/{id}/readiness:
     get:
       operationId: getTeamReadiness
@@ -7028,8 +7489,9 @@ paths:
       tags: [pending-actions]
       summary: Azioni in coda dell'utente corrente
       description: >-
-        Le azioni L2 messe in coda dagli agenti (più recenti prima, massimo 200). Senza filtro solo quelle
-        in attesa di conferma.
+        Le azioni L2 messe in coda dagli agenti (più recenti prima, massimo 200), dell'organizzazione attiva. Senza filtro solo
+        quelle in attesa di conferma. Con `all=true` l'admin vede le voci di tutti i membri dell'organizzazione (le decide solo
+        il destinatario); per un membro `all` non cambia nulla.
       parameters:
         - name: status
           in: query
@@ -7038,6 +7500,13 @@ paths:
             type: string
             enum: [pending, executing, done, failed, rejected, all]
             default: pending
+        - name: all
+          in: query
+          required: false
+          description: "`true` = voci di tutti i membri (solo per l'admin); default solo le proprie"
+          schema:
+            type: string
+            enum: ["true", "false"]
       responses:
         "200":
           description: Elenco delle azioni
@@ -7055,6 +7524,7 @@ paths:
       summary: Dettaglio di un'azione in coda
       parameters:
         - $ref: "#/components/parameters/ActionNumberParam"
+        - $ref: "#/components/parameters/ActionOwnerParam"
       responses:
         "200":
           description: Azione
@@ -7081,6 +7551,7 @@ paths:
         la risposta è 200 con lo stato di ogni passo.
       parameters:
         - $ref: "#/components/parameters/ActionNumberParam"
+        - $ref: "#/components/parameters/ActionOwnerParam"
       requestBody:
         required: false
         content:
@@ -7110,6 +7581,7 @@ paths:
       summary: Rifiuta un'azione in coda
       parameters:
         - $ref: "#/components/parameters/ActionNumberParam"
+        - $ref: "#/components/parameters/ActionOwnerParam"
       requestBody:
         required: false
         content:
@@ -7131,6 +7603,38 @@ paths:
           $ref: "#/components/responses/Conflict"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+
+  /catalog-proposals:
+    post:
+      operationId: proposeCatalogChange
+      tags: [organizations]
+      summary: Proponi una modifica dei cataloghi agli admin dell'organizzazione
+      description: >-
+        Un membro (o il token d'ambito agent) non modifica App, agenti, tool, skill e modelli di squadra: propone la
+        richiesta che farebbe (metodo, percorso rispetto a /api, corpo). Nasce una voce catalog_change in «Da confermare»
+        per ogni admin; il primo che approva la esegue con le regole della route, le altre voci si chiudono. Indirizzi,
+        autenticazione e segreti non si propongono.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatalogProposalInput"
+      responses:
+        "201":
+          description: Proposta in coda per gli admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CatalogProposalResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
 
 components:
   parameters:
@@ -7196,6 +7700,13 @@ components:
       schema:
         type: integer
 
+    UserIdParam:
+      name: userId
+      in: path
+      required: true
+      schema:
+        type: integer
+
     LeadAppParam:
       name: app
       in: query
@@ -7228,6 +7739,17 @@ components:
       description: Numero progressivo dell'azione per utente
       schema:
         type: integer
+
+    ActionOwnerParam:
+      name: user
+      in: query
+      required: false
+      description: >-
+        Destinatario della voce (il numero è progressivo per utente); default l'utente corrente. Un admin legge così le voci
+        degli altri membri, ma le decide solo il destinatario (403).
+      schema:
+        type: integer
+        minimum: 1
 
     SkillCodeParam:
       name: code
@@ -7691,6 +8213,188 @@ components:
           type: string
       required:
         - status
+
+    # ── Organizzazioni ─────────────────────────────────────────────────────────
+    OrganizationRole:
+      type: string
+      enum: [admin, member]
+
+    AccountOrganization:
+      type: object
+      required: [id, name, slug, role, current]
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        slug:
+          type: string
+        role:
+          $ref: "#/components/schemas/OrganizationRole"
+        current:
+          type: boolean
+          description: È l'organizzazione attiva della sessione
+
+    OrganizationMember:
+      type: object
+      required: [userId, email, name, picture, role, createdAt]
+      properties:
+        userId:
+          type: integer
+        email:
+          type: string
+        name:
+          type: ["string", "null"]
+        picture:
+          type: ["string", "null"]
+        role:
+          $ref: "#/components/schemas/OrganizationRole"
+        createdAt:
+          type: string
+          format: date-time
+
+    OrganizationMemberAdd:
+      type: object
+      required: [email, role]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          minLength: 3
+          maxLength: 254
+        role:
+          $ref: "#/components/schemas/OrganizationRole"
+
+    OrganizationMemberUpdate:
+      type: object
+      required: [role]
+      additionalProperties: false
+      properties:
+        role:
+          $ref: "#/components/schemas/OrganizationRole"
+
+    OrganizationInvite:
+      type: object
+      required: [id, email, role, expiresAt, expired, createdAt]
+      properties:
+        id:
+          type: integer
+        email:
+          type: string
+        role:
+          $ref: "#/components/schemas/OrganizationRole"
+        expiresAt:
+          type: string
+          format: date-time
+        expired:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+
+    OrganizationMemberAdded:
+      type: object
+      required: [member, invite]
+      description: Oggi `member` è sempre null (si invita sempre); il campo resta per un'aggiunta diretta futura
+      properties:
+        member:
+          oneOf:
+            - $ref: "#/components/schemas/OrganizationMember"
+            - type: "null"
+        invite:
+          oneOf:
+            - $ref: "#/components/schemas/OrganizationInvite"
+            - type: "null"
+
+    PlatformOrganization:
+      type: object
+      required: [id, name, slug, memberCount, createdAt]
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        slug:
+          type: string
+        memberCount:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+
+    PlatformOrganizationCreate:
+      type: object
+      required: [name, slug, adminEmail]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        slug:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9-]{1,39}$"
+        adminEmail:
+          type: string
+          minLength: 3
+          maxLength: 254
+
+    PlatformOrganizationCreated:
+      type: object
+      required: [organization, inviteId]
+      properties:
+        organization:
+          $ref: "#/components/schemas/PlatformOrganization"
+        inviteId:
+          type: integer
+          description: Invito admin del primo admin (accettato al suo login, anche se ha già un account)
+
+    PlatformAdmin:
+      type: object
+      required: [userId, email, name]
+      properties:
+        userId:
+          type: integer
+        email:
+          type: string
+        name:
+          type: ["string", "null"]
+
+    PlatformAdminInvite:
+      type: object
+      required: [id, email, expiresAt]
+      properties:
+        id:
+          type: integer
+        email:
+          type: string
+        expiresAt:
+          type: ["string", "null"]
+          format: date-time
+          description: Null per gli inviti senza scadenza (semina da ALLOWED_EMAILS)
+
+    PlatformAdmins:
+      type: object
+      required: [admins, invites]
+      properties:
+        admins:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlatformAdmin"
+        invites:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlatformAdminInvite"
+
+    PlatformAdminAdd:
+      type: object
+      required: [email]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          minLength: 3
+          maxLength: 254
 
     ErrorResponse:
       type: object
@@ -10152,16 +10856,20 @@ components:
       properties:
         number:
           type: integer
+        ownerUserId:
+          type: integer
+          description: Destinatario della voce (l'unico che la decide); con `all=true` l'admin vede anche le voci degli altri
         status:
           type: string
           enum: [pending, executing, done, failed, rejected]
         kind:
           type: string
-          enum: [action, plan, plan_change, proposal, merge, bug, release, app_bootstrap]
+          enum: [action, plan, plan_change, proposal, merge, bug, release, app_bootstrap, catalog_change]
           description: >-
             Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure
             proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima),
-            oppure segnalazione di un bug da affidare alla squadra per i bug dell'App
+            oppure segnalazione di un bug da affidare alla squadra per i bug dell'App, oppure proposta di un membro di
+            modificare un catalogo (catalog_change)
         proposal:
           description: Passi della proposta; null per le voci che non sono una proposta
           oneOf:
@@ -10343,6 +11051,35 @@ components:
             type: string
             maxLength: 10
 
+    CatalogProposalInput:
+      type: object
+      required: [method, path, summary]
+      properties:
+        method:
+          type: string
+          enum: [POST, PUT, PATCH, DELETE]
+        path:
+          type: string
+          minLength: 1
+          maxLength: 300
+          description: Percorso della route di catalogo rispetto a /api (es. /agents/12)
+        body:
+          description: Corpo che la route riceverebbe (validato con lo schema della route)
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 300
+    CatalogProposalResult:
+      type: object
+      required: [proposalGroup, numbers]
+      properties:
+        proposalGroup:
+          type: string
+        numbers:
+          type: array
+          items:
+            type: integer
+          description: Numeri delle voci, uno per admin, ognuno nella coda del suo admin
     RejectActionRequest:
       type: object
       properties:
@@ -12718,6 +13455,12 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ApiTokenScope"
+        organizationId:
+          type: ["integer", "null"]
+          description: Organizzazione a cui il token è legato (quella attiva alla creazione); null per i token di prima delle organizzazioni, che non valgono
+        appId:
+          type: ["integer", "null"]
+          description: App a cui è legato un token d'ambito runs; null per gli altri
 
     ApiTokenScope:
       type: string
@@ -12741,6 +13484,9 @@ components:
           description: Almeno uno, senza ripetizioni; se omesso vale solo mcp
           items:
             $ref: "#/components/schemas/ApiTokenScope"
+        appId:
+          type: ["integer", "null"]
+          description: App dell'organizzazione attiva a cui legare il token; obbligatoria con l'ambito runs (altrimenti 400), non ammessa senza
 
     ApiTokenCreated:
       type: object
@@ -14309,7 +15055,7 @@ components:
 
     TeamInstance:
       type: object
-      required: [id, name, status, template, ref, roles, links, localSkills, createdAt, updatedAt, closedAt, activatedBy, monthlyBudgetUsd, lastTurnAt, nodeWorkspace, bugTeam]
+      required: [id, name, status, template, ref, roles, links, localSkills, createdAt, updatedAt, closedAt, activatedBy, monthlyBudgetUsd, lastTurnAt, nodeWorkspace, bugTeam, transferToUserId, pausedAt]
       properties:
         id:
           type: integer
@@ -14399,6 +15145,23 @@ components:
         bugTeam:
           type: boolean
           description: Squadra per i bug dell'App di riferimento (riceve le segnalazioni approvate)
+        transferToUserId:
+          type: integer
+          nullable: true
+          description: Membro a cui la squadra è stata ceduta, in attesa che accetti (null = nessuna cessione)
+        pausedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Pausa decisa dall'admin o da chi la guida (null = non in pausa)
+
+    TeamTransferInput:
+      type: object
+      required: [userId]
+      properties:
+        userId:
+          type: integer
+          description: Membro della stessa organizzazione a cui cedere la squadra
 
     TeamMessageInput:
       type: object

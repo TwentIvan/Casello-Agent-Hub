@@ -16,6 +16,7 @@ import { fireSchedule } from "./schedule";
 import { createTrigger, resumeTrigger, updateTrigger } from "./service";
 import { TRIGGER_MESSAGES } from "./messages";
 import { encryptSecret } from "../secrets";
+import { createOrg } from "../../../test/org-fixtures";
 
 // Tetto di spesa: di norma quello vero; un test lo sostituisce.
 const budgetHook = vi.hoisted(() => ({ fn: null as null | (() => Promise<string | null>) }));
@@ -60,7 +61,7 @@ async function seed(opts: { agent?: Partial<typeof agentsTable.$inferInsert>; tr
     })
     .returning();
   const [model] = await db.insert(aiModelsTable).values({ accountId: account!.id, modelId: "m", displayName: "M" }).returning();
-  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example" }).returning();
+  const [app] = await db.insert(appsTable).values({ organizationId: await createOrg(), name: "Mister", slug: "mister", baseUrl: "http://mister.example" }).returning();
   const [agent] = await db
     .insert(agentsTable)
     .values({ appId: app!.id, name: "Reporter", role: "area", status: "active", model: "m", aiModelId: model!.id, ...opts.agent })

@@ -1,11 +1,12 @@
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db, skillsTable, teamInstanceSkillsTable, teamInstancesTable, teamTemplatesTable, type TeamInstanceRow } from "@workspace/db";
 import { InstanceRoleSchema, type InstanceRole, type TemplateRole } from "./manifest";
 import { TEAM_MESSAGES, TeamRuleError, validateRoles } from "./rules";
 import type { Executor } from "./skills";
 import { checkLinks, getTemplateLinks, getTemplateVersion } from "./templates";
 import { linkId, pruneLinks, readLinks, type RoleLink } from "./links";
-import { INSTANCE_MESSAGES, InstanceError, getInstance, loadRefApp, type InstanceView } from "./instances";
+import { INSTANCE_MESSAGES, InstanceError, getInstance, loadRefApp, teamOrganization, type InstanceView } from "./instances";
+import { skillOfOrganization } from "./org-skills";
 
 // Aggiornamenti proposti a un'istanza (spec §4): differenze tra la versione del modello copiata e quella
 // corrente (confronto di contenuto per `key`, non di numeri di versione) e skill del catalogo fissate a una
@@ -266,7 +267,7 @@ async function loadContext(instanceId: number): Promise<UpdateContext> {
   const codes = [...new Set([...roles.flatMap((r) => r.skills.map((s) => s.code)), ...(current ?? []).flatMap((r) => r.skills)])];
   const skills =
     codes.length > 0
-      ? await db.select({ code: skillsTable.code, currentVersion: skillsTable.currentVersion }).from(skillsTable).where(inArray(skillsTable.code, codes))
+      ? await db.select({ code: skillsTable.code, currentVersion: skillsTable.currentVersion }).from(skillsTable).where(and(inArray(skillsTable.code, codes), skillOfOrganization(row.organizationId)))
       : [];
   const skillVersions = new Map(skills.map((s) => [s.code, s.currentVersion]));
   return { row, roles, base, current, currentVersion, skillVersions, links: readLinks(row.links), baseLinks, currentLinks };
@@ -297,7 +298,7 @@ export async function applyUpdates(userId: number, instanceId: number, ids: stri
     .select({ code: teamInstanceSkillsTable.code, kind: teamInstanceSkillsTable.kind })
     .from(teamInstanceSkillsTable)
     .where(eq(teamInstanceSkillsTable.instanceId, instanceId));
-  await validateRoles({ roles: next, mode: "instance", userId, previous: roles, localSkillCodes: new Map(local.map((s) => [s.code, s.kind])), refApp: await loadRefApp(row.refAppId) });
+  await validateRoles({ roles: next, mode: "instance", userId, previous: roles, localSkillCodes: new Map(local.map((s) => [s.code, s.kind])), refApp: await loadRefApp(row.refAppId), organizationId: teamOrganization(row.organizationId), keepSavedModels: true });
   checkLinks(next, nextLinks);
 
   const remaining = computeUpdates({ base, current, instance: next, skillVersions, baseLinks, currentLinks, instanceLinks: nextLinks });

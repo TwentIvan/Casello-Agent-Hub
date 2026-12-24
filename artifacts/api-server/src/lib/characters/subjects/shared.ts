@@ -1,5 +1,6 @@
 // Pezzi comuni agli argomenti di Lucius: definizione degli strumenti, lettura degli argomenti, strumenti condivisi di
 // lettura (catalogo dei tool di un'app, skill) e controlli di forma delle proposte. Mai indirizzi o segreti delle app.
+// Tutto dentro l'organizzazione della conversazione: un'App o una skill di un'altra organizzazione è «non trovata».
 
 import { and, asc, eq, ilike } from "drizzle-orm";
 import { z } from "zod";
@@ -67,9 +68,10 @@ export const READ_APP_TOOLS_TOOL = fn(
 export const ReadSkillArgs = z.object({ code: z.string().min(1).max(100) });
 export const ReadAppToolsArgs = z.object({ appId: positive.optional(), q: z.string().max(100).optional() });
 
-export async function readSkillTool(args: z.infer<typeof ReadSkillArgs>): Promise<string> {
+/** Skill per codice nell'organizzazione (i codici sono unici per organizzazione, mai cercati da soli). */
+export async function readSkillTool(args: z.infer<typeof ReadSkillArgs>, organizationId: number): Promise<string> {
   try {
-    const s = await getSkill(args.code);
+    const s = await getSkill(args.code, organizationId);
     return toolOk({
       code: s.code,
       name: s.name,
@@ -111,10 +113,15 @@ export async function appToolsView(appId: number, q?: string) {
   };
 }
 
-export async function readAppToolsTool(args: z.infer<typeof ReadAppToolsArgs>, defaultAppId: number | null): Promise<string> {
+/** Catalogo dei tool di un'App dell'organizzazione; un'App di un'altra organizzazione → «app non trovata». */
+export async function readAppToolsTool(args: z.infer<typeof ReadAppToolsArgs>, defaultAppId: number | null, organizationId: number): Promise<string> {
   const appId = args.appId ?? defaultAppId;
   if (appId === null) return toolFail(LUCIUS_MESSAGES.badArgs);
-  const [app] = await db.select({ id: appsTable.id, name: appsTable.name }).from(appsTable).where(eq(appsTable.id, appId)).limit(1);
+  const [app] = await db
+    .select({ id: appsTable.id, name: appsTable.name })
+    .from(appsTable)
+    .where(and(eq(appsTable.id, appId), eq(appsTable.organizationId, organizationId)))
+    .limit(1);
   if (!app) return toolFail(LUCIUS_MESSAGES.appNotFound);
   return toolOk({ app: app.name, ...(await appToolsView(appId, args.q)) });
 }

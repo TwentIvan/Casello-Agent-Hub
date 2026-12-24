@@ -269,6 +269,123 @@ export interface HealthStatus {
   status: string;
 }
 
+export type OrganizationRole = typeof OrganizationRole[keyof typeof OrganizationRole];
+
+
+export const OrganizationRole = {
+  admin: 'admin',
+  member: 'member',
+} as const;
+
+export interface AccountOrganization {
+  id: number;
+  name: string;
+  slug: string;
+  role: OrganizationRole;
+  /** È l'organizzazione attiva della sessione */
+  current: boolean;
+}
+
+export interface OrganizationMember {
+  userId: number;
+  email: string;
+  /** @nullable */
+  name: string | null;
+  /** @nullable */
+  picture: string | null;
+  role: OrganizationRole;
+  createdAt: string;
+}
+
+export interface OrganizationMemberAdd {
+  /**
+     * @minLength 3
+     * @maxLength 254
+     */
+  email: string;
+  role: OrganizationRole;
+}
+
+export interface OrganizationMemberUpdate {
+  role: OrganizationRole;
+}
+
+export interface OrganizationInvite {
+  id: number;
+  email: string;
+  role: OrganizationRole;
+  expiresAt: string;
+  expired: boolean;
+  createdAt: string;
+}
+
+/**
+ * Oggi `member` è sempre null (si invita sempre); il campo resta per un'aggiunta diretta futura
+ */
+export interface OrganizationMemberAdded {
+  member: OrganizationMember | null;
+  invite: OrganizationInvite | null;
+}
+
+export interface PlatformOrganization {
+  id: number;
+  name: string;
+  slug: string;
+  memberCount: number;
+  createdAt: string;
+}
+
+export interface PlatformOrganizationCreate {
+  /**
+     * @minLength 1
+     * @maxLength 80
+     */
+  name: string;
+  /** @pattern ^[a-z0-9][a-z0-9-]{1,39}$ */
+  slug: string;
+  /**
+     * @minLength 3
+     * @maxLength 254
+     */
+  adminEmail: string;
+}
+
+export interface PlatformOrganizationCreated {
+  organization: PlatformOrganization;
+  /** Invito admin del primo admin (accettato al suo login, anche se ha già un account) */
+  inviteId: number;
+}
+
+export interface PlatformAdmin {
+  userId: number;
+  email: string;
+  /** @nullable */
+  name: string | null;
+}
+
+export interface PlatformAdminInvite {
+  id: number;
+  email: string;
+  /**
+     * Null per gli inviti senza scadenza (semina da ALLOWED_EMAILS)
+     * @nullable
+     */
+  expiresAt: string | null;
+}
+
+export interface PlatformAdmins {
+  admins: PlatformAdmin[];
+  invites: PlatformAdminInvite[];
+}
+
+export interface PlatformAdminAdd {
+  /**
+     * @minLength 3
+     * @maxLength 254
+     */
+  email: string;
+}
+
 export interface ErrorResponse {
   error: string;
 }
@@ -2428,7 +2545,7 @@ export const QueuedActionStatus = {
 } as const;
 
 /**
- * Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell'App
+ * Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell'App, oppure proposta di un membro di modificare un catalogo (catalog_change)
  */
 export type QueuedActionKind = typeof QueuedActionKind[keyof typeof QueuedActionKind];
 
@@ -2442,6 +2559,7 @@ export const QueuedActionKind = {
   bug: 'bug',
   release: 'release',
   app_bootstrap: 'app_bootstrap',
+  catalog_change: 'catalog_change',
 } as const;
 
 /**
@@ -2592,8 +2710,10 @@ export interface QueuedReleaseTest {
 
 export interface QueuedAction {
   number: number;
+  /** Destinatario della voce (l'unico che la decide); con `all=true` l'admin vede anche le voci degli altri */
+  ownerUserId?: number;
   status: QueuedActionStatus;
-  /** Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell'App */
+  /** Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell'App, oppure proposta di un membro di modificare un catalogo (catalog_change) */
   kind: QueuedActionKind;
   /** Passi della proposta; null per le voci che non sono una proposta */
   proposal: QueuedProposal | null;
@@ -2645,6 +2765,39 @@ export interface ApproveActionRequest {
      * @items.maxLength 10
      */
   escludi?: string[];
+}
+
+export type CatalogProposalInputMethod = typeof CatalogProposalInputMethod[keyof typeof CatalogProposalInputMethod];
+
+
+export const CatalogProposalInputMethod = {
+  POST: 'POST',
+  PUT: 'PUT',
+  PATCH: 'PATCH',
+  DELETE: 'DELETE',
+} as const;
+
+export interface CatalogProposalInput {
+  method: CatalogProposalInputMethod;
+  /**
+     * Percorso della route di catalogo rispetto a /api (es. /agents/12)
+     * @minLength 1
+     * @maxLength 300
+     */
+  path: string;
+  /** Corpo che la route riceverebbe (validato con lo schema della route) */
+  body?: unknown;
+  /**
+     * @minLength 1
+     * @maxLength 300
+     */
+  summary: string;
+}
+
+export interface CatalogProposalResult {
+  proposalGroup: string;
+  /** Numeri delle voci, uno per admin, ognuno nella coda del suo admin */
+  numbers: number[];
 }
 
 export interface RejectActionRequest {
@@ -4726,6 +4879,16 @@ export interface ApiTokenInfo {
   /** @nullable */
   revokedAt: string | null;
   scopes: ApiTokenScope[];
+  /**
+     * Organizzazione a cui il token è legato (quella attiva alla creazione); null per i token di prima delle organizzazioni, che non valgono
+     * @nullable
+     */
+  organizationId?: number | null;
+  /**
+     * App a cui è legato un token d'ambito runs; null per gli altri
+     * @nullable
+     */
+  appId?: number | null;
 }
 
 export interface ApiTokenCreate {
@@ -4741,6 +4904,11 @@ export interface ApiTokenCreate {
   expiresInDays: number;
   /** Almeno uno, senza ripetizioni; se omesso vale solo mcp */
   scopes?: ApiTokenScope[];
+  /**
+     * App dell'organizzazione attiva a cui legare il token; obbligatoria con l'ambito runs (altrimenti 400), non ammessa senza
+     * @nullable
+     */
+  appId?: number | null;
 }
 
 export interface ApiTokenCreated {
@@ -6174,6 +6342,15 @@ export interface TeamInstance {
   nodeWorkspace: string | null;
   /** Squadra per i bug dell'App di riferimento (riceve le segnalazioni approvate) */
   bugTeam: boolean;
+  /** Membro a cui la squadra è stata ceduta, in attesa che accetti (null = nessuna cessione) */
+  transferToUserId: number | null;
+  /** Pausa decisa dall'admin o da chi la guida (null = non in pausa) */
+  pausedAt: string | null;
+}
+
+export interface TeamTransferInput {
+  /** Membro della stessa organizzazione a cui cedere la squadra */
+  userId: number;
 }
 
 export interface TeamMessageInput {
@@ -6460,6 +6637,11 @@ export type CharacterQueryParameter = MemoryCharacter;
  * Slug dell'App del Responsabile (senza: `casello`). Con il pannello incorporato vale solo l'App ospite del client (senza: quella; un'altra App → 404 «App non trovata»).
  */
 export type LeadAppParamParameter = string;
+
+/**
+ * Destinatario della voce (il numero è progressivo per utente); default l'utente corrente. Un admin legge così le voci degli altri membri, ma le decide solo il destinatario (403).
+ */
+export type ActionOwnerParamParameter = number;
 
 export type GetEmbedConfigParams = {
 origin?: string;
@@ -6923,6 +7105,10 @@ character: CharacterQueryParameter;
 
 export type ListPendingActionsParams = {
 status?: ListPendingActionsStatus;
+/**
+ * `true` = voci di tutti i membri (solo per l'admin); default solo le proprie
+ */
+all?: ListPendingActionsAll;
 };
 
 export type ListPendingActionsStatus = typeof ListPendingActionsStatus[keyof typeof ListPendingActionsStatus];
@@ -6936,4 +7122,36 @@ export const ListPendingActionsStatus = {
   rejected: 'rejected',
   all: 'all',
 } as const;
+
+export type ListPendingActionsAll = typeof ListPendingActionsAll[keyof typeof ListPendingActionsAll];
+
+
+export const ListPendingActionsAll = {
+  true: 'true',
+  false: 'false',
+} as const;
+
+export type GetPendingActionParams = {
+/**
+ * Destinatario della voce (il numero è progressivo per utente); default l'utente corrente. Un admin legge così le voci degli altri membri, ma le decide solo il destinatario (403).
+ * @minimum 1
+ */
+user?: ActionOwnerParamParameter;
+};
+
+export type ApprovePendingActionParams = {
+/**
+ * Destinatario della voce (il numero è progressivo per utente); default l'utente corrente. Un admin legge così le voci degli altri membri, ma le decide solo il destinatario (403).
+ * @minimum 1
+ */
+user?: ActionOwnerParamParameter;
+};
+
+export type RejectPendingActionParams = {
+/**
+ * Destinatario della voce (il numero è progressivo per utente); default l'utente corrente. Un admin legge così le voci degli altri membri, ma le decide solo il destinatario (403).
+ * @minimum 1
+ */
+user?: ActionOwnerParamParameter;
+};
 

@@ -143,13 +143,15 @@ describe("teamReadiness", () => {
     expect(await codes(id)).toEqual([]);
   });
 
-  it("utente di riferimento = activated_by se attivata", async () => {
+  it("utente di riferimento = chi guida: activated_by se attivata, created_by in bozza, altrimenti chi chiede", async () => {
     const other = await ensureUser("altro@localhost");
     const id = await seedNodeTeam({ userId, roles: [withSkill()], nodeWorkspace: "A" });
     await addNode();
     const row = await instance(id);
     expect((await teamReadiness(row, other)).roles[0]!.problems).toEqual([]);
     await db.update(teamInstancesTable).set({ activatedBy: null, status: "draft" }).where(eq(teamInstancesTable.id, id));
+    expect((await teamReadiness(await instance(id), other)).roles[0]!.problems).toEqual([]);
+    await db.update(teamInstancesTable).set({ createdBy: null }).where(eq(teamInstancesTable.id, id));
     expect((await teamReadiness(await instance(id), other)).roles[0]!.problems.map((p) => p.code)).toEqual(["no_node"]);
     void usersTable;
   });

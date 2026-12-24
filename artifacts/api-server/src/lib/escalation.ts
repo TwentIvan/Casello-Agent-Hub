@@ -1,4 +1,4 @@
-import { db, agentsTable, runsTable, type Agent, type Run } from "@workspace/db";
+import { db, agentTriggersTable, agentsTable, runsTable, type Agent, type Run } from "@workspace/db";
 import { and, eq, isNotNull } from "drizzle-orm";
 import { runBudgetBlock } from "./budget";
 import { logger } from "./logger";
@@ -128,6 +128,13 @@ function parseArgs(args: Record<string, unknown>): { ok: true; value: Escalation
 
 const fail = (content: string): ToolResult => ({ ok: false, content });
 
+/** Chi ha creato l'innesco di una run (null senza innesco o se l'innesco non c'è più). */
+async function triggerCreator(triggerId: number | null): Promise<number | null> {
+  if (triggerId === null) return null;
+  const [row] = await db.select({ createdBy: agentTriggersTable.createdBy }).from(agentTriggersTable).where(eq(agentTriggersTable.id, triggerId)).limit(1);
+  return row?.createdBy ?? null;
+}
+
 /**
  * Esegue la segnalazione della run `run` (agente `agent`). Nell'ordine: argomenti, segnalazione già fatta (run
  * figlie nel DB, vale anche dopo una ripresa), Responsabile disponibile, tetto di spesa, coda piena.
@@ -155,6 +162,10 @@ export async function handleEscalation(run: Run, agent: Agent, args: Record<stri
       agent: lead,
       input: escalationInput({ agentName: agent.name, runId: run.id, input: run.input }, parsed.value),
       parentRunId: run.id,
+      // La run figlia la vede chi vede la madre: chi l'ha avviata (e il token che l'ha avviata: un token `runs` legge solo le
+      // run che ha avviato) o, per una run di un innesco, chi ha creato l'innesco
+      startedByUserId: run.startedByUserId ?? (await triggerCreator(run.triggerId)),
+      startedByTokenId: run.startedByTokenId,
     });
     if (!created.ok) return fail(ESCALATION_MESSAGES.queueFull);
     return { ok: true, content: JSON.stringify({ ok: true, runId: created.run.id }) };

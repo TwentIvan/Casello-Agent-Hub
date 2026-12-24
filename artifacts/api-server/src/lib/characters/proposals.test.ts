@@ -21,6 +21,7 @@ import {
   teamTemplateVersionsTable,
   teamTemplatesTable,
   usersTable,
+  organizationMembersTable,
   type InsertAppTool,
 } from "@workspace/db";
 import { encryptSecret } from "../secrets";
@@ -37,6 +38,8 @@ import { allowTestLoopback } from "../../../test/fake-provider";
 import { subjectHash } from "./subjects/hash";
 import { decideCharacterProposal } from "./proposals";
 import type { Character, ProposalKind, SubjectType } from "./types";
+import { createOrgWithMember } from "../../../test/org-fixtures";
+import { ORG_MESSAGES } from "../org/messages";
 
 // Gli utenti non ripartono da 1 (TRUNCATE senza RESTART IDENTITY): il limite delle decisioni sulla coda è in memoria
 // per id utente, così ogni test ha un contatore nuovo.
@@ -62,7 +65,7 @@ const role = (over: Partial<TemplateRole> = {}): TemplateRole => ({ key: "capo",
 async function conversation(character: Character, subjectType: SubjectType, subjectId: string | null, owner = userId) {
   const [conv] = await db
     .insert(characterConversationsTable)
-    .values({ userId: owner, character, subjectType, subjectId, subjectTitle: "t", title: "" })
+    .values({ userId: owner, character, subjectType, subjectId, subjectTitle: "t", title: "", organizationId: orgId })
     .returning();
   const [msg] = await db.insert(characterMessagesTable).values({ conversationId: conv!.id, role: "assistant", content: "" }).returning();
   return { conversationId: conv!.id, messageId: msg!.id };
@@ -71,7 +74,7 @@ async function conversation(character: Character, subjectType: SubjectType, subj
 /** Scheda di Lucius sull'argomento, con l'impronta attuale dell'oggetto per le schede di modifica. */
 async function lucius(subjectType: SubjectType, subjectId: string | null, kind: ProposalKind, payload: unknown, owner = userId): Promise<number> {
   const { conversationId, messageId } = await conversation("lucius", subjectType, subjectId, owner);
-  const targetHash = subjectId === null ? null : await subjectHash(subjectType, subjectId);
+  const targetHash = subjectId === null ? null : await subjectHash(subjectType, subjectId, orgId);
   const [row] = await db
     .insert(characterProposalsTable)
     .values({ conversationId, messageId, kind, payload, rationale: "serve", targetHash })
@@ -99,6 +102,7 @@ async function enqueue(tool: CatalogTool = mcpTool): Promise<number> {
   return out.number;
 }
 
+let orgId: number;
 const status = async (id: number) => (await db.select().from(characterProposalsTable).where(eq(characterProposalsTable.id, id)))[0]!.status;
 
 beforeAll(async () => {
@@ -118,6 +122,7 @@ beforeEach(async () => {
   await pool.query("TRUNCATE apps, ai_accounts, users, skills, team_templates CASCADE");
   const [u] = await db.insert(usersTable).values({ email: "a@x.it", name: "A" }).returning();
   userId = u!.id;
+  orgId = (await createOrgWithMember("admin", { userId })).organizationId;
   const [o] = await db.insert(usersTable).values({ email: "b@x.it", name: "B" }).returning();
   otherUserId = o!.id;
   const [acc] = await db
@@ -128,7 +133,7 @@ beforeEach(async () => {
   leadModel = lm!.id;
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example", mcpUrl: mcp.url, serviceAuth: { header: "X-Key", scheme: null }, serviceSecretEnc: encryptSecret("s") })
+    .values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example", mcpUrl: mcp.url, serviceAuth: { header: "X-Key", scheme: null }, serviceSecretEnc: encryptSecret("s"), organizationId: orgId })
     .returning();
   appId = app!.id;
   const [ag] = await db.insert(agentsTable).values({ appId, name: "Cassa", role: "area", systemPrompt: "Prompt iniziale" }).returning();
@@ -148,8 +153,8 @@ beforeEach(async () => {
     .values({ appId, name: "cambia_password", kind: "mcp", identity: "user", level: "L2", status: "active", paramsSchema: SCHEMA, definition: { mcpName: "aggiorna" } } as InsertAppTool)
     .returning();
   userTool = { ...ut!, paramsSchema: SCHEMA, definition: ut!.definition as CatalogTool["definition"] };
-  await createSkill({ code: "scrittura", name: "Scrittura", kind: "casello", content: "Scrivi bene." });
-  templateId = await insertTemplateUnchecked({ name: "Squadra base", roles: [role()] });
+  await createSkill({ code: "scrittura", name: "Scrittura", kind: "casello", content: "Scrivi bene." }, orgId);
+  templateId = await insertTemplateUnchecked({ name: "Squadra base", roles: [role()] }, orgId);
 });
 
 describe("accettare applica e marca accepted", () => {
@@ -171,7 +176,7 @@ describe("accettare applica e marca accepted", () => {
   it("accept_skill_content_new_version", async () => {
     const id = await lucius("skill", "scrittura", "skill_content", { content: "Scrivi meglio.", toolHints: ["leggi_a"] });
     expect((await decideCharacterProposal(userId, id, "accept")).status).toBe("accepted");
-    const skill = await getSkill("scrittura");
+    const skill = await getSkill("scrittura", orgId);
     expect(skill).toMatchObject({ currentVersion: 2, content: "Scrivi meglio.", toolHints: ["leggi_a"] });
   });
 
@@ -209,10 +214,44 @@ describe("accettare applica e marca accepted", () => {
     expect(await db.select().from(agentTriggersTable)).toHaveLength(0);
   });
 
+  it("organizzazione: innesco (404, in attesa) e prompt (stale) sull'agente di un'altra organizzazione, nessuna scrittura", async () => {
+    const other = (await createOrgWithMember("admin")).organizationId;
+    const [foreignApp] = await db.insert(appsTable).values({ name: "Altrui", slug: "altrui", baseUrl: "http://altrui.example", organizationId: other }).returning();
+    const [foreign] = await db.insert(agentsTable).values({ appId: foreignApp!.id, name: "Altrui", role: "area", systemPrompt: "Suo" }).returning();
+    const [foreignTool] = await db
+      .insert(appToolsTable)
+      .values({ appId: foreignApp!.id, name: "leggi", kind: "http", identity: "service", level: "L0", status: "active", paramsSchema: SCHEMA, definition: { method: "GET", path: "/x", paramLocations: {} } } as InsertAppTool)
+      .returning();
+    const trigger = await lucius("agent", String(foreign!.id), "agent_trigger_create", {
+      agentId: foreign!.id,
+      name: "Intruso",
+      toolId: foreignTool!.id,
+      itemsPath: "items",
+      idField: "id",
+    });
+    await expect(decideCharacterProposal(userId, trigger, "accept")).rejects.toMatchObject({ status: 404, message: ORG_MESSAGES.notFound.agent });
+    expect(await status(trigger)).toBe("pending");
+    expect(await db.select().from(agentTriggersTable)).toHaveLength(0);
+    // Scheda di catalogo: come un oggetto sparito (stale), nessuna scrittura
+    const prompt = await lucius("agent", String(foreign!.id), "agent_prompt", { systemPrompt: "Mio" });
+    await expect(decideCharacterProposal(userId, prompt, "accept")).rejects.toMatchObject({ status: 409 });
+    expect(await status(prompt)).toBe("stale");
+    expect((await db.select().from(agentsTable).where(eq(agentsTable.id, foreign!.id)))[0]!.systemPrompt).toBe("Suo");
+  });
+
+  it("organizzazione: un membro crea l'innesco (è suo) ma non accetta le schede dei cataloghi", async () => {
+    await db.update(organizationMembersTable).set({ role: "member" }).where(eq(organizationMembersTable.userId, userId));
+    const payload = { agentId, name: "Mio", toolId: toolA, itemsPath: "items", idField: "id" };
+    const trigger = await lucius("agent", String(agentId), "agent_trigger_create", payload);
+    expect((await decideCharacterProposal(userId, trigger, "accept")).status).toBe("accepted");
+    const prompt = await lucius("agent", String(agentId), "agent_prompt", { systemPrompt: "Nuovo" });
+    await expect(decideCharacterProposal(userId, prompt, "accept")).rejects.toMatchObject({ status: 403, message: ORG_MESSAGES.catalogAdminOnly });
+  });
+
   it("accept_skill_create", async () => {
     const id = await lucius("area_skills", null, "skill_create", { code: "revisione", name: "Revisione", description: "Rilegge", kind: "casello", content: "Rileggi tutto." });
     expect((await decideCharacterProposal(userId, id, "accept")).status).toBe("accepted");
-    expect(await getSkill("revisione")).toMatchObject({ currentVersion: 1, content: "Rileggi tutto.", description: "Rilegge" });
+    expect(await getSkill("revisione", orgId)).toMatchObject({ currentVersion: 1, content: "Rileggi tutto.", description: "Rilegge" });
   });
 
   it("accept_template_create", async () => {
@@ -226,13 +265,13 @@ describe("accettare applica e marca accepted", () => {
 describe("impronta, regole, concorrenza", () => {
   it("stale_when_hash_changed", async () => {
     const id = await lucius("skill", "scrittura", "skill_content", { content: "Scrivi meglio." });
-    await updateSkill("scrittura", { content: "Cambiata dall'editor." });
+    await updateSkill("scrittura", { content: "Cambiata dall'editor." }, orgId);
     await expect(decideCharacterProposal(userId, id, "accept")).rejects.toMatchObject({
       status: 409,
       message: "l'oggetto è cambiato: chiedi a Lucius una proposta aggiornata",
     });
     expect(await status(id)).toBe("stale");
-    expect((await getSkill("scrittura")).content).toBe("Cambiata dall'editor.");
+    expect((await getSkill("scrittura", orgId)).content).toBe("Cambiata dall'editor.");
     // Anche un oggetto sparito rende la scheda stale
     const gone = await lucius("agent", String(agentId), "agent_prompt", { systemPrompt: "x" });
     await db.delete(agentsTable).where(eq(agentsTable.id, agentId));

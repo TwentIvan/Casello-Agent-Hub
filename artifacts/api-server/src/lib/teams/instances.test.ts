@@ -7,12 +7,14 @@ import { TeamRuleError } from "./rules";
 import { TemplateError, createTemplate, deleteTemplate } from "./templates";
 import { updateSkill, deprecateSkill } from "./skills";
 import { InstanceError, closeInstance, createInstance, getInstance, listInstances, saveInstance } from "./instances";
+import { createOrgWithMember } from "../../../test/org-fixtures";
 
 // Istanze di squadra sul Postgres di prova (PGlite del global setup)
 
 process.env["CASELLO_SECRET_KEY"] ??= "e".repeat(64);
 
 let userId: number;
+let orgId: number;
 let appId: number;
 let modelId: number;
 
@@ -48,15 +50,16 @@ beforeEach(async () => {
   await pool.query("TRUNCATE users, apps, ai_accounts, skills, team_templates RESTART IDENTITY CASCADE");
   const [u] = await db.insert(usersTable).values({ email: "me@example.com", name: "Io" }).returning();
   userId = u!.id;
+  orgId = (await createOrgWithMember("admin", { userId })).organizationId;
   const [account] = await db
     .insert(aiAccountsTable)
     .values({ userId, name: "A", provider: "custom", baseUrl: "https://llm.example.com/v1", apiKeyEnc: encryptSecret("sk-test"), status: "ok" })
     .returning();
   const [model] = await db.insert(aiModelsTable).values({ accountId: account!.id, modelId: "m1", displayName: "Modello uno" }).returning();
   modelId = model!.id;
-  const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "https://a.example.com" }).returning();
+  const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "https://a.example.com", organizationId: orgId }).returning();
   appId = app!.id;
-  const [skill] = await db.insert(skillsTable).values({ code: "sap.review", name: "Review SAP", kind: "casello" }).returning();
+  const [skill] = await db.insert(skillsTable).values({ code: "sap.review", name: "Review SAP", kind: "casello", organizationId: orgId }).returning();
   await db.insert(skillVersionsTable).values({ skillId: skill!.id, version: 1, content: "istruzioni" });
 });
 
@@ -67,8 +70,8 @@ afterAll(async () => {
 describe("istanze di squadra", () => {
   it("da modello: una skill deprecata o uno strumento disabilitato dopo il salvataggio del modello non impediscono la copia", async () => {
     const [tool] = await db.insert(appToolsTable).values({ appId, name: "crea_ordine", kind: "http", status: "active", level: "L1", definition: {} }).returning();
-    const template = await createTemplate(userId, { name: "Sviluppo", roles: [trole({ skills: ["sap.review"], tools: [tool!.id] })] });
-    await deprecateSkill("sap.review");
+    const template = await createTemplate(userId, { name: "Sviluppo", roles: [trole({ skills: ["sap.review"], tools: [tool!.id] })] }, orgId);
+    await deprecateSkill("sap.review", orgId);
     await db.update(appToolsTable).set({ status: "disabled" }).where(eq(appToolsTable.id, tool!.id));
     const view = await createInstance(userId, { templateId: template.id, name: "S", ref: ref() });
     expect(view.roles[0]!.skills[0]).toMatchObject({ code: "sap.review", deprecated: true });
@@ -76,8 +79,8 @@ describe("istanze di squadra", () => {
   });
 
   it("copia dal modello fissando le skill alla versione corrente e ricorda la versione del modello", async () => {
-    await updateSkill("sap.review", { content: "istruzioni v2" });
-    const template = await createTemplate(userId, { name: "Sviluppo", roles: [trole({ skills: ["sap.review"] })] });
+    await updateSkill("sap.review", { content: "istruzioni v2" }, orgId);
+    const template = await createTemplate(userId, { name: "Sviluppo", roles: [trole({ skills: ["sap.review"] })] }, orgId);
     const view = await createInstance(userId, { templateId: template.id, name: "Squadra 1174", ref: ref() });
     expect(view).toMatchObject({
       name: "Squadra 1174",
@@ -89,12 +92,12 @@ describe("istanze di squadra", () => {
     });
     expect(view.roles[0]!.skills[0]).toMatchObject({ code: "sap.review", version: 2, name: "Review SAP" });
     // Le modifiche successive della skill non toccano la versione fissata
-    await updateSkill("sap.review", { content: "v3" });
+    await updateSkill("sap.review", { content: "v3" }, orgId);
     expect((await getInstance(view.id)).roles[0]!.skills[0]!.version).toBe(2);
   });
 
   it("modello archiviato → 409, modello inesistente → 404, app inesistente → 400", async () => {
-    const template = await createTemplate(userId, { name: "Sviluppo", roles: [trole()] });
+    const template = await createTemplate(userId, { name: "Sviluppo", roles: [trole()] }, orgId);
     await createInstance(userId, { templateId: template.id, name: "A", ref: ref() });
     await deleteTemplate(template.id); // ha un'istanza: archiviato
     await expect(createInstance(userId, { templateId: template.id, name: "B", ref: ref() })).rejects.toMatchObject({
@@ -172,9 +175,9 @@ describe("istanze di squadra", () => {
   });
 
   it("una skill del catalogo deprecata dopo la copia non impedisce di salvare gli stessi ruoli", async () => {
-    const template = await createTemplate(userId, { name: "Sviluppo", roles: [trole({ skills: ["sap.review"] })] });
+    const template = await createTemplate(userId, { name: "Sviluppo", roles: [trole({ skills: ["sap.review"] })] }, orgId);
     const inst = await createInstance(userId, { templateId: template.id, name: "A", ref: ref() });
-    await deprecateSkill("sap.review");
+    await deprecateSkill("sap.review", orgId);
     const roles = inst.roles.map(() => irole({ skills: [{ code: "sap.review", version: 1 }] }));
     const saved = await saveInstance(userId, inst.id, save(roles, { name: "Rinominata" }));
     expect(saved.name).toBe("Rinominata");
@@ -192,7 +195,7 @@ describe("istanze di squadra", () => {
   });
 
   it("l'eliminazione del modello lascia l'istanza senza origine", async () => {
-    const template = await createTemplate(userId, { name: "Sviluppo", roles: [trole()] });
+    const template = await createTemplate(userId, { name: "Sviluppo", roles: [trole()] }, orgId);
     const inst = await createInstance(userId, { templateId: template.id, name: "A", ref: ref() });
     await db.delete(teamTemplatesTable).where(eq(teamTemplatesTable.id, template.id));
     expect((await getInstance(inst.id)).template).toBeNull();

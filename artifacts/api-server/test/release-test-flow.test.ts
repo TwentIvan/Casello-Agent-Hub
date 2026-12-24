@@ -58,6 +58,7 @@ import { closeWorkIfDone } from "../src/lib/teams/works";
 import { startFakeGithub, type FakeGithub } from "./fake-github";
 import { startFakeProvider, type FakeChatReply, type FakeProvider } from "./fake-provider";
 import { ensureUser } from "./team-node-fixture";
+import { devOrganizationId } from "./org-fixtures";
 
 const REPO = "ivan/mister";
 const COLLAUDO_REPO = "ivan/botcave-collaudo";
@@ -223,7 +224,7 @@ beforeAll(async () => {
   const [model] = await db.insert(aiModelsTable).values({ accountId: account!.id, modelId: "fake-model", displayName: "Fake", priceInputPerMtok: "1", priceOutputPerMtok: "2" }).returning();
   const [appRow] = await db
     .insert(appsTable)
-    .values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example", sourceType: "github", sourceRepo: REPO, sourceInstallationId: INST, testAutoFix: true })
+    .values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example", sourceType: "github", sourceRepo: REPO, sourceInstallationId: INST, testAutoFix: true, organizationId: await devOrganizationId() })
     .returning();
   appId = appRow!.id;
   const roleBase = { runsOn: "cloud" as const, aiModelId: model!.id, tools: [], skills: [], localSkills: [] };
@@ -233,7 +234,7 @@ beforeAll(async () => {
   ];
   const [inst] = await db
     .insert(teamInstancesTable)
-    .values({ name: "Squadra Mister", refAppId: appId, refType: "piano", refId: String(appId), refTitle: "Piano di Mister", status: "active", roles, createdBy: userId, activatedBy: userId })
+    .values({ name: "Squadra Mister", refAppId: appId, refType: "piano", refId: String(appId), refTitle: "Piano di Mister", status: "active", roles, createdBy: userId, activatedBy: userId, organizationId: await devOrganizationId() })
     .returning();
   instanceId = inst!.id;
   expect(instanceId).toBe(1);

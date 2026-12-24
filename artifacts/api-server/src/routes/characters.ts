@@ -1,5 +1,5 @@
 import { readTurnProgress } from "../lib/turn-progress/progress";
-import { Router, type IRouter, type Response } from "express";
+import { Router, type IRouter, type Request, type Response } from "express";
 import { and, asc, desc, eq, isNull, ne } from "drizzle-orm";
 import {
   db,
@@ -32,10 +32,11 @@ import {
   StopCharacterTurnResponse,
   CancelQueuedCharacterMessageParams,
 } from "@workspace/api-zod";
-import { currentUserId } from "../lib/auth";
+import { orgActor, currentUserId } from "../lib/auth";
+import { guarded as orgGuard } from "../lib/org/route-guards";
 import { characterBudgetBlock } from "../lib/budget";
 import { ownModel } from "../lib/ai/default-model";
-import { createConversation, getConversation } from "../lib/characters/conversations";
+import { conversationOrg, createConversation, getConversation } from "../lib/characters/conversations";
 import { decideCharacterProposal, toProposalView, type ProposalView } from "../lib/characters/proposals";
 import { findSubject } from "../lib/characters/registry";
 import { embedHostApp } from "../lib/embed/host-app";
@@ -57,7 +58,7 @@ const LIST_MAX = 100;
 const TOO_MANY_STOPS = "Troppe richieste: riprova tra poco";
 
 const toPublicConversation = (c: CharacterConversation) => {
-  const { userId: _userId, summarizedAt: _summarizedAt, ...rest } = c;
+  const { userId: _userId, summarizedAt: _summarizedAt, organizationId: _organizationId, ...rest } = c;
   return { ...rest, costUsd: toNumberOrNull(c.costUsd) };
 };
 
@@ -73,15 +74,18 @@ const toPublicProposal = (p: ProposalView) => {
   return { ...rest, payload: typeof payload === "object" && payload !== null && !Array.isArray(payload) ? payload : null };
 };
 
-/** L'argomento non si risolve più (oggetto eliminato o tipo non registrato); il filo di Alfred non ha oggetto. */
-async function subjectGone(userId: number, conv: CharacterConversation): Promise<boolean> {
+/**
+ * L'argomento non si risolve più nell'organizzazione della conversazione (oggetto eliminato, utente non più membro o tipo
+ * non registrato); il filo di Alfred non ha oggetto.
+ */
+async function subjectGone(conv: CharacterConversation): Promise<boolean> {
   if (conv.subjectType === "alfred_thread") return false;
   const handler = findSubject(conv.subjectType);
   if (!handler || handler.character !== conv.character) return true;
-  return (await handler.resolve(userId, conv.subjectId)) === null;
+  return (await handler.resolve(await conversationOrg(conv), conv.subjectId)) === null;
 }
 
-async function detail(userId: number, conv: CharacterConversation) {
+async function detail(conv: CharacterConversation) {
   // Il messaggio in coda non è ancora nella cronologia: si espone a parte (`queuedMessage`)
   const messages = await db
     .select()
@@ -92,13 +96,34 @@ async function detail(userId: number, conv: CharacterConversation) {
   const withAttachments = await attachmentDecorator("character", conv.id, messages.map((m) => m.id));
   return {
     ...toPublicConversation(conv),
-    subjectGone: await subjectGone(userId, conv),
+    subjectGone: await subjectGone(conv),
     messages: messages.map((m) => withAttachments(toPublicMessage(m))),
     progress: conv.turnStatus === "running" ? readTurnProgress("character", conv.id) : null,
     proposals: proposals.map((p) => toPublicProposal(toProposalView(p))),
     queuedMessage: await getQueued(CHARACTER_CHAT_SPEC, conv.id),
   };
 }
+
+/**
+ * Conversazione della scheda del percorso (`:id` = scheda), per il controllo per organizzazione: la scheda si decide solo
+ * dalla conversazione visibile all'utente. Inesistente → null (404).
+ */
+async function proposalConversation(req: Request): Promise<number | null> {
+  const raw = req.params["id"];
+  if (typeof raw !== "string" || !/^\d{1,10}$/.test(raw) || Number(raw) > 2_147_483_647) return null;
+  const [row] = await db
+    .select({ conversationId: characterProposalsTable.conversationId })
+    .from(characterProposalsTable)
+    .where(eq(characterProposalsTable.id, Number(raw)))
+    .limit(1);
+  return row?.conversationId ?? null;
+}
+
+// Le route per id controllano la conversazione con can() (lib/org/permissions.ts, tipo character_conversation): solo il suo
+// proprietario e solo dalla sua organizzazione (da un'altra non esiste: 404); il filo di Alfred si legge da ogni
+// organizzazione dell'utente e prende quella da cui scrive solo quando scrive.
+const viewConversation = () => orgGuard("character_conversation", "view");
+const editConversation = () => orgGuard("character_conversation", "edit");
 
 /** Esegue la richiesta e traduce `CharacterError` nel suo stato HTTP. */
 async function guarded(res: Response, run: () => Promise<void>): Promise<void> {
@@ -116,16 +141,16 @@ export function createCharactersRouter(): IRouter {
   router.get("/characters/alfred/thread", async (req, res) => {
     const userId = currentUserId(req);
     await guarded(res, async () => {
-      const conv = await getAlfredThread(userId);
-      res.json(GetAlfredThreadResponse.parse(await detail(userId, conv)));
+      const conv = await getAlfredThread(userId, orgActor(req).organizationId);
+      res.json(GetAlfredThreadResponse.parse(await detail(conv)));
     });
   });
 
   router.post("/characters/alfred/thread/restart", async (req, res) => {
     const userId = currentUserId(req);
     await guarded(res, async () => {
-      const conv = await restartAlfredThread(userId);
-      res.json(RestartAlfredThreadResponse.parse(await detail(userId, conv)));
+      const conv = await restartAlfredThread(userId, orgActor(req).organizationId);
+      res.json(RestartAlfredThreadResponse.parse(await detail(conv)));
     });
   });
 
@@ -133,6 +158,8 @@ export function createCharactersRouter(): IRouter {
     const q = parseRequest(ListCharacterConversationsQueryParams, req.query);
     const conditions = [
       eq(characterConversationsTable.userId, currentUserId(req)),
+      // Solo le conversazioni dell'organizzazione della richiesta (gli argomenti sono oggetti di quell'organizzazione)
+      eq(characterConversationsTable.organizationId, orgActor(req).organizationId),
       eq(characterConversationsTable.character, q.character),
       ne(characterConversationsTable.subjectType, "alfred_thread"),
     ];
@@ -150,21 +177,24 @@ export function createCharactersRouter(): IRouter {
   router.post("/character-conversations", async (req, res) => {
     const body = parseRequest(CreateCharacterConversationBody, req.body);
     await guarded(res, async () => {
-      const conv = await createConversation(currentUserId(req), body.character, body.subjectType, body.subjectId ?? null, body.bestPractice);
+      // Nell'organizzazione della richiesta: l'argomento deve esserne visibile, il turno lavorerà lì
+      const actor = orgActor(req);
+      const org = { organizationId: actor.organizationId, userId: actor.userId, role: actor.role };
+      const conv = await createConversation(org, body.character, body.subjectType, body.subjectId ?? null, body.bestPractice);
       res.status(201).json(CreateCharacterConversationResponse.parse(toPublicConversation(conv)));
     });
   });
 
-  router.get("/character-conversations/:id", async (req, res) => {
+  router.get("/character-conversations/:id", viewConversation(), async (req, res) => {
     const { id } = parseRequest(GetCharacterConversationParams, req.params);
     const userId = currentUserId(req);
     await guarded(res, async () => {
       const conv = await getConversation(userId, id);
-      res.json(GetCharacterConversationResponse.parse(await detail(userId, conv)));
+      res.json(GetCharacterConversationResponse.parse(await detail(conv)));
     });
   });
 
-  router.patch("/character-conversations/:id", async (req, res) => {
+  router.patch("/character-conversations/:id", editConversation(), async (req, res) => {
     const { id } = parseRequest(UpdateCharacterConversationParams, req.params);
     const body = parseRequest(UpdateCharacterConversationBody, req.body);
     const userId = currentUserId(req);
@@ -195,7 +225,7 @@ export function createCharactersRouter(): IRouter {
     });
   });
 
-  router.delete("/character-conversations/:id", async (req, res) => {
+  router.delete("/character-conversations/:id", editConversation(), async (req, res) => {
     const { id } = parseRequest(DeleteCharacterConversationParams, req.params);
     const userId = currentUserId(req);
     await guarded(res, async () => {
@@ -213,7 +243,7 @@ export function createCharactersRouter(): IRouter {
     });
   });
 
-  router.post("/character-conversations/:id/messages", async (req, res) => {
+  router.post("/character-conversations/:id/messages", editConversation(), async (req, res) => {
     const { id } = parseRequest(SendCharacterMessageParams, req.params);
     const body = parseRequest(SendCharacterMessageBody, req.body);
     const userId = currentUserId(req);
@@ -228,15 +258,19 @@ export function createCharactersRouter(): IRouter {
       // Con il pannello incorporato `host.app` lo scrive la pagina ospite: lo slug vero è quello dell'App del token
       if (page?.host && req.auth?.kind === "token" && req.auth.via === "embed") {
         // Origine senza App registrata: nessun nome canonico, il contesto della pagina ospite si toglie invece di dare errore
-        const hostApp = req.auth.embedOrigin === undefined ? null : await embedHostApp(req.auth.embedOrigin);
+        const hostApp = req.auth.embedOrigin === undefined ? null : await embedHostApp(req.auth.embedOrigin, req.auth.organizationId);
         page = hostApp ? { ...page, host: { ...page.host, app: hostApp.slug } } : null;
       }
       const conv = await getConversation(userId, id);
+      const organizationId = orgActor(req).organizationId;
+      // Il filo di Alfred prende l'organizzazione da cui l'utente scrive quando il messaggio parte (anche dalla coda:
+      // il messaggio in coda la ricorda); una conversazione su un oggetto resta della sua organizzazione e da un'altra non
+      // esiste (controllato da editConversation)
       // Le regole dell'avvio del turno valgono anche per un messaggio che va in coda
       if (content.length > CHARACTER_MESSAGE_MAX_CHARS) throw new CharacterError(400, CHARACTER_MESSAGES.tooLong);
       if (page && (page.page === "host") !== (page.host !== undefined)) throw new CharacterError(400, CHARACTER_MESSAGES.badPageContext);
       if (conv.archivedAt !== null) throw new CharacterError(409, CHARACTER_MESSAGES.archived);
-      if (await subjectGone(userId, conv)) throw new CharacterError(409, CHARACTER_MESSAGES.subjectGone);
+      if (await subjectGone(conv)) throw new CharacterError(409, CHARACTER_MESSAGES.subjectGone);
       // Tetto raggiunto: 409 col motivo, prima di consumare il limite dei messaggi
       const blocked = await characterBudgetBlock(userId, conv.character, conv.aiModelId);
       if (blocked) {
@@ -251,8 +285,15 @@ export function createCharactersRouter(): IRouter {
         return;
       }
       try {
-        const outcome = await sendChatMessageWithAttachments(CHARACTER_CHAT_SPEC, id, content, page, body.mode ?? "normal", attachmentIds, (ids) =>
-          startCharacterTurn(id, content, page, ids),
+        const outcome = await sendChatMessageWithAttachments(
+          CHARACTER_CHAT_SPEC,
+          id,
+          content,
+          page,
+          body.mode ?? "normal",
+          attachmentIds,
+          (ids) => startCharacterTurn(id, content, page, ids, organizationId),
+          organizationId,
         );
         const message =
           outcome.kind === "started"
@@ -266,7 +307,7 @@ export function createCharactersRouter(): IRouter {
     });
   });
 
-  router.post("/character-conversations/:id/stop", async (req, res) => {
+  router.post("/character-conversations/:id/stop", editConversation(), async (req, res) => {
     const { id } = parseRequest(StopCharacterTurnParams, req.params);
     const userId = currentUserId(req);
     await guarded(res, async () => {
@@ -280,7 +321,7 @@ export function createCharactersRouter(): IRouter {
     });
   });
 
-  router.delete("/character-conversations/:id/queued", async (req, res) => {
+  router.delete("/character-conversations/:id/queued", editConversation(), async (req, res) => {
     const { id } = parseRequest(CancelQueuedCharacterMessageParams, req.params);
     const userId = currentUserId(req);
     await guarded(res, async () => {
@@ -290,11 +331,11 @@ export function createCharactersRouter(): IRouter {
     });
   });
 
-  router.post("/character-proposals/:id/decision", async (req, res) => {
+  router.post("/character-proposals/:id/decision", orgGuard("character_conversation", "decide", { resolve: proposalConversation }), async (req, res) => {
     const { id } = parseRequest(DecideCharacterProposalParams, req.params);
     const { action } = parseRequest(DecideCharacterProposalBody, req.body);
     await guarded(res, async () => {
-      const view = await decideCharacterProposal(currentUserId(req), id, action);
+      const view = await decideCharacterProposal(currentUserId(req), id, action, orgActor(req).organizationId);
       res.json(DecideCharacterProposalResponse.parse(toPublicProposal(view)));
     });
   });

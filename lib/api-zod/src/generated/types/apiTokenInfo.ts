@@ -17,4 +17,14 @@ export interface ApiTokenInfo {
   /** @nullable */
   revokedAt: Date | null;
   scopes: ApiTokenScope[];
+  /**
+     * Organizzazione a cui il token è legato (quella attiva alla creazione); null per i token di prima delle organizzazioni, che non valgono
+     * @nullable
+     */
+  organizationId?: number | null;
+  /**
+     * App a cui è legato un token d'ambito runs; null per gli altri
+     * @nullable
+     */
+  appId?: number | null;
 }

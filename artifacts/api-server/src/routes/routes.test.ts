@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import { db, pool, agentsTable, aiAccountsTable, aiModelsTable, runsTable, usersTable, type Run } from "@workspace/db";
 import { encryptSecret } from "../lib/secrets";
 import { allowTestLoopback } from "../../test/fake-provider";
+import { devOrganizationId } from "../../test/org-fixtures";
 
 // Route dell'API su un'app Express vera (porta 0), senza login (AUTH_DISABLED=true) e con
 // finto provider compatibile OpenAI (modello degli agenti) e finta app per le run. auth.ts legge l'ambiente all'import: l'app si importa
@@ -514,10 +515,10 @@ describe("errori di richiesta", () => {
     expect(res.status).toBe(404);
   });
 
-  it(":id non numerico → 400 JSON", async () => {
+  it(":id non numerico → 404 JSON, come un oggetto inesistente (controllo dell'organizzazione)", async () => {
     const res = await api("GET", "/apps/abc");
-    expect(res.status).toBe(400);
-    expect(res.json.error).toContain("id");
+    expect(res.status).toBe(404);
+    expect(res.json).toEqual({ error: "App non trovata" });
   });
 
   it("JSON malformato → 400 JSON", async () => {
@@ -549,9 +550,10 @@ describe("errori di richiesta", () => {
 
 describe("paginazione delle run", () => {
   async function seedRuns(count: number, agentId: number): Promise<number[]> {
+    const organizationId = await devOrganizationId();
     const rows = await db
       .insert(runsTable)
-      .values(Array.from({ length: count }, (_, i) => ({ agentId, input: `r${i}` })))
+      .values(Array.from({ length: count }, (_, i) => ({ organizationId, agentId, input: `r${i}` })))
       .returning({ id: runsTable.id });
     return rows.map((r) => r.id).sort((a, b) => a - b);
   }
@@ -647,7 +649,7 @@ describe("run", () => {
     const app = await createApp();
     await api("POST", `/apps/${app.id}/tools`, HTTP_TOOL);
     const general = await runnableAgent(app.id);
-    const [run] = await db.insert(runsTable).values({ agentId: general.id, input: "Elimina 42" }).returning();
+    const [run] = await db.insert(runsTable).values({ organizationId: await devOrganizationId(), agentId: general.id, input: "Elimina 42" }).returning();
     llmReplies = [toolCallReply("delete_item", { id: "42", ...QUEUE_FIELDS }), textReply("In coda.")];
     setUserToken(run!.id, USER_TOKEN);
     await startRun(run!.id);
@@ -724,7 +726,7 @@ describe("run", () => {
   it("cancel: run pending → 200 cancelled; già conclusa → 409; inesistente → 404", async () => {
     const app = await createApp();
     const general = await runnableAgent(app.id);
-    const [run] = await db.insert(runsTable).values({ agentId: general.id, input: "x" }).returning();
+    const [run] = await db.insert(runsTable).values({ organizationId: await devOrganizationId(), agentId: general.id, input: "x" }).returning();
     const res = await api("POST", `/runs/${run!.id}/cancel`);
     expect(res.status).toBe(200);
     expect(res.json).toMatchObject({ id: run!.id, status: "cancelled", errorMessage: "Annullata dall'utente." });
@@ -738,7 +740,12 @@ describe("run", () => {
   it("istruzioni a una run: POST solo con la run in corso (201, 400, 409, 404), GET le elenca", async () => {
     const app = await createApp();
     const general = await runnableAgent(app.id);
-    const [run] = await db.insert(runsTable).values({ agentId: general.id, input: "x" }).returning();
+    // Avviata dall'utente di sviluppo: solo chi l'ha avviata manda istruzioni
+    const [dev] = await db.select({ id: usersTable.id }).from(usersTable).where(eq(usersTable.email, "dev@localhost"));
+    const [run] = await db
+      .insert(runsTable)
+      .values({ organizationId: await devOrganizationId(), startedByUserId: dev!.id, agentId: general.id, input: "x" })
+      .returning();
     const notRunning = await api("POST", `/runs/${run!.id}/messages`, { content: "cambia strada" });
     expect(notRunning.status).toBe(409);
     expect(notRunning.json.error).toContain("non è in corso");
@@ -760,7 +767,7 @@ describe("run", () => {
     const app = await createApp();
     await api("POST", `/apps/${app.id}/tools`, HTTP_TOOL);
     const general = await runnableAgent(app.id);
-    const [run] = await db.insert(runsTable).values({ agentId: general.id, input: "x" }).returning();
+    const [run] = await db.insert(runsTable).values({ organizationId: await devOrganizationId(), agentId: general.id, input: "x" }).returning();
     llmReplies = [rawToolCallReply("delete_item", "{non json"), textReply("Non riesco.")];
     setUserToken(run!.id, USER_TOKEN);
     await startRun(run!.id);
@@ -774,7 +781,7 @@ describe("run", () => {
   it("risposta che non rispetta il contratto (ZodError della risposta) → 500 generico", async () => {
     const app = await createApp();
     const general = await runnableAgent(app.id);
-    const [run] = await db.insert(runsTable).values({ agentId: general.id, input: "x" }).returning();
+    const [run] = await db.insert(runsTable).values({ organizationId: await devOrganizationId(), agentId: general.id, input: "x" }).returning();
     // Riga scritta prima della correzione: args come stringa JSON invece di un oggetto
     await pool.query(
       `insert into run_steps (run_id, position, type, tool_name, args, ok, duration_ms) values ($1, 0, 'tool', 'x', '"grezzo"'::jsonb, false, 0)`,
@@ -798,7 +805,7 @@ describe("run", () => {
       definition: { method: "PATCH", path: "/items/{id}", paramLocations: { id: "path", password: "body" } },
     });
     const general = await runnableAgent(app.id);
-    const [run] = await db.insert(runsTable).values({ agentId: general.id, input: "x" }).returning();
+    const [run] = await db.insert(runsTable).values({ organizationId: await devOrganizationId(), agentId: general.id, input: "x" }).returning();
     llmReplies = [toolCallReply("set_password", { id: "42", password: "segreta-123", ...QUEUE_FIELDS }), textReply("In coda.")];
     setUserToken(run!.id, USER_TOKEN);
     await startRun(run!.id);

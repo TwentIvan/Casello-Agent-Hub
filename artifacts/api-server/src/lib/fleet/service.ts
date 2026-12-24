@@ -1,9 +1,12 @@
 // Vista della flotta degli agenti (issue #117): salute, attività e numeri delle ultime 24 ore per ogni agente, più il
-// riepilogo e la politica di coordinamento. Solo letture, nessun modello. Agenti e run sono condivisi tra gli utenti
-// ammessi; le voci di «Da confermare» contano solo quelle dell'utente (come in lib/live/activity.ts).
+// riepilogo e la politica di coordinamento. Solo letture, nessun modello. Per organizzazione (spec organizzazioni §6.2):
+// gli agenti della sua organizzazione, le sole run e gli inneschi che l'attore vede (membro: i suoi; admin: tutti quelli
+// dell'organizzazione); le voci di «Da confermare» contano solo quelle dell'utente (come in lib/live/activity.ts).
 import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import { agentTriggersTable, agentsTable, appsTable, db, runsTable } from "@workspace/db";
 import { listAgentActivity, type AgentActivityState } from "../live/activity";
+import { scopeFor } from "../org/scope-for";
+import type { OrgActor } from "../org/types";
 import { FLEET_STUCK_MS, FLEET_WINDOW_MS, fleetHealth, successRate, type FleetHealth, type FleetIssue } from "./health";
 import { readFleetPolicy, type FleetPolicy } from "./policy";
 
@@ -64,7 +67,8 @@ function oneLine(text: string): string {
 }
 
 /** Vista completa della flotta, dalla più grave: falliscono, rallentate, sane, spente; poi per nome. */
-export async function getFleet(userId: number, now = new Date()): Promise<FleetView> {
+export async function getFleet(actor: OrgActor, now = new Date()): Promise<FleetView> {
+  const runs = scopeFor(actor, "run");
   const since = new Date(now.getTime() - FLEET_WINDOW_MS);
   const stuckBefore = new Date(now.getTime() - FLEET_STUCK_MS);
 
@@ -81,8 +85,9 @@ export async function getFleet(userId: number, now = new Date()): Promise<FleetV
         aiModelId: agentsTable.aiModelId,
       })
       .from(agentsTable)
-      .innerJoin(appsTable, eq(appsTable.id, agentsTable.appId)),
-    listAgentActivity(userId),
+      .innerJoin(appsTable, eq(appsTable.id, agentsTable.appId))
+      .where(eq(appsTable.organizationId, actor.organizationId)),
+    listAgentActivity(actor),
     db
       .select({
         agentId: runsTable.agentId,
@@ -93,32 +98,33 @@ export async function getFleet(userId: number, now = new Date()): Promise<FleetV
         unpriced: sql<number>`count(*) filter (where ${runsTable.costUsd} is null and coalesce(${runsTable.promptTokens}, 0) + coalesce(${runsTable.completionTokens}, 0) > 0)::int`,
       })
       .from(runsTable)
-      .where(and(inArray(runsTable.status, ["succeeded", "failed", "cancelled"]), gte(runsTable.finishedAt, since)))
+      .where(and(runs, inArray(runsTable.status, ["succeeded", "failed", "cancelled"]), gte(runsTable.finishedAt, since)))
       .groupBy(runsTable.agentId, runsTable.status),
     db
       .select({ agentId: runsTable.agentId, status: runsTable.status, count: sql<number>`count(*)::int` })
       .from(runsTable)
-      .where(inArray(runsTable.status, ["pending", "running"]))
+      .where(and(runs, inArray(runsTable.status, ["pending", "running"])))
       .groupBy(runsTable.agentId, runsTable.status),
     db
       .select({ agentId: runsTable.agentId, count: sql<number>`count(*)::int` })
       .from(runsTable)
-      .where(and(eq(runsTable.status, "running"), sql`${runsTable.createdAt} < ${stuckBefore}`))
+      .where(and(runs, eq(runsTable.status, "running"), sql`${runsTable.createdAt} < ${stuckBefore}`))
       .groupBy(runsTable.agentId),
     db
       .select({ agentId: agentTriggersTable.agentId, count: sql<number>`count(*)::int` })
       .from(agentTriggersTable)
-      .where(eq(agentTriggersTable.status, "error"))
+      .where(and(scopeFor(actor, "trigger"), eq(agentTriggersTable.status, "error")))
       .groupBy(agentTriggersTable.agentId),
     db
       .select({ agentId: runsTable.agentId, last: sql<Date | null>`max(${runsTable.createdAt})` })
       .from(runsTable)
+      .where(runs)
       .groupBy(runsTable.agentId),
     // Ultimo errore per agente nella finestra: distinct on, una riga per agente
     db.execute<{ agent_id: number; error_message: string }>(sql`
       select distinct on (agent_id) agent_id, error_message
         from runs
-       where status = 'failed' and finished_at >= ${since} and error_message is not null
+       where status = 'failed' and finished_at >= ${since} and error_message is not null and ${runs}
        order by agent_id, finished_at desc, id desc`),
   ]);
 

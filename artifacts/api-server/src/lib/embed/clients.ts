@@ -1,10 +1,10 @@
 import { db, oauthClientsTable } from "@workspace/db";
-import { embedHostApp } from "./host-app";
+import { anyAppWithOrigin } from "./host-app";
 import { embedAllowedOrigins, embedCallbackUri, embedClientId } from "./origins";
 
-/** Nome da mostrare per un'origine: l'App ospite se esiste, altrimenti l'host. */
+/** Nome da mostrare per un'origine: la prima App con quell'origine se esiste (solo un nome), altrimenti l'host. */
 export async function embedAppName(origin: string): Promise<string> {
-  return (await embedHostApp(origin))?.name ?? new URL(origin).host;
+  return (await anyAppWithOrigin(origin))?.name ?? new URL(origin).host;
 }
 
 /** Una riga `oauth_clients` di tipo `embed` per ogni origine ammessa (upsert: nome e indirizzo di ritorno si riallineano). */

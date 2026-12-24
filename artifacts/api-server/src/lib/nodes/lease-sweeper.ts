@@ -19,6 +19,7 @@ import { purgeNodeDiagnostics } from "./node-admin";
 import { purgeNodePairings } from "./pairing";
 import { nodeSupportsGit, NODE_GIT_MIN_VERSION } from "./git-version";
 import { blockCappedTask, hasSkills, roleNodeSkills } from "./protocol";
+import { membership } from "../org/membership";
 
 export const SWEEP_INTERVAL_MS = 60_000;
 /** Attesa oltre la quale un compito senza nodo adatto si segnala. */
@@ -97,19 +98,25 @@ export async function notifyNodelessTasks(now: Date = new Date()): Promise<numbe
       ),
     );
 
-  const liveByUser = new Map<number, { skills: string[]; version: string | null }[]>();
+  const liveByUser = new Map<string, { skills: string[]; version: string | null }[]>();
   let notified = 0;
   for (const { task, instance } of waiting) {
     try {
       const userId = instance.activatedBy!;
-      let live = liveByUser.get(userId);
+      // I nodi di chi guida valgono solo finché è membro dell'organizzazione della squadra (spec organizzazioni §6.3)
+      const liveKey = `${userId}:${instance.organizationId ?? 0}`;
+      let live = liveByUser.get(liveKey);
+      if (!live && (instance.organizationId === null || (await membership(userId, instance.organizationId)) === null)) {
+        live = [];
+        liveByUser.set(liveKey, live);
+      }
       if (!live) {
         const rows = await db
           .select({ skills: nodesTable.skills, version: nodesTable.version })
           .from(nodesTable)
           .where(and(eq(nodesTable.userId, userId), eq(nodesTable.status, "active"), gte(nodesTable.lastSeenAt, new Date(now.getTime() - NODE_ONLINE_WINDOW_MS))));
         live = rows;
-        liveByUser.set(userId, live);
+        liveByUser.set(liveKey, live);
       }
       const role = InstanceRoleSchema.array().parse(instance.roles).find((r) => r.key === task.roleKey);
       const required = role ? await roleNodeSkills(instance.id, role) : [];

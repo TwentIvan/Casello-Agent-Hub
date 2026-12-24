@@ -39,7 +39,7 @@ function queuedInfo(step: StepView): { numero: number | null; sintesi: string | 
 
 /** Collegamento alla voce della coda con il suo stato attuale (riletto a ogni apertura della pagina). */
 function QueuedLink({ numero }: { numero: number }) {
-  const action = useGetPendingAction(numero, { query: { queryKey: getGetPendingActionQueryKey(numero) } });
+  const action = useGetPendingAction(numero, undefined, { query: { queryKey: getGetPendingActionQueryKey(numero) } });
   return (
     <span className="flex flex-wrap items-center gap-2">
       <Link href="/pending-actions" className="font-medium hover:underline">

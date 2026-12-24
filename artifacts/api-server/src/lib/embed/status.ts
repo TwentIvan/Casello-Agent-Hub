@@ -11,10 +11,11 @@ import {
   runsTable,
   type App,
 } from "@workspace/db";
-import { and, count, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { resolveBotNames, type BotNames } from "../apps/bot-names";
-import { DEFAULT_HOST_APP_SLUG } from "./host-app";
-import { resolveLeadChat } from "../lead-chat/service";
+import { appCondition as leadConversationsOfApp, resolveLeadChat } from "../lead-chat/service";
+import { scopeFor } from "../org/scope-for";
+import type { OrgActor } from "../org/types";
 
 export const PAGE_SEEN_WRITE_MS = 60_000;
 export const PAGE_SEEN_MAX = 50;
@@ -53,21 +54,22 @@ export async function recordPageSeen(appId: number, page: string, now: number = 
   lastSeenWrite.set(appId, now);
 }
 
-/** Segnalazioni dell'App nuove o da vagliare (stati `received` e `triage`). */
-async function bugsToTriage(appId: number): Promise<number> {
+/**
+ * Segnalazioni dell'App nuove o da vagliare (stati `received` e `triage`) che l'attore vede: l'admin tutte, un membro solo
+ * quelle delle App di cui guida la squadra designata per i bug (stessa regola di `can()` sui bug_report).
+ */
+async function bugsToTriage(actor: OrgActor, appId: number): Promise<number> {
   const [row] = await db
     .select({ n: count() })
     .from(bugReportsTable)
-    .where(and(eq(bugReportsTable.appId, appId), inArray(bugReportsTable.status, ["received", "triage"])));
+    .where(and(scopeFor(actor, "bug_report"), eq(bugReportsTable.appId, appId), inArray(bugReportsTable.status, ["received", "triage"])));
   return row?.n ?? 0;
 }
 
 /** C'è una run del Responsabile `pending` o `running` legata a un messaggio di una conversazione dell'utente su quell'App. */
 async function leadIsWorking(userId: number, app: App): Promise<boolean> {
-  const onApp =
-    app.slug === DEFAULT_HOST_APP_SLUG
-      ? or(eq(leadConversationsTable.appId, app.id), isNull(leadConversationsTable.appId))
-      : eq(leadConversationsTable.appId, app.id);
+  // Anche le conversazioni senza App (nate prima della colonna) del Responsabile di questa App, mai uno slug di tutto Botcave
+  const onApp = leadConversationsOfApp(app.id);
   const [row] = await db
     .select({ n: count() })
     .from(leadMessagesTable)
@@ -77,12 +79,20 @@ async function leadIsWorking(userId: number, app: App): Promise<boolean> {
   return (row?.n ?? 0) > 0;
 }
 
-export async function embedStatus(userId: number, app: App, page: string): Promise<EmbedStatus> {
+export async function embedStatus(actor: OrgActor, app: App, page: string): Promise<EmbedStatus> {
+  const userId = actor.userId;
   const [pendingRow] = await db
     .select({ n: count() })
     .from(pendingActionsTable)
-    .where(and(eq(pendingActionsTable.userId, userId), eq(pendingActionsTable.status, "pending")));
-  const [bugs, lead, leadWorking] = await Promise.all([bugsToTriage(app.id), resolveLeadChat(userId, app.id), leadIsWorking(userId, app)]);
+    // Le voci dell'utente nell'organizzazione dell'App ospite (quella della richiesta)
+    .where(
+      and(
+        eq(pendingActionsTable.userId, userId),
+        app.organizationId === null ? sql`false` : eq(pendingActionsTable.organizationId, app.organizationId),
+        eq(pendingActionsTable.status, "pending"),
+      ),
+    );
+  const [bugs, lead, leadWorking] = await Promise.all([bugsToTriage(actor, app.id), resolveLeadChat(userId, app.id), leadIsWorking(userId, app)]);
   return {
     pending: pendingRow?.n ?? 0,
     bugs,

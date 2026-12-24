@@ -3477,5 +3477,58 @@
         "id": "path"
       }
     }
+  },
+  {
+    "name": "propose_catalog_change",
+    "description": "Propone agli admin dell'organizzazione una modifica di App, agenti, tool, skill o modelli di squadra (con il token di Botcave le scritture dirette sui cataloghi rispondono 403): la richiesta che faresti, metodo, percorso rispetto a /api e corpo, più una sintesi. Diventa una voce in «Da confermare» per ogni admin; indirizzi, autenticazione, segreti ed eliminazioni non si propongono.",
+    "kind": "http",
+    "identity": "service",
+    "level": "L1",
+    "status": "active",
+    "paramsSchema": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "enum": [
+            "POST",
+            "PUT",
+            "PATCH"
+          ],
+          "description": "Metodo della route di catalogo"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Percorso rispetto a /api, es. /agents/12 o /skills/revisore"
+        },
+        "body": {
+          "type": "object",
+          "description": "Corpo che la route riceverebbe"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Sintesi per gli admin, su una riga"
+        }
+      },
+      "required": [
+        "method",
+        "path",
+        "summary"
+      ]
+    },
+    "definition": {
+      "method": "POST",
+      "path": "/api/catalog-proposals",
+      "paramLocations": {
+        "method": "body",
+        "path": "body",
+        "body": "body",
+        "summary": "body"
+      }
+    }
   }
 ]

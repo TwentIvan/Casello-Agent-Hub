@@ -19,6 +19,7 @@ import { encryptSecret } from "../lib/secrets";
 import { ensureProviderRegistry } from "../lib/catalog/provider-registry";
 import { CHAT_ATTACHMENT_MESSAGES } from "../lib/chat-attachments/support";
 import { allowTestLoopback, startFakeProvider, type FakeProvider } from "../../test/fake-provider";
+import { devOrganizationId } from "../../test/org-fixtures";
 
 // Allegati delle chat (issue #120) sulla chat del piano, con un'app Express vera (AUTH_DISABLED: l'utente è
 // dev@localhost) e il finto provider dietro il modello della conversazione. Le altre due chat usano lo stesso modulo.
@@ -117,7 +118,7 @@ beforeEach(async () => {
   await pool.query("TRUNCATE apps, ai_accounts, users, models RESTART IDENTITY CASCADE");
   const [user] = await db.insert(usersTable).values({ email: "dev@localhost" }).returning();
   userId = user!.id;
-  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example" }).returning();
+  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example", organizationId: await devOrganizationId() }).returning();
   appId = app!.id;
   await db.insert(analysesTable).values({ appId, model: "m", sources: { code: "none", openapi: false, description: true }, maxTokens: 1000, status: "completed" });
   const [account] = await db

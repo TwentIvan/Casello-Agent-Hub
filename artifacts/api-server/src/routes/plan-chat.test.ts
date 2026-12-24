@@ -19,6 +19,7 @@ import {
 import { encryptSecret } from "../lib/secrets";
 import { beginTurnProgress, endTurnProgress, startStep } from "../lib/turn-progress/progress";
 import { allowTestLoopback, startFakeProvider, type FakeProvider } from "../../test/fake-provider";
+import { devOrganizationId } from "../../test/org-fixtures";
 
 // Route della chat del piano su un'app Express vera (porta 0), senza login (AUTH_DISABLED=true: l'utente
 // è dev@localhost) e con un finto provider AI dietro il modello della conversazione. I test che avviano un
@@ -121,7 +122,7 @@ beforeEach(async () => {
   await pool.query("TRUNCATE apps, ai_accounts, users RESTART IDENTITY CASCADE");
   const [user] = await db.insert(usersTable).values({ email: "dev@localhost" }).returning();
   userId = user!.id;
-  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example" }).returning();
+  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example", organizationId: await devOrganizationId() }).returning();
   appId = app!.id;
   analysisId = (await newAnalysis()).id;
   const [account] = await db
@@ -180,7 +181,7 @@ describe("route della chat del piano", () => {
   });
 
   it("analisi di un'altra app o app inesistente → 404", async () => {
-    const [other] = await db.insert(appsTable).values({ name: "Altra", slug: "altra", baseUrl: "https://altra.example" }).returning();
+    const [other] = await db.insert(appsTable).values({ name: "Altra", slug: "altra", baseUrl: "https://altra.example", organizationId: await devOrganizationId() }).returning();
     const foreign = await newAnalysis("completed", other!.id);
     expect((await api("POST", `/apps/${appId}/plan-conversations`, { aiModelId: modelId, analysisId: foreign.id })).status).toBe(404);
     expect((await api("POST", `/apps/99999/plan-conversations`, { aiModelId: modelId })).status).toBe(404);

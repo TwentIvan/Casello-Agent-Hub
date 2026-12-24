@@ -35,6 +35,7 @@ import { activateInstance } from "../teams/turn-runner";
 import { setCentralinoModel } from "../ai/default-model";
 import { actionDecideRateLimit, consumeActionDecision, consumeTeamMessage, teamMessageRateLimit } from "../../middlewares/rate-limit";
 import { mcpRouter } from "./server";
+import { addMember, createOrg } from "../../../test/org-fixtures";
 
 // Strumenti del centralino su /mcp: dati solo dell'utente del token, coda delle conferme, messaggi al capo.
 
@@ -53,6 +54,7 @@ let otherToken: string;
 let mcpOnlyToken: string;
 let modelId: number;
 let appId: number;
+let orgId: number;
 let tool: CatalogTool;
 
 async function connect(bearer: string): Promise<Client> {
@@ -120,6 +122,10 @@ beforeEach(async () => {
   const [o] = await db.insert(usersTable).values({ email: "altro@example.com" }).returning();
   userId = u!.id;
   otherId = o!.id;
+  // Due membri (non admin) della stessa organizzazione: ognuno vede solo le squadre che guida
+  orgId = await createOrg();
+  await addMember(orgId, userId, "member");
+  await addMember(orgId, otherId, "member");
   // Il limite dei messaggi al capo è per utente in memoria: ogni test ha utenti nuovi (nessun RESTART IDENTITY)
   // Decidere la coda dal centralino vuole anche l'ambito api:write
   token = (await createApiToken(userId, "Mac", 30, ["mcp", "api:write"])).token;
@@ -128,7 +134,7 @@ beforeEach(async () => {
   modelId = await accountModel(userId, "A");
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example", mcpUrl: mcpApp.url, serviceAuth: { header: "X-Key", scheme: null }, serviceSecretEnc: encryptSecret("seg") })
+    .values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example", organizationId: orgId, mcpUrl: mcpApp.url, serviceAuth: { header: "X-Key", scheme: null }, serviceSecretEnc: encryptSecret("seg") })
     .returning();
   appId = app!.id;
   const [row] = await db

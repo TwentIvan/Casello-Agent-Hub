@@ -5,6 +5,7 @@ import { usersTable } from "./users";
 import { teamTemplatesTable } from "./team-templates";
 import { skillKindEnum } from "./skills";
 import type { RoleLinkData } from "./team-templates";
+import { organizationsTable } from "./organizations";
 
 // Forma del manifesto salvato (`validateRoles` dell'API la verifica con `InstanceRoleSchema` a ogni scrittura
 // e ogni lettura la rilegge con lo stesso schema)
@@ -44,6 +45,13 @@ export const teamInstancesTable = pgTable(
     // Relazioni tra i ruoli: chi può contattare chi durante un compito (frecce del disegno)
     links: jsonb("links").$type<RoleLinkData[]>().notNull().default([]),
     createdBy: integer("created_by").references(() => usersTable.id, { onDelete: "set null" }),
+    // Copia dell'organizzazione dell'App di riferimento, scritta alla creazione
+    organizationId: integer("organization_id").references(() => organizationsTable.id, { onDelete: "restrict" }),
+    // Cessione della squadra a un altro utente (proposta in attesa di accettazione)
+    transferToUserId: integer("transfer_to_user_id").references(() => usersTable.id, { onDelete: "set null" }),
+    // Pausa decisa dall'admin o da chi la guida (null = non in pausa): niente turni né compiti nuovi finché non riprende
+    pausedAt: timestamp("paused_at"),
+    pausedBy: integer("paused_by").references(() => usersTable.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
     closedAt: timestamp("closed_at"),
@@ -58,6 +66,7 @@ export const teamInstancesTable = pgTable(
   },
   (table) => [
     index("team_instances_ref_idx").on(table.refAppId, table.refType, table.refId),
+    index("team_instances_organization_idx").on(table.organizationId),
     uniqueIndex("team_instances_bug_team_uidx")
       .on(table.refAppId)
       .where(sql`${table.bugTeam} and ${table.status} <> 'closed'`),

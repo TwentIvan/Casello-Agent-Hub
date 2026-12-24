@@ -4,6 +4,7 @@ import type { ChatCompletionFunctionTool } from "openai/resources/chat/completio
 import type { App } from "@workspace/db";
 import type { ChatToolCall } from "../ai/chat-types";
 import type { Character } from "../memory/types";
+import type { OrgContext } from "../org/context";
 
 export type { Character };
 
@@ -41,6 +42,11 @@ export type HostContext = { app: string; page: string; id?: string; title?: stri
 /** Contesto di un turno passato agli strumenti dell'argomento. */
 export interface TurnContext {
   userId: number;
+  /**
+   * Organizzazione della conversazione con il ruolo dell'utente lì (spec organizzazioni §7): gli strumenti leggono e
+   * propongono solo dentro questa organizzazione.
+   */
+  org: OrgContext;
   conversationId: number;
   /** Messaggio dell'assistente del turno corrente: le schede si legano a questo */
   messageId: number;
@@ -51,14 +57,17 @@ export interface TurnContext {
   proposalsLeft: () => number;
 }
 
-/** Argomento di una conversazione: un oggetto (agente, skill, modello di squadra), un'area o il filo di Alfred. */
+/**
+ * Argomento di una conversazione: un oggetto (agente, skill, modello di squadra), un'area o il filo di Alfred. Ogni metodo
+ * riceve il contesto d'organizzazione della conversazione: oggetti di un'altra organizzazione non esistono (null, 404).
+ */
 export interface SubjectHandler {
   character: Character;
   type: SubjectType;
-  /** Esiste ed è accessibile all'utente? Titolo da mostrare. null → 404 o «argomento eliminato». */
-  resolve(userId: number, subjectId: string | null): Promise<{ title: string } | null>;
+  /** Esiste ed è accessibile all'utente nell'organizzazione? Titolo da mostrare. null → 404 o «argomento eliminato». */
+  resolve(org: OrgContext, subjectId: string | null): Promise<{ title: string } | null>;
   /** Testi di dati per il contesto (ognuno diventa un messaggio `user` etichettato come dato): mai segreti né indirizzi delle app. */
-  context(userId: number, subjectId: string | null, page: PageContext | null): Promise<string[]>;
+  context(org: OrgContext, subjectId: string | null, page: PageContext | null): Promise<string[]>;
   tools: ChatCompletionFunctionTool[];
   /** Restituisce sempre una stringa JSON `{ok: true, result}` o `{ok: false, error}`, mai eccezioni. */
   runTool(call: ChatToolCall, ctx: TurnContext): Promise<string>;
@@ -66,12 +75,12 @@ export interface SubjectHandler {
    * Lettura del codice (solo Lucius): app di partenza degli strumenti del codice (null = va indicata con `app`) e
    * se almeno un'app ha il codice leggibile. Senza questo metodo l'argomento non offre strumenti del codice.
    */
-  codeApp?(userId: number, subjectId: string | null): Promise<{ defaultAppId: number | null; available: boolean }>;
+  codeApp?(org: OrgContext, subjectId: string | null): Promise<{ defaultAppId: number | null; available: boolean }>;
   /**
    * App di partenza di `leggi_architettura` e della sintesi per le best practice (solo Lucius). Senza questo metodo, o con
    * null, `leggi_architettura` vuole `app` e nel contesto non entra nessuna sintesi.
    */
-  architectureApp?(userId: number, subjectId: string | null): Promise<App | null>;
+  architectureApp?(org: OrgContext, subjectId: string | null): Promise<App | null>;
 }
 
 export const CHARACTER_MESSAGE_MAX_CHARS = 8_000;

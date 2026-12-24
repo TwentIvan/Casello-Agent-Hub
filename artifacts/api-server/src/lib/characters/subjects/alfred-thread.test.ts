@@ -22,11 +22,13 @@ import { allowTestLoopback, startFakeProvider } from "../../../../test/fake-prov
 import { enqueueAction } from "../../actions/queue";
 import { queueTestProposal } from "../../../../test/proposal-fixture";
 import { createTurnContext } from "../proposals";
-import { startCharacterTurn } from "../run-turn";
+import { CHARACTER_CHAT_SPEC, startCharacterTurn } from "../run-turn";
+import { drainQueued, queueChatMessage } from "../../chat-turns/control";
 import { CHARACTER_MESSAGES, type TurnContext } from "../types";
 import { findSubject } from "../registry";
 import { ALFRED_THREAD_TOOLS, getAlfredThread, restartAlfredThread } from "./alfred-thread";
 import "./index";
+import { addMember, createOrg } from "../../../../test/org-fixtures";
 
 // Il turno del capo non serve: si verifica solo l'accodamento del messaggio
 vi.mock("../../teams/turn-runner", async (importOriginal) => ({
@@ -37,7 +39,7 @@ vi.mock("../../teams/turn-runner", async (importOriginal) => ({
 // Nei test la richiesta al Responsabile non attende l'esito (25 s)
 vi.mock("../../product-leads", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../product-leads")>();
-  return { ...actual, askProductLead: (u: number, a: Parameters<typeof actual.askProductLead>[1], o?: object) => actual.askProductLead(u, a, { ...o, waitMs: 0 }) };
+  return { ...actual, askProductLead: (u: Parameters<typeof actual.askProductLead>[0], a: Parameters<typeof actual.askProductLead>[1], o?: object) => actual.askProductLead(u, a, { ...o, waitMs: 0 }) };
 });
 
 const saved = process.env["CASELLO_SECRET_KEY"];
@@ -46,22 +48,26 @@ process.env["CASELLO_SECRET_KEY"] = "a".repeat(64);
 let userId: number;
 let otherId: number;
 let appId: number;
+let orgId: number;
 let modelId: number;
 
 const handler = () => findSubject("alfred_thread")!;
 const call = (ctx: TurnContext, name: string, args: unknown) => handler().runTool({ id: "c", name, arguments: JSON.stringify(args) }, ctx).then((s) => JSON.parse(s));
 
+/** Contesto d'organizzazione del filo (membro di orgId). */
+const org = (uid = userId) => ({ organizationId: orgId, userId: uid, role: "member" as const });
+
 async function newCtx(uid = userId, page?: TurnContext["page"]): Promise<TurnContext> {
-  const conv = await getAlfredThread(uid);
+  const conv = await getAlfredThread(uid, orgId);
   const { characterMessagesTable } = await import("@workspace/db");
   const [m] = await db.insert(characterMessagesTable).values({ conversationId: conv.id, role: "assistant", content: "" }).returning();
-  return createTurnContext({ userId: uid, conversationId: conv.id, messageId: m!.id, subjectId: null, ...(page ? { page } : {}) });
+  return createTurnContext({ userId: uid, org: org(uid), conversationId: conv.id, messageId: m!.id, subjectId: null, ...(page ? { page } : {}) });
 }
 
 async function makeTeam(name: string, owner: number) {
   const [t] = await db
     .insert(teamInstancesTable)
-    .values({ name, refAppId: appId, refType: "wi", refId: "1", refTitle: "Lavoro", status: "active", activatedBy: owner })
+    .values({ name, refAppId: appId, refType: "wi", refId: "1", refTitle: "Lavoro", status: "active", activatedBy: owner, organizationId: orgId })
     .returning();
   return t!;
 }
@@ -72,7 +78,11 @@ beforeEach(async () => {
   const [b] = await db.insert(usersTable).values({ email: "b@x.it", name: "B" }).returning();
   userId = a!.id;
   otherId = b!.id;
-  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example" }).returning();
+  // Due membri (non admin) della stessa organizzazione: ognuno vede solo le squadre che guida
+  orgId = await createOrg();
+  await addMember(orgId, userId, "member");
+  await addMember(orgId, otherId, "member");
+  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example", organizationId: orgId }).returning();
   appId = app!.id;
   const [acc] = await db.insert(aiAccountsTable).values({ userId, name: "Acc", provider: "custom", baseUrl: "http://x.example", apiKeyEnc: "x", status: "ok" }).returning();
   const [model] = await db.insert(aiModelsTable).values({ accountId: acc!.id, modelId: "m", displayName: "M" }).returning();
@@ -88,21 +98,59 @@ afterAll(async () => {
 
 describe("filo di Alfred", () => {
   it("alfred_thread_get_or_create: lo crea con il modello di Alfred e lo riusa", async () => {
-    const first = await getAlfredThread(userId);
+    const first = await getAlfredThread(userId, orgId);
     expect(first).toMatchObject({ character: "alfred", subjectType: "alfred_thread", subjectId: null, aiModelId: modelId, archivedAt: null });
-    expect((await getAlfredThread(userId)).id).toBe(first.id);
+    expect((await getAlfredThread(userId, orgId)).id).toBe(first.id);
   });
 
   it("alfred_thread_concurrent_get: due richieste insieme, stesso filo", async () => {
-    const [a, b] = await Promise.all([getAlfredThread(userId), getAlfredThread(userId)]);
+    const [a, b] = await Promise.all([getAlfredThread(userId, orgId), getAlfredThread(userId, orgId)]);
     expect(a.id).toBe(b.id);
     const rows = await db.select().from(characterConversationsTable).where(eq(characterConversationsTable.userId, userId));
     expect(rows).toHaveLength(1);
   });
 
+  it("organizzazione del filo: leggerlo o ricominciarlo da un'altra non la cambia; la prende il messaggio, anche dalla coda", async () => {
+    const orgB = await createOrg();
+    await addMember(orgB, userId, "member");
+    const first = await getAlfredThread(userId, orgId);
+    expect(first.organizationId).toBe(orgId);
+    // GET del filo da B: stesso filo, organizzazione salvata invariata
+    const read = await getAlfredThread(userId, orgB);
+    expect(read.id).toBe(first.id);
+    expect(read.organizationId).toBe(orgId);
+    // «Ricomincia» da B: il filo nuovo resta nell'organizzazione di quello archiviato
+    const fresh = await restartAlfredThread(userId, orgB);
+    expect(fresh.organizationId).toBe(orgId);
+
+    // Un messaggio messo in coda da B parte con B
+    const fake = await startFakeProvider({ apiKey: "sk-Q" });
+    const restore = allowTestLoopback();
+    try {
+      const [acc] = await db.insert(aiAccountsTable).values({ userId, name: "Q", provider: "custom", baseUrl: fake.baseUrl, allowPrivateNetwork: true, apiKeyEnc: encryptSecret("sk-Q"), status: "ok" }).returning();
+      const [m] = await db.insert(aiModelsTable).values({ accountId: acc!.id, modelId: "fake-model", displayName: "Q" }).returning();
+      await db.update(characterConversationsTable).set({ aiModelId: m!.id, turnStatus: "running" }).where(eq(characterConversationsTable.id, fresh.id));
+      await queueChatMessage(CHARACTER_CHAT_SPEC, fresh.id, "dopo", null, orgB);
+      // Intanto una lettura da A non cambia nulla
+      expect((await getAlfredThread(userId, orgId)).organizationId).toBe(orgId);
+      await db.update(characterConversationsTable).set({ turnStatus: "idle" }).where(eq(characterConversationsTable.id, fresh.id));
+      await drainQueued(CHARACTER_CHAT_SPEC, fresh.id);
+      const [after] = await db.select().from(characterConversationsTable).where(eq(characterConversationsTable.id, fresh.id));
+      expect(after!.organizationId).toBe(orgB);
+      for (let i = 0; i < 200; i++) {
+        const [c] = await db.select().from(characterConversationsTable).where(eq(characterConversationsTable.id, fresh.id));
+        if (c!.turnStatus === "idle") break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    } finally {
+      restore();
+      await fake.close();
+    }
+  });
+
   it("restart_archives_old: archivia il filo aperto e ne apre uno nuovo; l'archiviato è in sola lettura", async () => {
-    const old = await getAlfredThread(userId);
-    const fresh = await restartAlfredThread(userId);
+    const old = await getAlfredThread(userId, orgId);
+    const fresh = await restartAlfredThread(userId, orgId);
     expect(fresh.id).not.toBe(old.id);
     expect(fresh.archivedAt).toBeNull();
     const [archived] = await db.select().from(characterConversationsTable).where(eq(characterConversationsTable.id, old.id));
@@ -114,8 +162,8 @@ describe("filo di Alfred", () => {
     const team = await makeTeam("Alfa", userId);
     await makeTeam("Beta", userId);
     await makeTeam("Altrui", otherId);
-    await db.insert(pendingActionsTable).values({ userId, number: 1, kind: "plan", teamInstanceId: team.id, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "Piano" });
-    const [text] = await handler().context(userId, null, { page: "team", id: String(team.id) });
+    await db.insert(pendingActionsTable).values({ userId, number: 1, kind: "plan", organizationId: orgId, teamInstanceId: team.id, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "Piano" });
+    const [text] = await handler().context(org(userId), null, { page: "team", id: String(team.id) });
     expect(text).toContain("Squadre attive: 2.");
     expect(text).toContain(`#${team.id} Alfa`);
     expect(text).toContain("Beta");
@@ -123,7 +171,7 @@ describe("filo di Alfred", () => {
     expect(text).toContain("Voci da confermare: 1.");
     expect(text).toContain("Eventi non letti nel bollettino: 0.");
     expect(text).toContain("Pagina: squadra Alfa");
-    const [noPage] = await handler().context(userId, null, null);
+    const [noPage] = await handler().context(org(userId), null, null);
     expect(noPage).not.toContain("Pagina:");
   });
 
@@ -135,7 +183,7 @@ describe("filo di Alfred", () => {
       const [m] = await db.insert(aiModelsTable).values({ accountId: acc!.id, modelId: "fake-model", displayName: "F" }).returning();
       await db.update(usersTable).set({ centralinoAiModelId: m!.id }).where(eq(usersTable.id, userId));
       for (let i = 1; i <= 6; i++) await makeTeam(`Squadra${i}`, userId);
-      const [text] = await handler().context(userId, null, null);
+      const [text] = await handler().context(org(userId), null, null);
       for (let i = 1; i <= 6; i++) expect(text).toContain(`Squadra${i} · Lavoro`);
       expect(text).toContain("Squadre attive: 6.");
       expect(fake.requests).toHaveLength(0);
@@ -166,10 +214,10 @@ describe("filo di Alfred", () => {
 
   it("leggi_run_own_only: solo le run dell'utente", async () => {
     const [agent] = await db.insert(agentsTable).values({ appId, name: "Gen", role: "general" }).returning();
-    const [mine] = await db.insert(runsTable).values({ agentId: agent!.id, aiModelId: modelId, status: "failed", input: "SEGRETO-INPUT", errorMessage: "Errore durante l'esecuzione: boom", durationMs: 1200 }).returning();
+    const [mine] = await db.insert(runsTable).values({ agentId: agent!.id, aiModelId: modelId, status: "failed", input: "SEGRETO-INPUT", errorMessage: "Errore durante l'esecuzione: boom", durationMs: 1200, organizationId: orgId }).returning();
     const [otherAcc] = await db.insert(aiAccountsTable).values({ userId: otherId, name: "B", provider: "custom", baseUrl: "http://y.example", apiKeyEnc: "x", status: "ok" }).returning();
     const [otherModel] = await db.insert(aiModelsTable).values({ accountId: otherAcc!.id, modelId: "m2", displayName: "M2" }).returning();
-    const [theirs] = await db.insert(runsTable).values({ agentId: agent!.id, aiModelId: otherModel!.id, status: "succeeded", output: "ok" }).returning();
+    const [theirs] = await db.insert(runsTable).values({ agentId: agent!.id, aiModelId: otherModel!.id, status: "succeeded", output: "ok", organizationId: orgId }).returning();
     const ctx = await newCtx();
     const own = await call(ctx, "leggi_run", { id: mine!.id });
     expect(own).toMatchObject({ ok: true, result: { id: mine!.id, status: "failed", error: "Errore durante l'esecuzione: boom", durationMs: 1200 } });
@@ -180,7 +228,7 @@ describe("filo di Alfred", () => {
   });
 
   it("chiedi_al_responsabile: senza app usa quella della pagina ospite; app troppo lunga → argomenti non validi", async () => {
-    const [hub] = await db.insert(appsTable).values({ name: "Hub", slug: "hubup", baseUrl: "http://hub.example" }).returning();
+    const [hub] = await db.insert(appsTable).values({ name: "Hub", slug: "hubup", baseUrl: "http://hub.example", organizationId: orgId }).returning();
     const [lead] = await db.insert(agentsTable).values({ appId: hub!.id, name: "Resp", role: "general", status: "active", aiModelId: modelId }).returning();
     const ctx = await newCtx(userId, { page: "host", host: { app: "hubup", page: "x" } });
     const out = await call(ctx, "chiedi_al_responsabile", { richiesta: "Fai il punto" });
@@ -191,7 +239,7 @@ describe("filo di Alfred", () => {
   });
 
   it("elenca_app: App con Responsabile dell'utente", async () => {
-    const [hub] = await db.insert(appsTable).values({ name: "Hub", slug: "hubup", baseUrl: "http://hub.example" }).returning();
+    const [hub] = await db.insert(appsTable).values({ name: "Hub", slug: "hubup", baseUrl: "http://hub.example", organizationId: orgId }).returning();
     await db.insert(agentsTable).values({ appId: hub!.id, name: "Resp", role: "general", status: "active", aiModelId: modelId });
     const out = await call(await newCtx(), "elenca_app", {});
     expect(out.result.map((a: { app: string }) => a.app)).toEqual(["hubup"]);
@@ -201,7 +249,7 @@ describe("filo di Alfred", () => {
 describe("proponi_decisione", () => {
   it("proponi_decisione_records_card: scheda con sintesi, payload e hash", async () => {
     const team = await makeTeam("Alfa", userId);
-    await db.insert(pendingActionsTable).values({ userId, number: 7, kind: "plan", teamInstanceId: team.id, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "Piano da approvare" });
+    await db.insert(pendingActionsTable).values({ userId, number: 7, kind: "plan", organizationId: orgId, teamInstanceId: team.id, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "Piano da approvare" });
     const ctx = await newCtx();
     const out = await call(ctx, "proponi_decisione", { numero: 7, decisione: "rifiuta", nota: "Troppo vago" });
     expect(out.ok).toBe(true);
@@ -239,7 +287,7 @@ describe("proponi_decisione", () => {
 
   it("nota_only_with_reject: nota con approva → errore, nessuna scheda", async () => {
     const team = await makeTeam("Alfa", userId);
-    await db.insert(pendingActionsTable).values({ userId, number: 1, kind: "plan", teamInstanceId: team.id, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "S" });
+    await db.insert(pendingActionsTable).values({ userId, number: 1, kind: "plan", organizationId: orgId, teamInstanceId: team.id, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "S" });
     const ctx = await newCtx();
     const out = await call(ctx, "proponi_decisione", { numero: 1, decisione: "approva", nota: "x" });
     expect(out).toEqual({ ok: false, error: "la nota si usa solo con il rifiuto" });
@@ -252,8 +300,9 @@ describe("scrivi_al_capo", () => {
     const ctx = await newCtx();
     // Il contatore è in memoria e per utente: si usa un utente nuovo con la sua squadra
     const [u] = await db.insert(usersTable).values({ email: "c@x.it" }).returning();
+    await addMember(orgId, u!.id, "member");
     const own = await makeTeam("Gamma", u!.id);
-    const ctx2 = createTurnContext({ ...ctx, userId: u!.id });
+    const ctx2 = createTurnContext({ ...ctx, userId: u!.id, org: org(u!.id) });
     for (let i = 0; i < 10; i++) expect(await call(ctx2, "scrivi_al_capo", { id: own.id, testo: `m${i}` })).toEqual({ ok: true, result: { queued: true } });
     expect(await call(ctx2, "scrivi_al_capo", { id: own.id, testo: "undicesimo" })).toEqual({ ok: false, error: "Troppe richieste: riprova tra poco" });
     // Squadra altrui
@@ -299,7 +348,7 @@ describe("proposte multiple nella chat", () => {
     expect(await call(ctx2, "proponi_decisione", { numero: n, decisione: "rifiuta", escludi: ["p2"] })).toEqual({ ok: false, error: "i passi da escludere valgono solo con approva" });
     expect(await call(ctx2, "proponi_decisione", { numero: n, decisione: "approva", escludi: ["p7"] })).toEqual({ ok: false, error: "passi da escludere non validi" });
     expect(await call(ctx2, "proponi_decisione", { numero: n, decisione: "approva", escludi: ["p1", "p2"] })).toEqual({ ok: false, error: "nessun passo da eseguire: rifiuta la proposta" });
-    const [plan] = await db.insert(pendingActionsTable).values({ userId, number: 50, kind: "plan", argsEnc: "x", argsPublic: {}, recipient: "r", summary: "Piano" }).returning();
+    const [plan] = await db.insert(pendingActionsTable).values({ userId, number: 50, kind: "plan", organizationId: orgId, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "Piano" }).returning();
     expect(await call(ctx2, "proponi_decisione", { numero: plan!.number, decisione: "approva", escludi: [1] })).toEqual({ ok: false, error: "passi da escludere non validi" });
     expect(await db.select().from(characterProposalsTable).where(eq(characterProposalsTable.messageId, ctx2.messageId))).toHaveLength(0);
   });

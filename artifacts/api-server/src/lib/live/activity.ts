@@ -3,6 +3,8 @@
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db, pendingActionsTable, runsTable } from "@workspace/db";
+import { scopeFor } from "../org/scope-for";
+import type { OrgActor } from "../org/types";
 
 export type AgentActivityState = "working" | "waiting_user" | "idle";
 
@@ -44,22 +46,25 @@ const emptyCounts = (): Counts => ({
 });
 
 /**
- * Attività degli agenti che non sono fermi, in ordine di id (gli agenti assenti sono fermi). Le run non hanno un
- * proprietario e sono visibili a ogni utente ammesso; le voci in coda contano solo quelle dell'utente.
+ * Attività degli agenti che non sono fermi, in ordine di id (gli agenti assenti sono fermi). Contano solo le run che
+ * l'attore vede (spec organizzazioni §6.2: un membro le sue e quelle dei suoi inneschi, l'admin quelle dell'organizzazione;
+ * le run figlie di una run che vede) e le voci in coda dell'utente nella sua organizzazione.
  */
-export async function listAgentActivity(userId: number): Promise<AgentActivity[]> {
+export async function listAgentActivity(actor: OrgActor): Promise<AgentActivity[]> {
+  const userId = actor.userId;
+  const visibleRuns = scopeFor(actor, "run");
   const child = alias(runsTable, "child");
   const [own, children, actions] = await Promise.all([
     db
       .select({ agentId: runsTable.agentId, status: runsTable.status, count: sql<number>`count(*)::int` })
       .from(runsTable)
-      .where(inArray(runsTable.status, [...ACTIVE_STATUSES]))
+      .where(and(inArray(runsTable.status, [...ACTIVE_STATUSES]), visibleRuns))
       .groupBy(runsTable.agentId, runsTable.status),
     db
       .select({ agentId: runsTable.agentId, count: sql<number>`count(*)::int` })
       .from(child)
       .innerJoin(runsTable, eq(child.parentRunId, runsTable.id))
-      .where(inArray(child.status, [...ACTIVE_STATUSES]))
+      .where(and(inArray(child.status, [...ACTIVE_STATUSES]), visibleRuns))
       .groupBy(runsTable.agentId),
     db
       .select({ agentId: pendingActionsTable.agentId, count: sql<number>`count(*)::int` })
@@ -67,6 +72,7 @@ export async function listAgentActivity(userId: number): Promise<AgentActivity[]
       .where(
         and(
           eq(pendingActionsTable.userId, userId),
+          eq(pendingActionsTable.organizationId, actor.organizationId),
           eq(pendingActionsTable.status, "pending"),
           isNotNull(pendingActionsTable.agentId),
         ),

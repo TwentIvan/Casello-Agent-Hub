@@ -7,6 +7,7 @@ import { db, pool, aiAccountsTable, aiModelsTable, analysesTable, appsTable, git
 import { startFakeGithub, type FakeGithub } from "../../test/fake-github";
 import { allowTestLoopback } from "../../test/fake-provider";
 import { encryptSecret } from "../lib/secrets";
+import { devOrganizationId } from "../../test/org-fixtures";
 
 // Sorgenti GitHub tramite l'App: salvataggio dell'app con `sourceInstallationId` e avvio
 // dell'analisi senza token manuale. File separato da analyses.test.ts perché il rate limit degli
@@ -356,7 +357,7 @@ describe("avvio dell'analisi con l'installazione", () => {
     await addRow(11, otherUserId);
     const [app] = await db
       .insert(appsTable)
-      .values({ name: "Mister", slug: "mister", baseUrl: fakeAppBase, sourceType: "github", sourceRepo: "ivan/mister", sourceInstallationId: 11 })
+      .values({ name: "Mister", slug: "mister", baseUrl: fakeAppBase, sourceType: "github", sourceRepo: "ivan/mister", sourceInstallationId: 11, organizationId: await devOrganizationId() })
       .returning();
     const res = await api("POST", `/apps/${app!.id}/analyses`, { aiModelId: modelId });
     expect(res.status).toBe(403);
@@ -368,7 +369,7 @@ describe("avvio dell'analisi con l'installazione", () => {
     await addRow(11, userId, []);
     const [app] = await db
       .insert(appsTable)
-      .values({ name: "Mister", slug: "mister", baseUrl: fakeAppBase, sourceType: "github", sourceRepo: "ivan/mister", sourceInstallationId: 11 })
+      .values({ name: "Mister", slug: "mister", baseUrl: fakeAppBase, sourceType: "github", sourceRepo: "ivan/mister", sourceInstallationId: 11, organizationId: await devOrganizationId() })
       .returning();
     const res = await api("POST", `/apps/${app!.id}/analyses`, { aiModelId: modelId });
     expect(res.status).toBe(403);

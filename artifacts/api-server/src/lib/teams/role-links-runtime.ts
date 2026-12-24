@@ -6,7 +6,7 @@ import { runAgentLoop } from "../agent-loop";
 import type { ChatToolCall } from "../ai/chat-types";
 import { codeAvailability } from "../code-reader/source-cache";
 import { CODE_TOOLS, CodeToolRunner } from "../code-reader/tools";
-import { cyclePausedForTeam } from "../evolution/cycle-team";
+import { teamPauseMessage } from "./pause";
 import { EVOLUTION_MESSAGES } from "../evolution/messages";
 import { logger } from "../logger";
 import { modelChatDeps, newUsage, usageCost } from "../loop-wiring";
@@ -254,7 +254,8 @@ async function consult(ctx: RoleLinkContext, target: InstanceRole, question: str
   const instance = ctx.instance;
   const [fresh] = await db.select({ status: teamInstancesTable.status }).from(teamInstancesTable).where(eq(teamInstancesTable.id, instance.id)).limit(1);
   if (fresh?.status !== "active") return { ok: false, content: ROLE_LINK_MESSAGES.teamNotActive };
-  if (await cyclePausedForTeam(instance.id)) return { ok: false, content: ROLE_LINK_MESSAGES.cyclePaused };
+  const paused = await teamPauseMessage(instance.id);
+  if (paused) return { ok: false, content: paused };
   const aiModelId = target.aiModelId;
   if (aiModelId === null) return { ok: false, content: ROLE_LINK_MESSAGES.noModel };
   const block = await teamBudgetBlock(instance.id, aiModelId);
@@ -366,7 +367,7 @@ async function codeRunnerFor(instance: TeamInstanceRow, role: InstanceRole): Pro
   const [app] = await db.select().from(appsTable).where(eq(appsTable.id, instance.refAppId)).limit(1);
   if (!app) return null;
   const available = await codeAvailability(instance.activatedBy, app);
-  return available.ok ? new CodeToolRunner(instance.activatedBy, app.id) : null;
+  return available.ok ? new CodeToolRunner(instance.activatedBy, app.id, instance.organizationId) : null;
 }
 
 // ─── Letture per l'attività e per il capo ───────────────────────────────────

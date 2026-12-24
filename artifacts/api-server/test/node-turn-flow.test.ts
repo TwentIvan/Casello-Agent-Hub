@@ -30,6 +30,7 @@ import { encryptSecret } from "../src/lib/secrets";
 import { logger as apiLogger } from "../src/lib/logger";
 import { seedNodeTurnSetup, type NodeTurnSetup } from "./node-turn-fixture";
 import { sweepNodeTurns } from "../src/lib/node-turns/sweeper";
+import { devOrganizationId } from "./org-fixtures";
 
 // Prova di flusso dei turni delegati (spec §11 «Flusso»): API vera in memoria (PGlite) su una porta locale e il ciclo
 // dei turni VERO di casello-nodo, con `claudeBin` = fake-claude.mjs che si collega davvero a /mcp/turn con il client MCP.
@@ -117,7 +118,7 @@ async function seedApp(tools: Partial<InsertAppTool>[], agent: Partial<typeof ag
       slug: "mister",
       baseUrl: "http://mister.example",
       serviceAuth: { header: "authorization", scheme: "Bearer" },
-      serviceSecretEnc: encryptSecret("srv-secret"),
+      serviceSecretEnc: encryptSecret("srv-secret"), organizationId: await devOrganizationId()
     })
     .returning();
   const [ag] = await db

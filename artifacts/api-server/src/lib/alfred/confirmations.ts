@@ -5,6 +5,7 @@ import { CENTRALINO_MESSAGES, CentralinoError, approvePending, needsUserToken, n
 import { PROPOSAL_MESSAGES } from "../actions/proposal";
 import { logger } from "../logger";
 import { AlfredError } from "./gemini";
+import type { OrgActor } from "../org/types";
 
 // Conferma a doppio passo (spec §4): `prepareDecision` non decide nulla e consegna un codice di 6 cifre valido 60 s,
 // `confirmDecision` lo consuma una volta sola e solo allora approva o rifiuta. Del codice si salva solo l'hash SHA-256.
@@ -77,10 +78,11 @@ export interface PreparedDecision {
 }
 
 export async function prepareDecision(
-  userId: number,
+  actor: OrgActor,
   sessionId: number,
   input: { numero: number; decisione: "approva" | "rifiuta"; nota?: string | undefined; escludi?: readonly unknown[] | undefined },
 ): Promise<PreparedDecision> {
+  const userId = actor.userId;
   const note = input.nota?.trim() ? input.nota.trim() : null;
 
   // Ogni preparazione, anche se fallisce, chiude le conferme aperte: un codice vecchio non vale dopo un nuovo «sì»
@@ -102,7 +104,14 @@ export async function prepareDecision(
     .from(pendingActionsTable)
     .leftJoin(appToolsTable, eq(appToolsTable.id, pendingActionsTable.toolId))
     .leftJoin(teamInstancesTable, eq(teamInstancesTable.id, pendingActionsTable.teamInstanceId))
-    .where(and(eq(pendingActionsTable.userId, userId), eq(pendingActionsTable.number, input.numero)))
+    // Solo le voci dell'organizzazione della sessione: il numero è per utente, non per organizzazione
+    .where(
+      and(
+        eq(pendingActionsTable.userId, userId),
+        eq(pendingActionsTable.number, input.numero),
+        eq(pendingActionsTable.organizationId, actor.organizationId),
+      ),
+    )
     .limit(1);
   if (!row) throw new ConfirmationError(CONFIRM_MESSAGES.notPending);
   if (row.status !== "pending") throw new ConfirmationError(CONFIRM_MESSAGES.notPending);
@@ -113,7 +122,7 @@ export async function prepareDecision(
   // Solo per le proposte (o con esclusioni da rifiutare su un'altra voce): nessuna query in più per le altre approvazioni
   const preview =
     input.decisione === "approva" && (row.kind === "proposal" || exclude.length > 0)
-      ? await previewExclusion(userId, input.numero, exclude)
+      ? await previewExclusion(actor, input.numero, exclude)
       : null;
 
   const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
@@ -150,7 +159,8 @@ function savedExclude(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string" && /^p\d{1,2}$/.test(v)) : [];
 }
 
-export async function confirmDecision(userId: number, sessionId: number, code: string) {
+export async function confirmDecision(actor: OrgActor, sessionId: number, code: string) {
+  const userId = actor.userId;
   // Consumo con UPDATE condizionato: due conferme concorrenti con lo stesso codice, una sola riesce
   const [used] = await guardDb(() => db
     .update(alfredConfirmationsTable)
@@ -172,8 +182,8 @@ export async function confirmDecision(userId: number, sessionId: number, code: s
   // Il limite di 20 decisioni/min e il messaggio d'errore stanno nelle funzioni del centralino
   const out =
     used.decision === "approve"
-      ? await approvePending(userId, used.number, undefined, savedExclude(used.excludeSteps), "alfred")
-      : await rejectPending(userId, used.number, used.note ?? undefined, "alfred");
+      ? await approvePending(actor, used.number, undefined, savedExclude(used.excludeSteps), "alfred")
+      : await rejectPending(actor, used.number, used.note ?? undefined, "alfred");
   logger.info({ numero: used.number, esito: out.status }, "decisione via Alfred");
   // Esito breve da leggere ad alta voce; il testo dell'app non entra mai nella risposta
   const esito = out.status === "rejected" ? "rifiutata" : out.status === "failed" ? CONFIRM_MESSAGES.failed : "approvata";

@@ -3,6 +3,7 @@ import {
   agentsTable,
   agentTriggersTable,
   appToolsTable,
+  appsTable,
   triggerSeenItemsTable,
   type Agent,
   type AgentTrigger,
@@ -157,6 +158,10 @@ export async function createTrigger(
     const trigger = await db.transaction(async (tx) => {
       const [locked] = await tx.select({ id: agentsTable.id }).from(agentsTable).where(eq(agentsTable.id, agentId)).for("update");
       if (!locked) throw new AgentGone();
+      // Organizzazione dell'App dell'agente, scritta alla creazione (spec organizzazioni §4.2): senza, l'innesco non lo
+      // vedrebbe nessuno e non si crea
+      const [app] = await tx.select({ organizationId: appsTable.organizationId }).from(appsTable).where(eq(appsTable.id, agent.appId)).limit(1);
+      if (app?.organizationId == null) throw new AgentGone();
       const [{ perAgent }] = await tx
         .select({ perAgent: sql<number>`count(*)::int` })
         .from(agentTriggersTable)
@@ -174,6 +179,7 @@ export async function createTrigger(
           kind: cfg.kind,
           status: "paused",
           createdBy: userId,
+          organizationId: app.organizationId,
           ...configColumns(cfg),
           nextPollAt: cfg.kind === "poll" ? new Date() : cfg.kind === "schedule" ? nextScheduledRun(cfg.cron) : null,
           secretHash: secret?.hash ?? null,

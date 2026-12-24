@@ -12,7 +12,7 @@ import {
   SetAppBootstrapChecklistItemBody,
   CheckAppBootstrapHealthParams,
 } from "@workspace/api-zod";
-import { currentUserId, sessionOnly } from "../lib/auth";
+import { orgActor, currentUserId, sessionOnly } from "../lib/auth";
 import { parseRequest } from "../middlewares/error-handler";
 import { consumeBootstrapHealthCheck } from "../middlewares/rate-limit";
 import { createBootstrap, retryBootstrap } from "../lib/app-bootstrap/service";
@@ -23,6 +23,7 @@ import { MANUAL_ITEM_KEYS, buildChecklist } from "../lib/app-bootstrap/checklist
 import { checkHealth } from "../lib/app-bootstrap/health";
 import { fetchPage, type WebFetcher } from "../lib/web-reader/fetch-page";
 
+import { guarded as orgGuard, guardedOrg } from "../lib/org/route-guards";
 const router: IRouter = Router();
 
 async function view(row: AppBootstrap) {
@@ -62,9 +63,10 @@ router.get("/app-bootstraps/config", (_req, res) => {
   res.json(GetAppBootstrapConfigResponse.parse({ templateRepo: appTemplateRepo(), baseDomain: appBaseDomain() }));
 });
 
-router.post("/app-bootstraps", sessionOnly, async (req, res) => {
+// Una nuova App con il suo dominio: indirizzi e segreti, solo l'admin dalla console (nasce nell'organizzazione attiva)
+router.post("/app-bootstraps", sessionOnly, guardedOrg("app", "edit_secrets"), async (req, res) => {
   const body = parseRequest(CreateAppBootstrapBody, req.body);
-  const out = await createBootstrap(currentUserId(req), body);
+  const out = await createBootstrap(currentUserId(req), body, orgActor(req).organizationId);
   if (!out.ok) {
     res.status(out.status).json({ error: out.message });
     return;
@@ -82,7 +84,7 @@ router.get("/app-bootstraps/:id", async (req, res) => {
   res.json(await view(row));
 });
 
-router.get("/apps/:id/bootstrap", async (req, res) => {
+router.get("/apps/:id/bootstrap", orgGuard("app", "view"), async (req, res) => {
   const { id } = parseRequest(GetAppBootstrapForAppParams, req.params);
   const [row] = await db
     .select()

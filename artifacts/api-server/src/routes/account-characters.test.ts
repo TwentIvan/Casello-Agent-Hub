@@ -12,6 +12,7 @@ import {
   usersTable,
 } from "@workspace/db";
 import { encryptSecret } from "../lib/secrets";
+import { asMember } from "../../test/org-fixtures";
 
 // Modelli e tetti dei personaggi, sull'app completa senza login (AUTH_DISABLED=true: l'utente corrente è dev@localhost). Account e
 // modelli si inseriscono a mano; nessuna chiamata ai provider (indirizzi https finti, mai contattati).
@@ -154,7 +155,7 @@ describe("modelli e tetti dei personaggi", () => {
     try {
       process.env["ALLOWED_EMAILS"] = "token@example.com";
       const [user] = await db.insert(usersTable).values({ email: "token@example.com", name: "Token" }).returning();
-      const { token } = await createApiToken(user!.id, "Script", 30, ["api:read", "api:write"]);
+      const { token } = await createApiToken(await asMember(user!.id), "Script", 30, ["api:read", "api:write"]);
       const put = await api("PUT", "/account/characters", { alfredChatAiModelId: null, luciusAiModelId: null, alfredMonthlyBudgetUsd: null, luciusMonthlyBudgetUsd: null }, token);
       expect(put.status).toBe(403);
       expect(put.json).toEqual({ error: "operazione disponibile solo con il login" });

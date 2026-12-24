@@ -162,8 +162,10 @@ export async function handleEscalation(run: Run, agent: Agent, args: Record<stri
       agent: lead,
       input: escalationInput({ agentName: agent.name, runId: run.id, input: run.input }, parsed.value),
       parentRunId: run.id,
-      // La run figlia la vede chi vede la madre: chi l'ha avviata o, per una run di un innesco, chi ha creato l'innesco
+      // La run figlia la vede chi vede la madre: chi l'ha avviata (e il token che l'ha avviata: un token `runs` legge solo le
+      // run che ha avviato) o, per una run di un innesco, chi ha creato l'innesco
       startedByUserId: run.startedByUserId ?? (await triggerCreator(run.triggerId)),
+      startedByTokenId: run.startedByTokenId,
     });
     if (!created.ok) return fail(ESCALATION_MESSAGES.queueFull);
     return { ok: true, content: JSON.stringify({ ok: true, runId: created.run.id }) };

@@ -28,6 +28,7 @@ import { errorHandler } from "../middlewares/error-handler";
 import { enqueueBugItem, enqueuePlanItem } from "../lib/actions/queue";
 import { publishRunChange } from "../lib/live/events";
 import { createApiToken } from "../lib/api-tokens";
+import { handleEscalation } from "../lib/escalation";
 
 // Run, coda «Da confermare», inneschi, token `runs`, aggiornamenti in tempo reale, Oggi, flotta, registro delle azioni,
 // chat con il Responsabile e segnalazioni dei bug per organizzazione (spec organizzazioni §6.2 e §6.5, Task 8). Sessioni
@@ -305,6 +306,30 @@ describe("run per organizzazione", () => {
 });
 
 describe("token runs legato a un'App", () => {
+  it("la run figlia della segnalazione al Responsabile la vede il token che ha avviato la madre, non un altro token", async () => {
+    await makeAgent(appX.id, "Responsabile X", agentX.aiModelId, "general");
+    const { token } = await createApiToken(anna, "Ospite", 30, ["runs"], { organizationId: orgA, appId: appX.id });
+    const { token: otherToken } = await createApiToken(anna, "Altro", 30, ["runs"], { organizationId: orgA, appId: appX.id });
+    const started = await withToken(token, "POST", `/agents/${agentX.id}/runs`, { input: "ciao" });
+    expect(started.status).toBe(202);
+    const [parent] = await db.select().from(runsTable).where(eq(runsTable.id, started.json.id));
+    const escalated = await handleEscalation(parent!, agentX, { richiesta: "Serve il Responsabile" });
+    expect(escalated.ok).toBe(true);
+    const childId = JSON.parse(escalated.content).runId as number;
+    const [child] = await db.select().from(runsTable).where(eq(runsTable.id, childId));
+    expect(child).toMatchObject({ startedByUserId: anna, startedByTokenId: parent!.startedByTokenId, organizationId: orgA });
+
+    const detail = await withToken(token, "GET", `/runs/${parent!.id}`);
+    expect(detail.status).toBe(200);
+    expect(detail.json.childRunIds).toEqual([childId]);
+    expect((await withToken(token, "GET", `/runs/${childId}`)).status).toBe(200);
+    // Un altro token della stessa organizzazione (e dello stesso utente) non apre né la madre né la figlia
+    expect((await withToken(otherToken, "GET", `/runs/${childId}`)).status).toBe(404);
+    expect((await withToken(otherToken, "GET", `/runs/${parent!.id}`)).status).toBe(404);
+    // La sessione dell'utente vede la madre con la figlia
+    expect((await call(anna, "GET", `/runs/${parent!.id}`)).json.childRunIds).toEqual([childId]);
+  });
+
   it("avvia run solo sugli agenti della sua App e legge solo le run che ha avviato", async () => {
     const { token } = await createApiToken(anna, "Ospite", 30, ["runs"], { organizationId: orgA, appId: appX.id });
     const other = await makeRun(agentX.id, orgA, anna);

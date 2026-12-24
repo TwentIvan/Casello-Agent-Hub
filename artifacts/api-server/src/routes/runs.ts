@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Router, type IRouter, type RequestHandler } from "express";
+import { Router, type IRouter, type Request, type RequestHandler } from "express";
 import { eq, and, lt, asc, desc } from "drizzle-orm";
 import { db, runsTable, runStepsTable } from "@workspace/db";
 import {
@@ -41,6 +41,12 @@ const router: IRouter = Router();
 // Visibilità delle run (spec organizzazioni §6.2): `guarded` controlla organizzazione e `can()` (chi l'ha avviata, chi ha
 // creato l'innesco che l'ha avviata, l'admin). Un token d'ambito `runs` legge e guida in più solo le run che ha avviato
 // (spec §6.5): le altre per lui non esistono (404).
+/** Per un token d'ambito `runs` la condizione «run avviate da questo token»; altrimenti nessuna. */
+function runsTokenRunsOnly(req: Request) {
+  const restricted = runsTokenRestriction(req);
+  return restricted === null ? undefined : eq(runsTable.startedByTokenId, restricted.tokenId);
+}
+
 const ownRunOfRunsToken: RequestHandler = async (req, res, next) => {
   try {
     const restricted = runsTokenRestriction(req);
@@ -88,7 +94,8 @@ router.get("/runs/:id", orgGuard("run", "view"), ownRunOfRunsToken, async (req, 
   const children = await db
     .select({ id: runsTable.id })
     .from(runsTable)
-    .where(and(eq(runsTable.parentRunId, id), orgScope(req, "run")))
+    // Le sole figlie che chi chiede può aprire: stessa visibilità del dettaglio (anche per un token `runs`)
+    .where(and(eq(runsTable.parentRunId, id), orgScope(req, "run"), runsTokenRunsOnly(req)))
     .orderBy(asc(runsTable.id));
   const names = await triggerNamesFor([run]);
   const triggerName = run.triggerId !== null ? (names.get(run.triggerId) ?? null) : null;

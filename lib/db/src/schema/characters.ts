@@ -71,6 +71,8 @@ export const characterMessagesTable = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
     // Messaggio in attesa del turno in corso (uno al più per conversazione)
     queuedAt: timestamp("queued_at"),
+    // Solo messaggi dell'utente: organizzazione da cui è stato scritto (il messaggio in coda la porta al suo turno)
+    organizationId: integer("organization_id").references(() => organizationsTable.id, { onDelete: "set null" }),
   },
   (table) => [
     index("character_messages_conversation_idx").on(table.conversationId, table.id),

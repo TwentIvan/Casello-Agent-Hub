@@ -203,12 +203,15 @@ export function buildCharacterMessages(input: CharacterContextInput): ChatComple
  * Salva il messaggio dell'utente (con la pagina da cui scrive) e avvia il turno in background. Un solo turno alla
  * volta per conversazione (`TurnBusyError`). Conversazione inesistente → 404; messaggio vuoto o troppo lungo → 400;
  * argomento che non si risolve più → 409 «argomento eliminato». Il limite per minuto lo applica la route.
+ * `organizationId`: organizzazione da cui l'utente ha scritto il messaggio. Il filo di Alfred la prende (insieme al turno,
+ * prima che parta), le conversazioni su un oggetto restano della loro; null = quella già salvata.
  */
 export async function startCharacterTurn(
   conversationId: number,
   content: string,
   page: PageContext | null,
   attachmentIds: number[] = [],
+  organizationId: number | null = null,
 ): Promise<CharacterMessage> {
   if (content.trim() === "") throw new CharacterError(400, CHARACTER_MESSAGES.empty);
   if (content.length > CHARACTER_MESSAGE_MAX_CHARS) throw new CharacterError(400, CHARACTER_MESSAGES.tooLong);
@@ -222,9 +225,10 @@ export async function startCharacterTurn(
     throw new CharacterError(409, CHARACTER_MESSAGES.subjectGone);
   }
 
+  const stamp = found.subjectType === "alfred_thread" && organizationId !== null ? { organizationId } : {};
   const [conv] = await db
     .update(characterConversationsTable)
-    .set({ turnStatus: "running", updatedAt: new Date() })
+    .set({ turnStatus: "running", updatedAt: new Date(), ...stamp })
     .where(and(eq(characterConversationsTable.id, conversationId), eq(characterConversationsTable.turnStatus, "idle")))
     .returning();
   if (!conv) throw new TurnBusyError();
@@ -239,7 +243,7 @@ export async function startCharacterTurn(
       : null;
     // Messaggio e legame con gli allegati insieme: un allegato non più libero annulla entrambi
     const userMessage = await db.transaction(async (tx) => {
-      const [row] = await tx.insert(characterMessagesTable).values({ conversationId, role: "user", content, pageContext }).returning();
+      const [row] = await tx.insert(characterMessagesTable).values({ conversationId, role: "user", content, pageContext, organizationId }).returning();
       await bindChatAttachments(tx, "character", conversationId, row!.id, attachmentIds);
       return row!;
     });
@@ -393,7 +397,8 @@ export const CHARACTER_CHAT_SPEC: ChatKindSpec = {
   conversationsTable: "character_conversations",
   messagesTable: "character_messages",
   hasPageContext: true,
-  start: (conversationId, content, page) => startCharacterTurn(conversationId, content, page),
+  hasOrganization: true,
+  start: (conversationId, content, page, organizationId) => startCharacterTurn(conversationId, content, page, [], organizationId ?? null),
 };
 
 /**

@@ -41,7 +41,7 @@ import { findSubject } from "../lib/characters/registry";
 import { embedHostApp } from "../lib/embed/host-app";
 import { CHARACTER_CHAT_SPEC, TurnBusyError, startCharacterTurn } from "../lib/characters/run-turn";
 import { cancelQueued, getQueued, sendChatMessage, stopChatTurn } from "../lib/chat-turns/control";
-import { getAlfredThread, restartAlfredThread, stampThreadOrganization } from "../lib/characters/subjects/alfred-thread";
+import { getAlfredThread, restartAlfredThread } from "../lib/characters/subjects/alfred-thread";
 import { CHARACTER_MESSAGES, CHARACTER_MESSAGE_MAX_CHARS, CharacterError, type PageContext } from "../lib/characters/types";
 import { consumeCharacterMessage, consumeTurnStop } from "../middlewares/rate-limit";
 import { attachmentDecorator, sendChatMessageWithAttachments } from "../lib/chat-attachments/send";
@@ -239,12 +239,11 @@ export function createCharactersRouter(): IRouter {
         const hostApp = req.auth.embedOrigin === undefined ? null : await embedHostApp(req.auth.embedOrigin, req.auth.organizationId);
         page = hostApp ? { ...page, host: { ...page.host, app: hostApp.slug } } : null;
       }
-      let conv = await getConversation(userId, id);
+      const conv = await getConversation(userId, id);
       const organizationId = orgActor(req).organizationId;
-      // Il filo di Alfred lavora nell'organizzazione da cui l'utente scrive; una conversazione su un oggetto resta della sua
-      // organizzazione e da un'altra non esiste
-      if (conv.subjectType === "alfred_thread") conv = await stampThreadOrganization(conv, organizationId);
-      else if (conv.organizationId !== organizationId) throw new CharacterError(404, CHARACTER_MESSAGES.notFound);
+      // Il filo di Alfred prende l'organizzazione da cui l'utente scrive quando il messaggio parte (anche dalla coda:
+      // il messaggio in coda la ricorda); una conversazione su un oggetto resta della sua organizzazione e da un'altra non esiste
+      if (conv.subjectType !== "alfred_thread" && conv.organizationId !== organizationId) throw new CharacterError(404, CHARACTER_MESSAGES.notFound);
       // Le regole dell'avvio del turno valgono anche per un messaggio che va in coda
       if (content.length > CHARACTER_MESSAGE_MAX_CHARS) throw new CharacterError(400, CHARACTER_MESSAGES.tooLong);
       if (page && (page.page === "host") !== (page.host !== undefined)) throw new CharacterError(400, CHARACTER_MESSAGES.badPageContext);
@@ -264,8 +263,15 @@ export function createCharactersRouter(): IRouter {
         return;
       }
       try {
-        const outcome = await sendChatMessageWithAttachments(CHARACTER_CHAT_SPEC, id, content, page, body.mode ?? "normal", attachmentIds, (ids) =>
-          startCharacterTurn(id, content, page, ids),
+        const outcome = await sendChatMessageWithAttachments(
+          CHARACTER_CHAT_SPEC,
+          id,
+          content,
+          page,
+          body.mode ?? "normal",
+          attachmentIds,
+          (ids) => startCharacterTurn(id, content, page, ids, organizationId),
+          organizationId,
         );
         const message =
           outcome.kind === "started"

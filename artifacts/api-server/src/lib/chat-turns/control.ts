@@ -155,8 +155,16 @@ export async function queueChatMessage(
   conversationId: number,
   content: string,
   page: PageContext | null,
+  organizationId: number | null = null,
 ): Promise<QueuedMessage> {
-  const result = spec.hasPageContext
+  const result = spec.hasOrganization
+    ? await db.execute(sql`
+        insert into ${msgTable(spec)} (conversation_id, role, content, page_context, organization_id, queued_at)
+        values (${conversationId}, 'user', ${content}, ${page === null ? null : JSON.stringify(page)}::jsonb, ${organizationId}, now())
+        on conflict (conversation_id) where queued_at is not null
+        do update set content = excluded.content, page_context = excluded.page_context, organization_id = excluded.organization_id
+        returning id, content, created_at`)
+    : spec.hasPageContext
     ? await db.execute(sql`
         insert into ${msgTable(spec)} (conversation_id, role, content, page_context, queued_at)
         values (${conversationId}, 'user', ${content}, ${page === null ? null : JSON.stringify(page)}::jsonb, now())
@@ -178,8 +186,16 @@ export async function cancelQueued(spec: ChatKindSpec, conversationId: number): 
   await db.execute(sql`delete from ${msgTable(spec)} where conversation_id = ${conversationId} and queued_at is not null`);
 }
 
-async function readQueued(spec: ChatKindSpec, conversationId: number): Promise<(QueuedMessage & { page: PageContext | null }) | null> {
-  const result = spec.hasPageContext
+async function readQueued(
+  spec: ChatKindSpec,
+  conversationId: number,
+): Promise<(QueuedMessage & { page: PageContext | null; organizationId: number | null }) | null> {
+  const result = spec.hasOrganization
+    ? await db.execute(sql`
+        select id, content, created_at, page_context, organization_id from ${msgTable(spec)}
+         where conversation_id = ${conversationId} and queued_at is not null
+         limit 1`)
+    : spec.hasPageContext
     ? await db.execute(sql`
         select id, content, created_at, page_context from ${msgTable(spec)}
          where conversation_id = ${conversationId} and queued_at is not null
@@ -188,11 +204,12 @@ async function readQueued(spec: ChatKindSpec, conversationId: number): Promise<(
         select id, content, created_at, null as page_context from ${msgTable(spec)}
          where conversation_id = ${conversationId} and queued_at is not null
          limit 1`);
-  const row = result.rows[0] as { id: number; content: string; created_at: unknown; page_context: unknown } | undefined;
+  const row = result.rows[0] as { id: number; content: string; created_at: unknown; page_context: unknown; organization_id?: unknown } | undefined;
   if (!row) return null;
   const raw = typeof row.page_context === "string" ? (JSON.parse(row.page_context) as unknown) : row.page_context;
   const page = raw && typeof raw === "object" ? (raw as PageContext) : null;
-  return { id: Number(row.id), content: row.content, createdAt: toDate(row.created_at), page };
+  const organizationId = row.organization_id == null ? null : Number(row.organization_id);
+  return { id: Number(row.id), content: row.content, createdAt: toDate(row.created_at), page, organizationId };
 }
 
 /** Il messaggio in coda della conversazione, o null. */
@@ -220,7 +237,7 @@ export async function drainQueued(spec: ChatKindSpec, conversationId: number): P
     const queued = await readQueued(spec, conversationId);
     if (!queued) return;
     try {
-      await spec.start(conversationId, queued.content, queued.page);
+      await spec.start(conversationId, queued.content, queued.page, queued.organizationId);
     } catch (err) {
       if (!isExpectedRefusal(err)) {
         logger.warn({ kind: spec.kind, conversationId, errName: err instanceof Error ? err.name : "unknown" }, "Messaggio in coda non avviato");
@@ -274,6 +291,8 @@ export async function sendChatMessage<M>(
   page: PageContext | null,
   mode: ChatSendMode,
   start: () => Promise<M>,
+  /** Organizzazione da cui è scritto il messaggio: la ricorda il messaggio in coda (solo le chat con `hasOrganization`). */
+  organizationId: number | null = null,
 ): Promise<ChatSendOutcome<M>> {
   if (mode === "normal") return { kind: "started", message: await start() };
   // Il turno da fermare si fissa PRIMA dell'inserimento in coda: se nel frattempo finisce e parte il turno del
@@ -288,7 +307,7 @@ export async function sendChatMessage<M>(
       turnId = await runningTurnId(spec, conversationId);
     }
   }
-  const queued = await queueChatMessage(spec, conversationId, content, page);
+  const queued = await queueChatMessage(spec, conversationId, content, page, organizationId);
   // Senza un messaggio dell'assistente (turno appena preso, non ancora scritto) non c'è un turno sicuro da fermare
   if (mode === "now" && turnId !== null) await stopChatTurn(spec, conversationId, { expectedAssistantId: turnId });
   // Turno finito prima dell'inserimento in coda (o fermato senza svuotare): nessuno farebbe partire il messaggio

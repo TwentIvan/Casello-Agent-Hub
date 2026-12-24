@@ -7,6 +7,7 @@ import { SourceTree } from "../architect/source-tree";
 import type { Materials } from "./collect";
 import { ARCH_FULL_LIMITS, ARCH_UPDATE_LIMITS, generateSummary } from "./generate";
 import { ARCH_MESSAGES } from "./messages";
+import { createOrg } from "../../../test/org-fixtures";
 import { SUMMARY_HEADINGS, scrubSummary, validateSummary } from "./prompts";
 
 const KEY = "sk-CHIAVE-ARCHITETTURA";
@@ -84,7 +85,8 @@ beforeEach(async () => {
   userId = user!.id;
   const [a] = await db
     .insert(appsTable)
-    .values({ name: "Fanta", slug: "fanta", baseUrl: "https://x.example", sourceType: "github", sourceRepo: "ivan/fanta", sourceInstallationId: 11 })
+    // Nella sua organizzazione: il lettore del codice cerca le App solo lì
+    .values({ name: "Fanta", slug: "fanta", baseUrl: "https://x.example", sourceType: "github", sourceRepo: "ivan/fanta", sourceInstallationId: 11, organizationId: await createOrg() })
     .returning();
   app = a!;
   const [account] = await db

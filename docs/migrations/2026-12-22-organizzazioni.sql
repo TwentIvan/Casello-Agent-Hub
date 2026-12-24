@@ -79,6 +79,8 @@ ALTER TABLE "bug_reports" ADD COLUMN IF NOT EXISTS "organization_id" integer REF
 ALTER TABLE "audit_events" ADD COLUMN IF NOT EXISTS "organization_id" integer REFERENCES "public"."organizations"("id") ON DELETE restrict;
 -- Conversazioni dei personaggi: organizzazione in cui lavora il personaggio (quella della richiesta; per il filo di Alfred l'ultima da cui l'utente ha scritto)
 ALTER TABLE "character_conversations" ADD COLUMN IF NOT EXISTS "organization_id" integer REFERENCES "public"."organizations"("id") ON DELETE set null;
+-- Messaggi dei personaggi: organizzazione da cui l'utente ha scritto (il messaggio messo in coda con «Accoda» parte con quella)
+ALTER TABLE "character_messages" ADD COLUMN IF NOT EXISTS "organization_id" integer REFERENCES "public"."organizations"("id") ON DELETE set null;
 
 -- Indici per gli elenchi filtrati per organizzazione (orgScope) sulle tabelle con la copia di organization_id
 CREATE INDEX IF NOT EXISTS "runs_organization_idx" ON "runs" USING btree ("organization_id");

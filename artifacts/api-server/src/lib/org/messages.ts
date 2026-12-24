@@ -26,6 +26,8 @@ export const ORG_MESSAGES = {
   queueNoOrganization: "voce senza organizzazione: non si mette in coda",
   fleetAdminOnly: "pausa e limiti della flotta li cambia solo un admin",
   forbidden: "operazione non permessa per il tuo ruolo in questa organizzazione",
+  // Usi di un account AI personale fuori dall'organizzazione attiva: si contano, mai i nomi (eliminazione dell'account)
+  usesElsewhere: (n: number) => (n === 1 ? "1 uso in un'altra organizzazione" : `${n} usi in altre organizzazioni`),
   // Proposte dei membri sui cataloghi (lib/org/catalog-proposals.ts)
   proposalPathNotAllowed: "si propongono solo le modifiche dei cataloghi (App, agenti, tool, skill, modelli di squadra)",
   proposalNotProposable: (reason: string) => `modifica non proponibile: ${reason}`,

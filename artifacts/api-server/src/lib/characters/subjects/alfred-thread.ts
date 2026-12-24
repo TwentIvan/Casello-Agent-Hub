@@ -76,38 +76,29 @@ async function insertThread(userId: number, organizationId: number): Promise<Cha
 }
 
 /**
- * Il filo di Alfred lavora nell'organizzazione da cui l'utente scrive (quella della richiesta): il filo è uno per utente,
- * l'organizzazione si aggiorna a ogni lettura e a ogni messaggio. Il turno la legge dalla conversazione.
- */
-export async function stampThreadOrganization(conv: CharacterConversation, organizationId: number): Promise<CharacterConversation> {
-  if (conv.organizationId === organizationId) return conv;
-  const [row] = await db
-    .update(characterConversationsTable)
-    .set({ organizationId })
-    .where(eq(characterConversationsTable.id, conv.id))
-    .returning();
-  return row ?? conv;
-}
-
-/**
- * Il filo aperto di Alfred dell'utente, nell'organizzazione della richiesta; se manca lo crea con il modello di Alfred. Due
- * richieste insieme: stesso filo.
+ * Il filo aperto di Alfred dell'utente; se manca lo crea con il modello di Alfred, nell'organizzazione della richiesta. Due
+ * richieste insieme: stesso filo. Leggere il filo non ne cambia l'organizzazione: il filo è uno per utente e prende
+ * l'organizzazione da cui l'utente scrive solo quando scrive (`startCharacterTurn`, anche per un messaggio in coda).
  */
 export async function getAlfredThread(userId: number, organizationId: number): Promise<CharacterConversation> {
   const open = await findOpenThread(userId);
-  if (open) return stampThreadOrganization(open, organizationId);
+  if (open) return open;
   try {
     return await insertThread(userId, organizationId);
   } catch (err) {
     if (!isUniqueViolation(err)) throw err;
     const again = await findOpenThread(userId);
-    if (again) return stampThreadOrganization(again, organizationId);
+    if (again) return again;
     throw err;
   }
 }
 
-/** Archivia il filo aperto (resta in sola lettura) e ne apre uno nuovo. */
+/**
+ * Archivia il filo aperto (resta in sola lettura) e ne apre uno nuovo, nella stessa organizzazione di quello archiviato
+ * (senza un filo precedente con un'organizzazione, quella della richiesta).
+ */
 export async function restartAlfredThread(userId: number, organizationId: number): Promise<CharacterConversation> {
+  const previous = await findOpenThread(userId);
   await db
     .update(characterConversationsTable)
     .set({ archivedAt: new Date() })
@@ -118,7 +109,7 @@ export async function restartAlfredThread(userId: number, organizationId: number
         isNull(characterConversationsTable.archivedAt),
       ),
     );
-  return getAlfredThread(userId, organizationId);
+  return getAlfredThread(userId, previous?.organizationId ?? organizationId);
 }
 
 // --- Strumenti -----------------------------------------------------------------------------------

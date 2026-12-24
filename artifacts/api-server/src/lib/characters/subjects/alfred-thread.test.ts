@@ -22,7 +22,8 @@ import { allowTestLoopback, startFakeProvider } from "../../../../test/fake-prov
 import { enqueueAction } from "../../actions/queue";
 import { queueTestProposal } from "../../../../test/proposal-fixture";
 import { createTurnContext } from "../proposals";
-import { startCharacterTurn } from "../run-turn";
+import { CHARACTER_CHAT_SPEC, startCharacterTurn } from "../run-turn";
+import { drainQueued, queueChatMessage } from "../../chat-turns/control";
 import { CHARACTER_MESSAGES, type TurnContext } from "../types";
 import { findSubject } from "../registry";
 import { ALFRED_THREAD_TOOLS, getAlfredThread, restartAlfredThread } from "./alfred-thread";
@@ -107,6 +108,44 @@ describe("filo di Alfred", () => {
     expect(a.id).toBe(b.id);
     const rows = await db.select().from(characterConversationsTable).where(eq(characterConversationsTable.userId, userId));
     expect(rows).toHaveLength(1);
+  });
+
+  it("organizzazione del filo: leggerlo o ricominciarlo da un'altra non la cambia; la prende il messaggio, anche dalla coda", async () => {
+    const orgB = await createOrg();
+    await addMember(orgB, userId, "member");
+    const first = await getAlfredThread(userId, orgId);
+    expect(first.organizationId).toBe(orgId);
+    // GET del filo da B: stesso filo, organizzazione salvata invariata
+    const read = await getAlfredThread(userId, orgB);
+    expect(read.id).toBe(first.id);
+    expect(read.organizationId).toBe(orgId);
+    // «Ricomincia» da B: il filo nuovo resta nell'organizzazione di quello archiviato
+    const fresh = await restartAlfredThread(userId, orgB);
+    expect(fresh.organizationId).toBe(orgId);
+
+    // Un messaggio messo in coda da B parte con B
+    const fake = await startFakeProvider({ apiKey: "sk-Q" });
+    const restore = allowTestLoopback();
+    try {
+      const [acc] = await db.insert(aiAccountsTable).values({ userId, name: "Q", provider: "custom", baseUrl: fake.baseUrl, allowPrivateNetwork: true, apiKeyEnc: encryptSecret("sk-Q"), status: "ok" }).returning();
+      const [m] = await db.insert(aiModelsTable).values({ accountId: acc!.id, modelId: "fake-model", displayName: "Q" }).returning();
+      await db.update(characterConversationsTable).set({ aiModelId: m!.id, turnStatus: "running" }).where(eq(characterConversationsTable.id, fresh.id));
+      await queueChatMessage(CHARACTER_CHAT_SPEC, fresh.id, "dopo", null, orgB);
+      // Intanto una lettura da A non cambia nulla
+      expect((await getAlfredThread(userId, orgId)).organizationId).toBe(orgId);
+      await db.update(characterConversationsTable).set({ turnStatus: "idle" }).where(eq(characterConversationsTable.id, fresh.id));
+      await drainQueued(CHARACTER_CHAT_SPEC, fresh.id);
+      const [after] = await db.select().from(characterConversationsTable).where(eq(characterConversationsTable.id, fresh.id));
+      expect(after!.organizationId).toBe(orgB);
+      for (let i = 0; i < 200; i++) {
+        const [c] = await db.select().from(characterConversationsTable).where(eq(characterConversationsTable.id, fresh.id));
+        if (c!.turnStatus === "idle") break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    } finally {
+      restore();
+      await fake.close();
+    }
   });
 
   it("restart_archives_old: archivia il filo aperto e ne apre uno nuovo; l'archiviato è in sola lettura", async () => {

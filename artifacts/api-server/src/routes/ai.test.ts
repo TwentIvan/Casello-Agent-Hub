@@ -28,6 +28,7 @@ import { LEGACY_GATEWAY_PROVIDER } from "../lib/ai/providers";
 import { ensureLegacyGatewayProvider } from "../../test/legacy-gateway";
 import { resolveModel } from "../lib/ai/executor";
 import { nodeModelFor } from "../../test/node-turn-fixture";
+import { createOrg, devOrganizationId } from "../../test/org-fixtures";
 
 // API degli account AI su un'app Express vera (porta 0), senza login (AUTH_DISABLED=true: utente di
 // sviluppo). Il secondo utente e i suoi account si inseriscono a mano nel DB. La scoperta dei modelli
@@ -138,9 +139,13 @@ async function legacyGatewayAccount() {
 }
 
 let appSeq = 0;
-async function newApp() {
+/** App nell'organizzazione delle richieste di sviluppo (o in quella data): i nomi del messaggio d'uso sono solo di lì. */
+async function newApp(organizationId?: number) {
   appSeq += 1;
-  const [app] = await db.insert(appsTable).values({ name: `App ${appSeq}`, slug: `app-${appSeq}`, baseUrl: "https://app.example.com" }).returning();
+  const [app] = await db
+    .insert(appsTable)
+    .values({ name: `App ${appSeq}`, slug: `app-${appSeq}`, baseUrl: "https://app.example.com", organizationId: organizationId ?? (await devOrganizationId()) })
+    .returning();
   return app!;
 }
 
@@ -647,7 +652,7 @@ describe("eliminazione", () => {
     await db.insert(agentsTable).values({ appId: app.id, name: "Agente Mister", aiModelId: m!.id });
     const [analysis] = await db
       .insert(analysesTable)
-      .values({ appId: app.id, model: "x", aiModelId: m!.id, status: "running", sources: SOURCES, maxTokens: 1000 })
+      .values({ appId: app.id, model: "x", aiModelId: m!.id, status: "running", sources: SOURCES, maxTokens: 1000, organizationId: app.organizationId })
       .returning();
     // Le analisi concluse non compaiono nell'elenco
     await db
@@ -691,7 +696,7 @@ describe("eliminazione", () => {
       const app = await newApp();
       const [analysis] = await db
         .insert(analysesTable)
-        .values({ appId: app.id, model: "x", aiModelId: m!.id, status, sources: SOURCES, maxTokens: 1000 })
+        .values({ appId: app.id, model: "x", aiModelId: m!.id, status, sources: SOURCES, maxTokens: 1000, organizationId: app.organizationId })
         .returning();
       const res = await api("DELETE", `/ai/accounts/${acc.id}`);
       expect(res.status, status).toBe(409);
@@ -724,11 +729,12 @@ describe("eliminazione", () => {
     skills: [],
     localSkills: [],
   });
-  const newTeam = async (appId: number, name: string, status: "draft" | "active" | "closed", aiModelId: number) =>
+  const newTeam = async (appId: number, name: string, status: "draft" | "active" | "closed", aiModelId: number, organizationId?: number) =>
     (
       await db
         .insert(teamInstancesTable)
         .values({
+          organizationId: organizationId ?? (await devOrganizationId()),
           name,
           refAppId: appId,
           refType: "wi",
@@ -758,6 +764,25 @@ describe("eliminazione", () => {
     await db.update(teamInstancesTable).set({ status: "closed" }).where(eq(teamInstancesTable.id, active.id));
     res = await api("DELETE", `/ai/accounts/${acc.id}`);
     expect(res.status, res.text).toBe(204);
+  });
+
+  it("usi in un'altra organizzazione: bloccano ma si contano, senza nomi", async () => {
+    const acc = await createAccount();
+    const [m] = await modelsOf(acc.id);
+    const otherOrg = await createOrg();
+    const foreign = await newApp(otherOrg);
+    await db.insert(agentsTable).values({ appId: foreign.id, name: "Agente segreto di B", aiModelId: m!.id });
+    await newTeam(foreign.id, "Squadra segreta di B", "active", m!.id, otherOrg);
+    let res = await api("DELETE", `/ai/accounts/${acc.id}`);
+    expect(res.status).toBe(409);
+    expect(res.json).toEqual({ error: "account usato da: 2 usi in altre organizzazioni" });
+    expect(res.text).not.toContain("segret");
+    // Con un uso anche nell'organizzazione attiva: quello per nome, gli altri contati
+    const own = await newApp();
+    await db.insert(agentsTable).values({ appId: own.id, name: "Agente Mister", aiModelId: m!.id });
+    res = await api("DELETE", `/ai/accounts/${acc.id}`);
+    expect(res.json).toEqual({ error: "account usato da: Agente Mister e 2 usi in altre organizzazioni" });
+    expect(await modelsOf(acc.id)).not.toHaveLength(0);
   });
 
   it("usato da un ciclo di evoluzione attivo → 409 «evoluzione di <app>»; in pausa non blocca", async () => {

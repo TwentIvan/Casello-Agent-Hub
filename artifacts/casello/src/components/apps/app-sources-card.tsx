@@ -107,7 +107,7 @@ export function AppSourcesCard({ app }: { app: App }) {
       stagingUrl: isGithub ? stagingUrl.trim() || null : null,
     };
     if (isGithub && githubMode === "installation") {
-      // Con l'installazione il token manuale non serve: non si invia (resta salvato ma inutilizzato)
+      // Con l'installazione il token manuale non serve: non si invia (il server lo cancella se cambia il repository, altrimenti resta salvato ma inutilizzato)
       const picked = parseRepoValue(selectedRepo);
       updateApp.mutate({
         id: app.id,

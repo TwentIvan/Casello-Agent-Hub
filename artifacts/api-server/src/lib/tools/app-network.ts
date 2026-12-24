@@ -79,25 +79,35 @@ function validPort(raw: string): number | null {
   return n >= 1 && n <= 65535 ? n : null;
 }
 
+/** Legge `APP_INTERNAL_HOSTS`: voci ammesse normalizzate `host:porta` e voci scartate perché malformate. */
+function parseInternalHosts(): { hosts: Set<string>; discarded: string[] } {
+  const raw = process.env["APP_INTERNAL_HOSTS"] ?? DEFAULT_INTERNAL_HOSTS;
+  const hosts = new Set<string>();
+  const discarded: string[] = [];
+  for (const entry of raw.split(",")) {
+    const e = entry.trim();
+    if (!e) continue;
+    const m = /^(\[[^\]]+\]|[^:[\]]+):(\d+)$/.exec(e);
+    const port = m ? validPort(m[2]!) : null;
+    const host = m ? normalizeHost(m[1]!) : "";
+    if (port === null || !host) discarded.push(e);
+    else hosts.add(hostKey(host, port));
+  }
+  return { hosts, discarded };
+}
+
 /**
  * Host interni ammessi, come voci normalizzate `host:porta`. `APP_INTERNAL_HOSTS` è un elenco `host:porta` separato da
  * virgole, letto a ogni chiamata: non impostata = `localhost:3000`, stringa vuota = nessuno. Le voci senza una porta
  * valida si scartano (la porta effettiva dell'indirizzo, 80/443 se assente, va confrontata esattamente).
  */
 export function appInternalHosts(): Set<string> {
-  const raw = process.env["APP_INTERNAL_HOSTS"] ?? DEFAULT_INTERNAL_HOSTS;
-  const hosts = new Set<string>();
-  for (const entry of raw.split(",")) {
-    const e = entry.trim();
-    if (!e) continue;
-    const m = /^(\[[^\]]+\]|[^:[\]]+):(\d+)$/.exec(e);
-    if (!m) continue;
-    const port = validPort(m[2]!);
-    const host = normalizeHost(m[1]!);
-    if (port === null || !host) continue;
-    hosts.add(hostKey(host, port));
-  }
-  return hosts;
+  return parseInternalHosts().hosts;
+}
+
+/** Voci di `APP_INTERNAL_HOSTS` scartate perché malformate: si segnalano nel log all'avvio. */
+export function discardedInternalHosts(): string[] {
+  return parseInternalHosts().discarded;
 }
 
 function isInternalHost(host: string, port: number): boolean {

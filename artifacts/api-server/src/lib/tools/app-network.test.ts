@@ -9,6 +9,7 @@ import {
   appInternalHosts,
   appLookup,
   checkAppAddress,
+  discardedInternalHosts,
 } from "./app-network";
 
 const ENV_KEYS = ["APP_INTERNAL_HOSTS", "CASELLO_TEST_ALLOW_LOOPBACK", "NODE_ENV"] as const;
@@ -40,6 +41,14 @@ describe("appInternalHosts", () => {
   it("normalizza nome e porta e scarta le voci senza porta valida", () => {
     process.env["APP_INTERNAL_HOSTS"] = " Casello-API:3000 , localhost.:3000,senza-porta,host:99999,[FD00::1]:8080";
     expect([...appInternalHosts()].sort()).toEqual(["[fd00::1]:8080", "casello-api:3000", "localhost:3000"]);
+  });
+
+  it("restituisce le voci scartate, senza contare quelle vuote", () => {
+    expect(discardedInternalHosts()).toEqual([]);
+    process.env["APP_INTERNAL_HOSTS"] = "";
+    expect(discardedInternalHosts()).toEqual([]);
+    process.env["APP_INTERNAL_HOSTS"] = "casello-api:3000, ,thehubup-api,localhost,host:99999,http://x:80,";
+    expect(discardedInternalHosts()).toEqual(["thehubup-api", "localhost", "host:99999", "http://x:80"]);
   });
 });
 

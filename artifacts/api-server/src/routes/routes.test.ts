@@ -355,6 +355,9 @@ describe("header fissi dell'app", () => {
     expect(res.status).toBe(400);
     res = await api("PATCH", `/apps/${id}`, { extraHeaders: [{ name: "x-service-key", value: "v" }] });
     expect(res.status).toBe(400);
+    res = await api("PATCH", `/apps/${id}`, { extraHeaders: [{ name: "X-Forwarded-For", value: "1.2.3.4" }] });
+    expect(res.status).toBe(400);
+    expect(res.json.error).toBe('extraHeaders: l\'header "X-Forwarded-For" è riservato');
     res = await api("PATCH", `/apps/${id}`, { extraHeaders: [{ name: "X-Organization-Scope", value: "all" }] });
     expect(res.status).toBe(200);
     expect(res.json.extraHeaders).toEqual([{ name: "X-Organization-Scope", value: "all" }]);

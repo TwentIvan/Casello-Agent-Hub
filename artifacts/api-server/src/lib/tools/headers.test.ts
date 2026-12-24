@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkExtraHeaders, extraHeadersFor, normalizeExtraHeaders } from "./headers";
+import { checkAuthHeaderName, checkExtraHeaders, extraHeadersFor, normalizeExtraHeaders } from "./headers";
 import type { AppConnection } from "./types";
 
 const ORG = "3f1c2b7a-9d4e-4c1a-8b2f-0a1b2c3d4e5f";
@@ -30,6 +30,12 @@ describe("checkExtraHeaders", () => {
     expect(checkExtraHeaders([{ name: "Host", value: "v" }], auth)).toBe("l'header \"Host\" è riservato");
     expect(checkExtraHeaders([{ name: "content-type", value: "v" }], auth)).toMatch(/riservato/);
     expect(checkExtraHeaders([{ name: "Mcp-Session-Id", value: "v" }], auth)).toMatch(/riservato/);
+    // Con `trust proxy` l'app sceglierebbe req.ip di Botcave: riservati anche come header di autenticazione
+    for (const name of ["X-Forwarded-For", "forwarded", "X-REAL-IP"]) {
+      expect(checkExtraHeaders([{ name, value: "1.2.3.4" }], auth)).toBe(`l'header "${name}" è riservato`);
+      expect(checkAuthHeaderName(name)).toBe(`l'header "${name}" è riservato`);
+      expect(extraHeadersFor({ extraHeaders: [{ name, value: "1.2.3.4" }] } as never)).toEqual([]);
+    }
   });
 
   it("doppione senza distinguere le maiuscole", () => {

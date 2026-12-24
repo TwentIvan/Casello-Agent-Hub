@@ -55,6 +55,10 @@ Revisione dell'intero repository al commit `957d2887` (branch `main`). La revisi
 > - **B8, chiuso**: `runs.started_by_user_id` e `started_by_token_id`. Istruzioni ed esito del client solo da chi ha avviato la run, l'annullamento anche dall'admin; un membro legge solo le sue run. Il token `runs` è legato a un'App (`api_tokens.app_id`) e alle run che ha avviato; i vecchi token `runs` senza App restano validi nella loro organizzazione, solo sulle proprie run, finché non si rigenerano.
 > - **B7 resta alla tappa 2** («App e rete»): oggi indirizzi, autenticazione e segreti delle App li cambia solo un admin dalla console, ma il segreto non si azzera ancora al cambio d'indirizzo e manca il filtro di rete.
 > - **Restano**: la console delle organizzazioni (tappa 3), i modelli e i tetti dell'organizzazione (tappa 4); lo script `docs/migrations/2026-12-22-organizzazioni-post.sql` va applicato a mano dopo il deploy.
+>
+> **Aggiornamento del 24 dicembre 2026 (organizzazioni, tappa 2 «App e rete»).** Nel branch `feat/organizzazioni-app-rete` (piano `docs/superpowers/plans/2026-12-24-botcave-organizzazioni-tappa-2.md`, «App e rete» in `CLAUDE.md`):
+> - **B7, chiuso**: cambiando l'origine di un indirizzo o l'header di servizio senza un segreto nuovo il segreto di servizio si cancella, e così il token GitHub manuale al cambio di repository (tutto nel registro delle azioni). Gli indirizzi delle App passano da un filtro di rete al salvataggio e a ogni connessione, con l'IP risolto ricontrollato; gli host interni solo in `APP_INTERNAL_HOSTS` (predefinito `localhost:3000`).
+> - **Da fare al deploy**: controllare gli indirizzi interni delle App esistenti e, se serve, impostare `APP_INTERNAL_HOSTS` su `casello-api`.
 
 ## In breve
 

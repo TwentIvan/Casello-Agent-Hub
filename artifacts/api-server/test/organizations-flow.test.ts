@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { randomBytes } from "node:crypto";
 import express, { type RequestHandler } from "express";
 import type { Session, SessionData } from "express-session";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray, or } from "drizzle-orm";
 import {
   agentsTable,
@@ -27,15 +27,16 @@ import {
 import { encryptSecret } from "../src/lib/secrets";
 import { ORG_MESSAGES } from "../src/lib/org/messages";
 import type { RegisteredRoute } from "../src/lib/org/route-guards";
+import { APP_NETWORK_MESSAGES } from "../src/lib/tools/app-network";
 import type { LoginIdentity } from "../src/lib/users";
 import { allowTestLoopback, startFakeProvider, type FakeProvider } from "./fake-provider";
 
-// Prova di flusso delle organizzazioni (spec 2026-12-21-botcave-organizzazioni-design.md §11, tappa 1), con il router vero
+// Prova di flusso delle organizzazioni (spec 2026-12-21-botcave-organizzazioni-design.md §11, tappe 1 e 2), con il router vero
 // di /api (routes/index.ts: requireAuth, registro delle azioni e tutte le route) e sessioni finte per più utenti. Due
 // organizzazioni create dalla piattaforma: Alfa con un admin e due membri (Anna e Bruno), Beta con un admin. Il login passa
 // da `admitLogin`, la stessa funzione delle callback di Google e GitHub (il giro OAuth con il finto GitHub è in
 // lib/github/oauth-routes.test.ts). I modelli sono quelli di un finto provider: i turni del capo rispondono senza strumenti.
-// Fuori: indirizzi e rete delle App (tappa 2) e modelli personali (tappa 4).
+// L'ultimo passo è quello di indirizzi e rete delle App (§6.4, tappa 2). Fuori: modelli personali (tappa 4).
 // I passi dipendono l'uno dall'altro e girano in ordine; le righe si tolgono alla fine (Postgres condiviso tra i file).
 
 const ENV: Record<string, string> = {
@@ -499,5 +500,46 @@ describe("organizzazioni: prova di flusso", () => {
     ]) {
       expect((await as(adminB, "GET", path)).status, `GET ${path}`).toBe(404);
     }
+  });
+
+  it("l'admin cambia l'indirizzo di un'App senza un segreto nuovo: il segreto si cancella; i metadati non si salvano", async () => {
+    const saved = await as(adminA, "PATCH", `/apps/${appY}`, {
+      serviceAuth: { header: "Authorization", scheme: "Bearer" },
+      serviceSecret: "segreto-di-prova",
+    });
+    expect(saved.status).toBe(200);
+    expect(saved.json.serviceSecretSet).toBe(true);
+    const appRow = async () => (await db.select().from(appsTable).where(eq(appsTable.id, appY)))[0]!;
+
+    // Il membro non tocca gli indirizzi: il segreto resta
+    expect((await as(anna, "PATCH", `/apps/${appY}`, { baseUrl: "https://altro.example.test" })).status).toBe(403);
+    // Stessa origine (cambia solo il percorso): il segreto resta
+    const samePlace = await as(adminA, "PATCH", `/apps/${appY}`, { baseUrl: "https://y.example.test/v2" });
+    expect(samePlace.status).toBe(200);
+    expect(samePlace.json.serviceSecretSet).toBe(true);
+
+    const moved = await as(adminA, "PATCH", `/apps/${appY}`, { baseUrl: "https://altro.example.test" });
+    expect(moved.status).toBe(200);
+    expect(moved.json.serviceSecretSet).toBe(false);
+    expect((await appRow()).serviceSecretEnc).toBeNull();
+    // La cancellazione resta nel registro delle azioni (scritto dopo la risposta)
+    await vi.waitFor(async () => {
+      const events = await db
+        .select()
+        .from(auditEventsTable)
+        .where(and(eq(auditEventsTable.organizationId, orgA), eq(auditEventsTable.action, "app.update")));
+      expect(events.some((e) => (e.detail as Record<string, unknown> | null)?.["serviceSecretCleared"] === true)).toBe(true);
+    });
+
+    // Filtro di rete: l'indirizzo dei metadati del cloud non si salva, nemmeno da un admin
+    for (const field of ["baseUrl", "internalBaseUrl", "mcpUrl"] as const) {
+      const blocked = await as(adminA, "PATCH", `/apps/${appY}`, { [field]: "http://169.254.169.254" });
+      expect(blocked.status, field).toBe(400);
+      expect(blocked.json.error).toBe(`${field}: ${APP_NETWORK_MESSAGES.notAllowed}`);
+    }
+    const created = await as(adminA, "POST", "/apps", { name: `Metadati ${ALFA}`, baseUrl: "http://169.254.169.254" });
+    expect(created.status).toBe(400);
+    const after = await appRow();
+    expect([after.baseUrl, after.internalBaseUrl, after.mcpUrl]).toEqual(["https://altro.example.test", null, null]);
   });
 });

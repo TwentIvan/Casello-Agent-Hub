@@ -112,6 +112,7 @@ Lingua: italiano per commenti, documentazione, issue e messaggi di commit. Codic
 - Consolidamento del catalogo dei modelli: un 404 isolato non toglie più un modello e una chiamata riuscita lo rimette disponibile; l'autoaggiornamento ritenta dopo un esito parziale, chiude le esecuzioni appese, scarta una fonte con dati anomali e dichiara la propria salute («Oggi» e Catalogo modelli); una funzione unica dice dove è usato un modello (avvisi di dismissione su tutte le sedi, eliminazione dell'account, prontezza delle squadre); migrazione applicata dal deploy (vedi "Catalogo dei modelli").
 - Organizzazioni (tappa 1 di 4): più organizzazioni nello stesso database, ruoli `admin` e `member` con una sola funzione `can()`, ingresso solo con inviti (amministratori della piattaforma nel database, `ALLOWED_EMAILS` solo semina), un controllo per
   organizzazione su ogni route (test di copertura), token legati all'organizzazione e all'App, proposte di modifica dei cataloghi per i membri, cessione e pausa delle squadre; migrazione applicata dal deploy più uno script `-post` a mano (vedi "Organizzazioni di Botcave"). Spec: `docs/superpowers/specs/2026-12-21-botcave-organizzazioni-design.md`.
+- App e rete (tappa 2 di 4): gli indirizzi delle App passano da un filtro di rete al salvataggio e a ogni connessione (host interni solo in `APP_INTERNAL_HOSTS`); cambiando origine di un indirizzo o header di servizio senza un segreto nuovo il segreto di servizio si cancella, e così il token GitHub manuale al cambio di repository; nessuna migrazione.
 - Frontend `artifacts/casello` completo: login Google, dashboard, App, Agenti (con Tool), lancio e
   monitoraggio delle Run. Pagine in `src/pages/`, componenti per area in `src/components/`; solo hook
   generati da Orval, mai fetch a mano.
@@ -225,7 +226,7 @@ Lingua: italiano per commenti, documentazione, issue e messaggi di commit. Codic
   `artifacts/api-server/src/lib/escalation.ts` — segnalazione al Responsabile di prodotto (vedi "The Hub Up 5c (tappa 1)")
 - `artifacts/api-server/src/lib/tools/` — client MCP (`mcp-client.ts`), sincronizzazione degli strumenti MCP
   (`mcp-sync.ts`), livelli d'azione (`levels.ts`), catalogo (`catalog.ts`), validazione delle definizioni
-  (`definition.ts`), esecutore HTTP (`executor.ts`), regole degli header verso le app (`headers.ts`: autenticazione e header fissi), oscuramento degli argomenti sensibili (`sensitive.ts`)
+  (`definition.ts`), esecutore HTTP (`executor.ts`), regole degli header verso le app (`headers.ts`: autenticazione e header fissi), filtro di rete per gli indirizzi delle App (`app-network.ts`: `parseAppBaseUrl`, `checkAppAddress`, `appFetch`; `app-network-scan.ts`: avviso all'avvio), oscuramento degli argomenti sensibili (`sensitive.ts`)
 - `artifacts/api-server/src/lib/secrets.ts` — cifratura AES-256-GCM dei segreti di servizio (anche il token GitHub)
 - `artifacts/api-server/src/lib/users.ts` — utenti e identità (`resolveLogin`, `linkIdentity`, `unlinkIdentity`; `isAllowed` serve solo alla semina e alla chiave d'emergenza di `ALLOWED_EMAILS`)
 - `artifacts/api-server/src/lib/org/` — organizzazioni (vedi "Organizzazioni di Botcave"): tipi e permessi (`types.ts`, `permissions.ts` con `can()`), messaggi fissi (`messages.ts`, `ORG_MESSAGES`), caricamento e controllo degli oggetti (`load.ts`, `check.ts`),
@@ -405,6 +406,7 @@ Lingua: italiano per commenti, documentazione, issue e messaggi di commit. Codic
   (`checkExtraHeaders`, insieme a `checkAuthHeaderName`): al più 10, nomi validi e non ripetuti, diversi dagli header di autenticazione
   (ricontrollato anche quando la PATCH cambia `userAuth`/`serviceAuth`), valori di 1..500 caratteri visibili su una riga e mai credenziali
   (`looksLikeCredential`), altrimenti 400 «extraHeaders: …». Migrazione `docs/migrations/2026-11-header-app.sql` (additiva, PRIMA del merge)
+  Gli indirizzi (`base_url`, `internal_base_url`, `mcp_url`, `openapi_url`) passano dal filtro di rete, e cambiandone l'origine il segreto di servizio si cancella (vedi «App e rete» in "Organizzazioni di Botcave").
   Organizzazioni: vedi "App con organizzazioni".
 - **Agent**: appartiene a una App; `system_prompt`, `model` (facoltativo: senza modello le run rispondono 409), stato (draft/active/inactive),
   `confirm_writes` (conferma delle scritture: le L1 vanno in «Da confermare»; sempre vera per il `general`), ruolo:
@@ -419,7 +421,7 @@ Lingua: italiano per commenti, documentazione, issue e messaggi di commit. Codic
 
 ## Organizzazioni di Botcave
 
-- Spec: `docs/superpowers/specs/2026-12-21-botcave-organizzazioni-design.md` (tappa 1 di 4; chiude B6 e B8 della revisione del 18 dicembre, B7 è la tappa 2); piano `docs/superpowers/plans/2026-12-21-botcave-organizzazioni-tappa-1.md`.
+- Spec: `docs/superpowers/specs/2026-12-21-botcave-organizzazioni-design.md` (tappe 1 e 2 di 4; la 1 chiude B6 e B8 della revisione del 18 dicembre, la 2 B7); piani `docs/superpowers/plans/2026-12-21-botcave-organizzazioni-tappa-1.md` e `2026-12-24-botcave-organizzazioni-tappa-2.md`.
   Dove il codice differisce dalla spec vale il codice, descritto qui. Più organizzazioni nello stesso database: ogni oggetto è di una, ogni richiesta lavora in una con un ruolo (`admin` | `member`). Codice in `lib/org/`.
   Da non confondere con "App con organizzazioni" (le organizzazioni interne delle app ospiti).
 - **Dati**: `organizations` (nome 1..80, slug unico `^[a-z0-9][a-z0-9-]{1,39}$`, `monthly_budget_usd` per la tappa 4, `created_by`), `organization_members` (`role`, `added_by`, `UNIQUE(organization_id, user_id)`), `organization_invites` (`kind`
@@ -504,8 +506,15 @@ Lingua: italiano per commenti, documentazione, issue e messaggi di commit. Codic
   (`team_instances`, `runs`, `pending_actions`, `agent_triggers`, `analyses`, `bug_reports`) e toglie il vecchio indice globale dei nomi dei modelli di squadra; `audit_events`, `character_conversations` e `character_messages` restano nullable.
   **Prima di applicarlo va corretto**: il controllo iniziale non deve includere `audit_events`; i token `api_tokens` dei nodi non hanno organizzazione (serve un `CHECK (node_id IS NOT NULL OR organization_id IS NOT NULL)` al posto del
   `NOT NULL`, altrimenti abbinare un Mac o rigenerarne il token darebbe 500); le righe scritte dal container vecchio durante il deploy vanno riallineate. In attesa del sì di Ivan. Nessuna variabile nuova: cambia il significato di `ALLOWED_EMAILS`.
-- Rischi accettati: niente Row Level Security; il test di copertura vale per le route, non per le query interne (riviste a mano nella tappa 1). Restano: **tappa 2** (App e rete, B7: segreto cancellato al cambio d'origine di un indirizzo o dell'header
-  di servizio, filtro di rete per gli indirizzi con `APP_INTERNAL_HOSTS`), **tappa 3** (console: pagine Organizzazione e Piattaforma, inviti, cambio d'organizzazione, «Proponi una modifica», «Cedi la squadra»), **tappa 4** (account AI
+- **App e rete** (tappa 2, spec §6.4, B7; nessuna migrazione):
+  - *Filtro di rete* (`lib/tools/app-network.ts`): mai loopback, link-local, metadati del cloud o reti private, salvo gli host di `APP_INTERNAL_HOSTS` (`host:porta` separati da virgole, confronto esatto su nome minuscolo senza punto finale e porta effettiva, 80/443 se assente;
+    non impostata = `localhost:3000`, l'App 4; vuota = nessuno; le voci senza porta si scartano in silenzio; letta a ogni chiamata, ma una connessione già aperta si riusa). Al salvataggio (`checkAppAddress`, **senza DNS**: IP letterali non pubblici e nomi interni, cioè `localhost`, etichetta singola, `.local`, `.internal`, `metadata.google.internal`)
+    su POST e PATCH delle App (400 «<campo>: indirizzo dell'app non ammesso: …»; per `openapiUrl`, che può avere una query, si guarda solo l'origine) e al passo `register` di «Nuova app da zero» (solo lì, sul dominio). A ogni connessione (`appFetch`, con `undici`): l'indirizzo risolto si ricontrolla, TUTTI gli indirizzi del nome devono essere pubblici e il socket si collega a quelli verificati (niente DNS rebinding);
+    è il `fetch` predefinito di esecutore HTTP, client MCP e lettura dell'OpenAPI (un candidato rifiutato si salta). Al modello e all'utente arriva solo il messaggio fisso (`APP_NETWORK_MESSAGES`), nel log id dell'App, host e motivo (`logAppNetworkBlock`), mai l'indirizzo risolto. Deroga dei test: `CASELLO_TEST_ALLOW_LOOPBACK=1` con `NODE_ENV` ≠ `production` ammette il loopback.
+  - *App salvate prima del filtro*: all'avvio `scanAppAddresses` scrive nel log gli id delle App con un indirizzo non ammesso (senza DNS, non blocca l'avvio); le loro chiamate falliscono finché l'indirizzo non si corregge o l'host non entra in `APP_INTERNAL_HOSTS`.
+  - *Segreti legati alla destinazione* (PATCH `/api/apps/:id`, `routes/apps.ts`): se cambia l'origine di `baseUrl`, `internalBaseUrl` o `mcpUrl` (anche da o verso null) o l'header di `serviceAuth` (senza maiuscole; togliere l'autenticazione conta) e il corpo non porta `serviceSecret` (nuovo o null), il segreto salvato si cancella nella stessa UPDATE; il solo percorso non conta. Il token GitHub manuale si cancella quando cambia `sourceRepo` senza un `sourceToken` non vuoto.
+    Nel registro `app.update` porta `serviceSecretCleared` / `sourceTokenCleared` (solo se c'era qualcosa da cancellare); la console avvisa prima di salvare (`src/lib/app-secret-reset.ts`, modulo dell'App e carta del codice).
+- Rischi accettati: niente Row Level Security; il test di copertura vale per le route, non per le query interne (riviste a mano nella tappa 1). Restano: **tappa 3** (console: pagine Organizzazione e Piattaforma, inviti, cambio d'organizzazione, «Proponi una modifica», «Cedi la squadra»), **tappa 4** (account AI
   dell'organizzazione, regola del modello personale, tetto e spesa dell'organizzazione; fino ad allora dopo una cessione la spesa resta al proprietario dei modelli).
 
 ## Aggiornamenti in tempo reale delle run
@@ -569,7 +578,7 @@ Lingua: italiano per commenti, documentazione, issue e messaggi di commit. Codic
 ## Registro delle azioni
 
 - Issue #115. Traccia consultabile di chi ha fatto cosa e quando sulle operazioni sensibili, prima di aprire Botcave ad altri utenti (`lib/audit/`). Migrazione `docs/migrations/2026-11-24-registro-azioni.sql` (additiva, la applica il deploy); nessuna variabile nuova.
-- **Dati** (`audit_events`, utente `CASCADE`): `action` (codice, es. `api_token.create`, `pending_action.approve`, `auth.login`), `object_type` e `object_id`, `detail` jsonb (solo valori scelti dal codice: enum, conteggi, id, booleani come «segreto cambiato»), `via` (`session`, `token`, `embed`, `mcp`, `alfred`), `token_id`, `ip` (`req.ip`), `created_at`. Mai corpo della richiesta, risposta, segreti, token, argomenti o testi dell'utente: `cleanDetail` tiene al più 10 campi semplici, stringhe ≤ 100 caratteri e mette `***` su ciò che sembra una credenziale (`looksLikeCredential`). Conservazione 365 giorni (`startAuditSweeper`: 5 minuti dopo l'avvio e poi ogni giorno).
+- **Dati** (`audit_events`, utente `CASCADE`): `action` (codice, es. `api_token.create`, `pending_action.approve`, `auth.login`), `object_type` e `object_id`, `detail` jsonb (solo valori scelti dal codice: enum, conteggi, id, booleani come «segreto cambiato» o «segreto cancellato»), `via` (`session`, `token`, `embed`, `mcp`, `alfred`), `token_id`, `ip` (`req.ip`), `created_at`. Mai corpo della richiesta, risposta, segreti, token, argomenti o testi dell'utente: `cleanDetail` tiene al più 10 campi semplici, stringhe ≤ 100 caratteri e mette `***` su ciò che sembra una credenziale (`looksLikeCredential`). Conservazione 365 giorni (`startAuditSweeper`: 5 minuti dopo l'avvio e poi ogni giorno).
 - **Scrittura**: il middleware `auditRoutes()` (montato in `routes/index.ts` subito dopo `requireAuth`) confronta metodo e percorso con `AUDIT_ROUTES` e, a risposta 2xx inviata, scrive l'evento con `auditEventFor` (id dal percorso o, per le creazioni, dalla risposta JSON tenuta solo in memoria). Route registrate: revisione delle voci dell'analisi (`PATCH /analysis-items/:id`), approva/rifiuta in «Da confermare», decisioni sulle schede (piano, squadra, personaggi, istruzioni personali), token personali, account AI, modelli, tetto dell'utente, App (creazione, modifica con `serviceSecretChanged`/`sourceTokenChanged`, eliminazione, segreto d'identità, impostazioni e chiusura delle segnalazioni), nuova app da zero, eliminazione di agenti e tool, segreti e eliminazione degli inneschi, nodi e abbinamenti (mai il codice), revoca delle app collegate, istruzioni personali, ciclo di evoluzione, attivazione, chiusura, PLAN e tetto delle squadre. Una route nuova sensibile si aggiunge a `AUDIT_ROUTES`. Eventi espliciti con `recordAudit`: accesso Google e GitHub (`auth.login`), collegamento e scollegamento di GitHub, approva e rifiuta dal centralino `/mcp` (`via: mcp`) e dalla conferma a voce di Alfred (`via: alfred`) in `approvePending`/`rejectPending`. Un errore di scrittura non tocca la richiesta (log con il solo nome dell'errore).
 - **Lettura**: `GET /api/account/audit-events?limit=1..100&before=<id>` (solo login, `sessionOnly`; solo gli eventi dell'utente, dal più recente, `nextBefore` per la pagina dopo). Console: carta «Registro delle azioni» in Account (`audit-events-section.tsx`, testi in `src/lib/audit-events.ts`) con azione, oggetto, quando, canale, IP e dettaglio, «Mostra altri 50».
 - Fuori ambito: registro visibile a un amministratore per tutti gli utenti, esportazione, eventi delle run e delle squadre (hanno già timeline e bollettino).
@@ -662,7 +671,7 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   run), L2 azione con effetti verso terzi (mai eseguita dalla run: va in coda e la decide l'utente), L3 mai offerta al
   modello. `levelOverride` può solo alzare il livello. Livello dei tool MCP: `_meta["casello/level"]` del server; senza,
   `readOnlyHint` → L0, altrimenti L2.
-- Server MCP dell'app: `apps.mcp_url` (stesse regole di indirizzo e autenticazione dell'app); i suoi strumenti diventano
+- Server MCP dell'app: `apps.mcp_url` (stesse regole di indirizzo, filtro di rete e autenticazione dell'app); i suoi strumenti diventano
   tool `kind mcp` con `definition {mcpName}`. «Aggiorna strumenti» = `POST /api/apps/:id/mcp-tools/refresh` (6/min): nuovi
   → `draft`, cambiati → aggiornati, spariti → `disabled`; omonimi di tool esistenti o nomi non validi → `conflicts`;
   nomi ripetuti dal server → 502. Client (`lib/tools/mcp-client.ts`): `tools/list` 30 s e max 500 strumenti,
@@ -1473,7 +1482,8 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   `cancelled` all'avvio.
 - L'esecutore raggiunge solo `internal_base_url` (o `base_url`) + path del tool: dagli argomenti del
   modello arrivano solo valori codificati. Gli indirizzi e gli header di autenticazione si validano
-  già al salvataggio dell'app.
+  già al salvataggio dell'app, e ogni connessione (tool HTTP e MCP, senza seguire redirect) passa dal
+  filtro di rete: solo indirizzi pubblici o host di `APP_INTERNAL_HOSTS` (vedi «App e rete» in "Organizzazioni di Botcave").
 - Il token dell'utente vive solo in memoria per la durata della run: mai nel DB né nei log. Credenziali
   rimandate dall'app nelle risposte vengono sostituite con `***`; gli argomenti `x-sensitive` sono
   oscurati nei passi e nell'azione in coda pubblica.
@@ -1755,7 +1765,7 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
 - Migrazione: `docs/migrations/2026-10-token-api.sql` (additiva, idempotente): da applicare in produzione PRIMA del
   merge e da segnalare nella PR.
 - Casello come app di sé stesso (App 4, spec `docs/superpowers/specs/2026-11-09-botcave-responsabile-di-se-stesso-design.md`): `internal_base_url` `http://localhost:3000`
-  (l'API chiama sé stessa), autenticazione di servizio header `Authorization` + scheme `Bearer`, tool con identità `service`, segreto di servizio = token personale con
+  (l'API chiama sé stessa: ammesso dal filtro di rete con il valore predefinito di `APP_INTERNAL_HOSTS`; se la variabile si imposta deve contenere `localhost:3000`), autenticazione di servizio header `Authorization` + scheme `Bearer`, tool con identità `service`, segreto di servizio = token personale con
   ambito `agent`; catalogo dei tool in `docs/botcave-self/catalogo-tool.json`.
 - In sviluppo con `AUTH_DISABLED=true` l'utente `dev@localhost` è admin dell'organizzazione iniziale (creata «Sviluppo» se manca): i suoi token valgono lì.
 
@@ -2830,6 +2840,8 @@ modello del centralino: `GET|PUT /api/account/centralino-model`, solo login).
   GitHub (tutte facoltative: se ne manca una GitHub è disattivato e nei log compaiono i nomi mancanti):
   `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`,
   `GITHUB_APP_PRIVATE_KEY` (PEM, a capo veri o `\n`); `GITHUB_API_BASE`/`GITHUB_WEB_BASE` solo per i test.
+- `APP_INTERNAL_HOSTS` (`host:porta` separati da virgole, facoltativa, solo su `casello-api`): host interni che le App possono raggiungere nonostante il filtro di rete; non impostata = `localhost:3000` (l'App 4), vuota = nessuno; se si imposta, ripetere `localhost:3000` (vedi «App e rete» in "Organizzazioni di Botcave").
+  **Prima del deploy che introduce il filtro** controllare `internal_base_url`, `base_url`, `mcp_url` e `openapi_url` delle App esistenti (es. nomi Docker di Coolify o IP privati in `internal_base_url`) e mettere quegli host nella variabile, altrimenti le loro chiamate falliscono; all'avvio l'avviso nel log «App con indirizzi non ammessi dal filtro di rete» elenca gli id.
 - `EMBED_ALLOWED_ORIGINS` (origini `https://…` separate da virgola, oggi `https://hubup.fantamister.cloud`; vuota = incorporamento spento) va impostata su
   **entrambi** i container, `casello-api` e `casello-web` (vedi "Botcave incorporabile (app ospiti)"); aggiungere un'app = aggiornarla nei due e rifare il deploy.
 - `APP_TEMPLATE_REPO` (default `TwentIvan/botcave-modello-app`) e `APP_BASE_DOMAIN` (default `fantamister.cloud`), facoltative, solo su `casello-api`: repository modello e dominio proposto dal modulo «Nuova app da zero» (vedi "Nuova app da zero").

@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
 import { sql, eq, and, gte, desc, inArray } from "drizzle-orm";
-import { currentUserId } from "../lib/auth";
+import { currentUserId, orgActor } from "../lib/auth";
 import { orgScope } from "../lib/org/scope";
 import { db, aiAccountsTable, appsTable, agentsTable, agentTriggersTable, evolutionCyclesTable, nodesTable, runsTable, pendingActionsTable, usersTable } from "@workspace/db";
 import { GetDashboardStatsResponse } from "@workspace/api-zod";
@@ -129,8 +129,9 @@ router.get("/dashboard/stats", async (req, res) => {
   const queueFullDrops = drops?.recent ? drops.count : 0;
   const queueFullLastAt = drops?.recent ? drops.lastAt : null;
 
-  // Usi di modelli ritirati o in dismissione che toccano l'utente: modelli dei suoi account e sue impostazioni
-  const modelDeprecations = (await findDeprecatingUses()).filter((u) => u.ownerUserId === userId || u.userId === userId).length;
+  // Usi di modelli ritirati o in dismissione che toccano l'utente: modelli dei suoi account e sue impostazioni, con gli
+  // oggetti condivisi della sola organizzazione della richiesta
+  const modelDeprecations = (await findDeprecatingUses({ organizationId: orgActor(req).organizationId })).filter((u) => u.ownerUserId === userId || u.userId === userId).length;
 
   res.json(
     GetDashboardStatsResponse.parse({

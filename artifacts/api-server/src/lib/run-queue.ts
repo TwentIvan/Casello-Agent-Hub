@@ -135,6 +135,7 @@ async function schedulePass(): Promise<void> {
   const maxRunning = policy.maxRunningRuns;
   const maxPerAgent = policy.maxRunningPerAgent;
   const busy = new Map<number, number>(launched);
+  // Trasversale alle organizzazioni: i limiti di concorrenza della flotta sono globali di Botcave (ruling del Task 8)
   const running = await db
     .select({ id: runsTable.id, agentId: runsTable.agentId })
     .from(runsTable)

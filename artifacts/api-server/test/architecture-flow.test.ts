@@ -124,10 +124,12 @@ beforeEach(async () => {
     .returning();
   modelId = model!.id;
 
+  // Le due App nella stessa organizzazione: Barbara legge per slug solo le App della sua (spec organizzazioni §7)
+  const organizationId = await createOrg();
   const mk = async (name: string, slug: string, repo: string) => {
     const [a] = await db
       .insert(appsTable)
-      .values({ organizationId: await createOrg(), name, slug, baseUrl: "http://localhost:1", sourceType: "github", sourceRepo: repo, sourceBranch: "main", sourceInstallationId: 11, functionalDescription: `Descrizione di ${name}.` })
+      .values({ organizationId, name, slug, baseUrl: "http://localhost:1", sourceType: "github", sourceRepo: repo, sourceBranch: "main", sourceInstallationId: 11, functionalDescription: `Descrizione di ${name}.` })
       .returning();
     const [lead] = await db.insert(agentsTable).values({ appId: a!.id, name: "Responsabile", role: "general", status: "active", aiModelId: modelId }).returning();
     return { app: a!, leadId: lead!.id };

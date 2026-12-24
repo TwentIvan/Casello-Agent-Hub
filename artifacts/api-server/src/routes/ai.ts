@@ -337,6 +337,8 @@ async function usedByMessage(accountId: number, executor: Tx | typeof db = db): 
     .orderBy(asc(analysesTable.id))
     .limit(USED_BY_MAX_NAMES + 1);
   const teams = new Map<number, string>();
+  // Trasversale alle organizzazioni (voluto): l'account è personale e un suo modello usato da una squadra attiva di
+  // qualunque organizzazione ne blocca l'eliminazione; il proprietario è (o è stato) membro di quelle organizzazioni
   for (const use of await listModelUses({ accountId }, executor)) {
     if (use.kind === "team_role" && use.teamStatus === "active") teams.set(use.refId, use.refName);
   }

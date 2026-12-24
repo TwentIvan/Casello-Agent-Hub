@@ -28,7 +28,7 @@ import { recordProposal } from "../proposals";
 import { characterModelFor } from "../settings";
 import { toolFail, toolOk, type PageContext, type SubjectHandler, type TurnContext } from "../types";
 import type { OrgActor } from "../../org/types";
-import { chooseCurrentOrganization, membership } from "../../org/membership";
+import { actorFromContext, type OrgContext } from "../../org/context";
 
 const MAX_CONTEXT_TEAMS = 30;
 const MAX_TASKS = 5;
@@ -66,31 +66,48 @@ async function findOpenThread(userId: number): Promise<CharacterConversation | n
   return row ?? null;
 }
 
-async function insertThread(userId: number): Promise<CharacterConversation> {
+async function insertThread(userId: number, organizationId: number): Promise<CharacterConversation> {
   const aiModelId = await characterModelFor(userId, "alfred");
   const [row] = await db
     .insert(characterConversationsTable)
-    .values({ userId, character: "alfred", subjectType: "alfred_thread", subjectId: null, subjectTitle: "Alfred", aiModelId, title: "" })
+    .values({ userId, character: "alfred", subjectType: "alfred_thread", subjectId: null, subjectTitle: "Alfred", aiModelId, title: "", organizationId })
     .returning();
   return row!;
 }
 
-/** Il filo aperto di Alfred dell'utente; se manca lo crea con il modello di Alfred. Due richieste insieme: stesso filo. */
-export async function getAlfredThread(userId: number): Promise<CharacterConversation> {
+/**
+ * Il filo di Alfred lavora nell'organizzazione da cui l'utente scrive (quella della richiesta): il filo è uno per utente,
+ * l'organizzazione si aggiorna a ogni lettura e a ogni messaggio. Il turno la legge dalla conversazione.
+ */
+export async function stampThreadOrganization(conv: CharacterConversation, organizationId: number): Promise<CharacterConversation> {
+  if (conv.organizationId === organizationId) return conv;
+  const [row] = await db
+    .update(characterConversationsTable)
+    .set({ organizationId })
+    .where(eq(characterConversationsTable.id, conv.id))
+    .returning();
+  return row ?? conv;
+}
+
+/**
+ * Il filo aperto di Alfred dell'utente, nell'organizzazione della richiesta; se manca lo crea con il modello di Alfred. Due
+ * richieste insieme: stesso filo.
+ */
+export async function getAlfredThread(userId: number, organizationId: number): Promise<CharacterConversation> {
   const open = await findOpenThread(userId);
-  if (open) return open;
+  if (open) return stampThreadOrganization(open, organizationId);
   try {
-    return await insertThread(userId);
+    return await insertThread(userId, organizationId);
   } catch (err) {
     if (!isUniqueViolation(err)) throw err;
     const again = await findOpenThread(userId);
-    if (again) return again;
+    if (again) return stampThreadOrganization(again, organizationId);
     throw err;
   }
 }
 
 /** Archivia il filo aperto (resta in sola lettura) e ne apre uno nuovo. */
-export async function restartAlfredThread(userId: number): Promise<CharacterConversation> {
+export async function restartAlfredThread(userId: number, organizationId: number): Promise<CharacterConversation> {
   await db
     .update(characterConversationsTable)
     .set({ archivedAt: new Date() })
@@ -101,7 +118,7 @@ export async function restartAlfredThread(userId: number): Promise<CharacterConv
         isNull(characterConversationsTable.archivedAt),
       ),
     );
-  return getAlfredThread(userId);
+  return getAlfredThread(userId, organizationId);
 }
 
 // --- Strumenti -----------------------------------------------------------------------------------
@@ -183,14 +200,11 @@ type ToolName = keyof typeof SCHEMAS;
 const isToolName = (name: string): name is ToolName => Object.hasOwn(SCHEMAS, name);
 
 /**
- * Attore delle squadre per il filo scritto di Alfred: la conversazione è personale e il turno non porta l'organizzazione della
- * richiesta, quindi vale l'organizzazione attiva dell'utente (l'ultima usata, `chooseCurrentOrganization`) con il suo ruolo.
- * Senza organizzazione nessuna squadra è visibile (0 non è l'id di nessuna).
+ * Attore delle squadre e della coda per il filo scritto di Alfred: l'organizzazione della conversazione (quella da cui
+ * l'utente ha scritto, salvata dalla richiesta) con il suo ruolo lì. Senza organizzazione nessuna squadra è visibile.
  */
-async function threadActor(userId: number): Promise<OrgActor> {
-  const organizationId = await chooseCurrentOrganization(userId);
-  const role = organizationId === null ? null : await membership(userId, organizationId);
-  return { userId, organizationId: organizationId ?? 0, role: role ?? "member", channel: "session" };
+function threadActor(org: OrgContext): OrgActor {
+  return actorFromContext(org, "session");
 }
 
 async function voiceDetail(actor: OrgActor, id: number) {
@@ -232,11 +246,12 @@ async function proposeDecision(ctx: TurnContext, a: z.infer<typeof SCHEMAS.propo
   const exclude = normalizeExclude(a.escludi);
   if (exclude === null) return toolFail(PROPOSAL_MESSAGES.badExclude);
   if (exclude.length > 0 && a.decisione !== "approva") return toolFail(CENTRALINO_MESSAGES.excludeOnlyWithApprove);
-  const q = await pendingQueue(await threadActor(ctx.userId));
+  const actor = threadActor(ctx.org);
+  const q = await pendingQueue(actor);
   const item = q.actions.find((x) => x.number === a.numero);
   if (!item) return toolFail(ALFRED_THREAD_MESSAGES.actionNotFound);
   // Esclusioni controllate subito sui passi della voce (CentralinoError → messaggio fisso)
-  const preview = a.decisione === "approva" ? await previewExclusion(ctx.userId, item.number, exclude) : null;
+  const preview = a.decisione === "approva" ? await previewExclusion(actor, item.number, exclude) : null;
   const payload = {
     number: item.number,
     decision: a.decisione,
@@ -271,9 +286,8 @@ async function runTool(call: ChatToolCall, ctx: TurnContext): Promise<string> {
   const parsed = SCHEMAS[call.name].safeParse(parseArgs(call.arguments));
   if (!parsed.success) return toolFail(ALFRED_THREAD_MESSAGES.badArgs);
   const a = parsed.data as Record<string, unknown>;
-  const userId = ctx.userId;
   try {
-    const actor = await threadActor(userId);
+    const actor = threadActor(ctx.org);
     switch (call.name) {
       case "squadre_stato":
         // Il modello della chat riassume da sé: nessuna chiamata al modello del centralino, fuori dai tetti dei personaggi
@@ -287,17 +301,17 @@ async function runTool(call: ChatToolCall, ctx: TurnContext): Promise<string> {
       case "coda_da_confermare":
         return toolOk(await queueView(actor));
       case "leggi_proposta":
-        return toolOk(await readProposal(userId, a["numero"] as number));
+        return toolOk(await readProposal(actor, a["numero"] as number));
       case "scrivi_al_capo":
         return toolOk(await messageToLead(actor, a["id"] as number, a["testo"] as string));
       case "elenca_app":
-        return toolOk(await listLeadApps(userId));
+        return toolOk(await listLeadApps(actor));
       case "chiedi_al_responsabile": {
         const hostApp = ctx.page?.page === "host" ? ctx.page.host?.app : undefined;
-        return toolOk(await askProductLead(userId, { richiesta: a["richiesta"] as string, app: a["app"] as string | undefined, hostApp }));
+        return toolOk(await askProductLead(actor, { richiesta: a["richiesta"] as string, app: a["app"] as string | undefined, hostApp }));
       }
       case "leggi_run": {
-        const run = await readLeadRun(userId, a["id"] as number | undefined);
+        const run = await readLeadRun(actor, a["id"] as number | undefined);
         return run ? toolOk(run) : toolFail(ALFRED_THREAD_MESSAGES.runNotFound);
       }
       case "proponi_decisione":
@@ -311,9 +325,10 @@ async function runTool(call: ChatToolCall, ctx: TurnContext): Promise<string> {
 
 // --- Contesto ------------------------------------------------------------------------------------
 
-async function buildContext(userId: number, page: PageContext | null): Promise<string[]> {
+async function buildContext(org: OrgContext, page: PageContext | null): Promise<string[]> {
   // Elenco senza `teamsStatus`: il contesto si costruisce a ogni turno e non deve chiamare modelli
-  const actor = await threadActor(userId);
+  const actor = threadActor(org);
+  const userId = org.userId;
   // Squadre che l'utente guida nella sua organizzazione attiva
   const teams = await listInstances(
     { status: "active" },
@@ -343,7 +358,7 @@ export const alfredThreadSubject: SubjectHandler = {
   character: "alfred",
   type: "alfred_thread",
   resolve: async () => ({ title: "Alfred" }),
-  context: (userId, _subjectId, page) => buildContext(userId, page),
+  context: (org, _subjectId, page) => buildContext(org, page),
   tools: ALFRED_THREAD_TOOLS,
   runTool,
 };

@@ -136,20 +136,20 @@ export async function runAlfredTool(actor: OrgActor, sessionId: number, name: st
       case "scrivi_al_capo":
         return { ok: true, result: await messageToLead(actor, a["id"] as number, a["testo"] as string) };
       case "leggi_proposta":
-        return { ok: true, result: await readProposal(userId, a["numero"] as number) };
+        return { ok: true, result: await readProposal(actor, a["numero"] as number) };
       case "elenca_app":
-        return { ok: true, result: await listLeadApps(userId) };
+        return { ok: true, result: await listLeadApps(actor) };
       case "chiedi_al_responsabile":
-        return { ok: true, result: await askProductLead(userId, { richiesta: a["richiesta"] as string, app: a["app"] as string | undefined }) };
+        return { ok: true, result: await askProductLead(actor, { richiesta: a["richiesta"] as string, app: a["app"] as string | undefined }) };
       case "leggi_run": {
-        const run = await readLeadRun(userId, a["id"] as number | undefined);
+        const run = await readLeadRun(actor, a["id"] as number | undefined);
         return run ? { ok: true, result: run } : { ok: false, error: "run non trovata" };
       }
       case "prepara_decisione":
         // `escludi` arriva grezzo: lo normalizza `prepareDecision` dopo aver chiuso le conferme aperte
-        return { ok: true, result: await prepareDecision(userId, sessionId, a as Parameters<typeof prepareDecision>[2]) };
+        return { ok: true, result: await prepareDecision(actor, sessionId, a as Parameters<typeof prepareDecision>[2]) };
       case "conferma_decisione":
-        return { ok: true, result: await confirmDecision(userId, sessionId, a["codice"] as string) };
+        return { ok: true, result: await confirmDecision(actor, sessionId, a["codice"] as string) };
     }
   } catch (err) {
     if (err instanceof CentralinoError || err instanceof InstanceError || err instanceof ConfirmationError) return { ok: false, error: err.message };

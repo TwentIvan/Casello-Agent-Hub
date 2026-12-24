@@ -52,6 +52,7 @@ import {
   loadInstructionProposalStatuses,
 } from "./instruction-proposals";
 import { createTurnContext } from "./proposals";
+import { conversationOrg } from "./conversations";
 import { findSubject } from "./registry";
 import {
   CHARACTER_MESSAGES,
@@ -217,7 +218,7 @@ export async function startCharacterTurn(
   if (!found) throw new CharacterError(404, CHARACTER_MESSAGES.notFound);
   if (found.archivedAt !== null) throw new CharacterError(409, CHARACTER_MESSAGES.archived);
   const handler = findSubject(found.subjectType);
-  if (!handler || handler.character !== found.character || !(await handler.resolve(found.userId, found.subjectId))) {
+  if (!handler || handler.character !== found.character || !(await handler.resolve(await conversationOrg(found), found.subjectId))) {
     throw new CharacterError(409, CHARACTER_MESSAGES.subjectGone);
   }
 
@@ -330,7 +331,8 @@ async function runCharacterTool(
     if (isInstructionProposalTool(call.name)) return await proposer.run(call.arguments);
     // Architettura e best practice (solo Lucius): testo semplice, avvolto come gli altri lettori
     if (lucius && isArchitectureTool(call.name)) {
-      const text = await runArchitectureChatTool(lucius.architectureApp, call.arguments);
+      // Gli slug solo nell'organizzazione della conversazione
+      const text = await runArchitectureChatTool(lucius.architectureApp, call.arguments, ctx.org.organizationId);
       return text.startsWith("Errore: ") ? toolFail(text.slice("Errore: ".length)) : toolOk(text);
     }
     if (lucius?.searcher && isBestPracticeTool(call.name)) {
@@ -365,11 +367,16 @@ async function runCharacterTool(
   }
 }
 
-async function botNameFor(character: Character, page: PageContext | null, subjectApp: App | null): Promise<string | undefined> {
+async function botNameFor(character: Character, page: PageContext | null, subjectApp: App | null, organizationId: number): Promise<string | undefined> {
   let app: App | null = null;
   if (character === "lucius") app = subjectApp;
   else if (page?.page === "host" && page.host) {
-    [app = null] = await db.select().from(appsTable).where(eq(appsTable.slug, page.host.app)).limit(1);
+    // L'App ospite solo nell'organizzazione della conversazione
+    [app = null] = await db
+      .select()
+      .from(appsTable)
+      .where(and(eq(appsTable.slug, page.host.app), eq(appsTable.organizationId, organizationId)))
+      .limit(1);
   }
   return app ? resolveBotNames(app)[character] : undefined;
 }
@@ -430,24 +437,27 @@ async function executeCharacterTurnInner(conversationId: number, assistantMessag
         content = blocked;
       } else {
         const { history, userMessage, page } = await loadHistory(conversationId, assistantMessageId);
+        // Organizzazione della conversazione (quella della richiesta che l'ha creata o, per il filo di Alfred, da cui
+        // l'utente ha scritto) con il ruolo dell'utente lì: argomento, strumenti e letture restano dentro di essa
+        const org = await conversationOrg(conv);
         const [subjectData, memory, personalInstructions] = await Promise.all([
-          handler.context(conv.userId, conv.subjectId, page),
+          handler.context(org, conv.subjectId, page),
           memoryContextBlock(conv.userId, character),
           personalInstructionsBlock(conv.userId, character),
         ]);
-        const code = handler.codeApp ? await handler.codeApp(conv.userId, conv.subjectId) : null;
-        const codeRunner = code?.available ? new CodeToolRunner(conv.userId, code.defaultAppId) : null;
+        const code = handler.codeApp ? await handler.codeApp(org, conv.subjectId) : null;
+        const codeRunner = code?.available ? new CodeToolRunner(conv.userId, code.defaultAppId, org.organizationId) : null;
         // Un solo lettore di pagine web per turno (sempre offerto)
         const webReader = new WebPageReader(conv.userId);
         // Lucius: `leggi_architettura` sempre; best practice (ricerca, istruzioni e dati) solo con l'interruttore della conversazione
         const isLucius = character === "lucius";
         const bestPractice = isLucius && conv.bestPractice;
-        const architectureApp = isLucius && handler.architectureApp ? await handler.architectureApp(conv.userId, conv.subjectId) : null;
+        const architectureApp = isLucius && handler.architectureApp ? await handler.architectureApp(org, conv.subjectId) : null;
         const lucius = isLucius ? { architectureApp, searcher: bestPractice ? new BestPracticeSearcher(conv.userId) : null } : null;
         const extraInstructions = [...(codeRunner ? [CODE_INSTRUCTIONS_GENERAL] : []), ...(bestPractice ? [BEST_PRACTICE_INSTRUCTIONS] : [])].join("\n");
         // Nome del personaggio per l'App: Alfred dall'App della pagina ospite (`host.app`, per l'embed verificata dalla route
         // sul token), Lucius dall'App dell'argomento; senza App resta il nome canonico
-        const displayName = await botNameFor(character, page, architectureApp);
+        const displayName = await botNameFor(character, page, architectureApp, org.organizationId);
         const contextMessages = buildCharacterMessages({
           character,
           ...(displayName !== undefined ? { displayName } : {}),
@@ -466,7 +476,7 @@ async function executeCharacterTurnInner(conversationId: number, assistantMessag
           await turnAttachments("character", conversationId, assistantMessageId, "character_messages"),
         );
         const resolved = await resolveModel(conv.aiModelId, { userId: conv.userId, mustOwn: true });
-        const ctx = createTurnContext({ userId: conv.userId, conversationId, messageId: assistantMessageId, subjectId: conv.subjectId, page });
+        const ctx = createTurnContext({ userId: conv.userId, org, conversationId, messageId: assistantMessageId, subjectId: conv.subjectId, page });
         // Una proposta di istruzioni personali per turno (Alfred scritto e Lucius)
         const proposer = new InstructionProposer({
           userId: conv.userId,

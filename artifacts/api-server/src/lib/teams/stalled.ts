@@ -174,6 +174,8 @@ export async function checkTeam(instanceId: number, now: Date = new Date()): Pro
  */
 export async function watchTeamsOnce(now: Date = new Date()): Promise<{ instanceId: number; outcome: Exclude<TeamCheckOutcome, null> }[]> {
   const cutoff = new Date(now.getTime() - TURN_RETRY_DELAYS_MS[0]);
+  // Trasversale alle organizzazioni (giro dello scheduler): ogni squadra si controlla da sola e il turno di sollecito gira
+  // con la guida e l'organizzazione della sua riga
   const candidates = await db
     .select({ id: teamInstancesTable.id })
     .from(teamInstancesTable)

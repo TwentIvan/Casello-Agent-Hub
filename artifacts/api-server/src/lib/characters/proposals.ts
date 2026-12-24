@@ -216,10 +216,15 @@ class StaleProposal extends Error {}
 
 type Target = { type: "agent" | "skill" | "team_template"; id: string };
 
-/** Blocca la riga dell'oggetto (FOR UPDATE): false se non c'è più. */
-async function lockTarget(tx: Tx, target: Target): Promise<boolean> {
+/** Blocca la riga dell'oggetto (FOR UPDATE): false se non c'è più. La skill per organizzazione e codice, mai per solo codice. */
+async function lockTarget(tx: Tx, target: Target, organizationId: number): Promise<boolean> {
   if (target.type === "skill") {
-    const rows = await tx.select({ id: skillsTable.id }).from(skillsTable).where(eq(skillsTable.code, target.id)).limit(1).for("update");
+    const rows = await tx
+      .select({ id: skillsTable.id })
+      .from(skillsTable)
+      .where(and(eq(skillsTable.code, target.id), eq(skillsTable.organizationId, organizationId)))
+      .limit(1)
+      .for("update");
     return rows.length > 0;
   }
   const numeric = Number(target.id);
@@ -269,7 +274,7 @@ async function acceptLucius(
   if (role !== "admin") throw new CharacterError(403, ORG_MESSAGES.catalogAdminOnly);
 
   // Prima verifica dal pool: un oggetto già cambiato non merita le validazioni
-  if (target && (await subjectHash(target.type, target.id)) !== proposal.targetHash) await stale();
+  if (target && (await subjectHash(target.type, target.id, organizationId)) !== proposal.targetHash) await stale();
 
   let apply: (tx: Tx) => Promise<unknown>;
   try {
@@ -339,8 +344,8 @@ async function acceptLucius(
       const [locked] = await tx.select().from(characterProposalsTable).where(eq(characterProposalsTable.id, proposal.id)).limit(1).for("update");
       if (!locked || locked.status !== "pending") throw new CharacterError(409, CHARACTER_MESSAGES.alreadyDecided);
       if (target) {
-        if (!(await lockTarget(tx, target))) throw new StaleProposal();
-        if ((await subjectHash(target.type, target.id, tx)) !== proposal.targetHash) throw new StaleProposal();
+        if (!(await lockTarget(tx, target, organizationId))) throw new StaleProposal();
+        if ((await subjectHash(target.type, target.id, organizationId, tx)) !== proposal.targetHash) throw new StaleProposal();
       }
       await apply(tx);
       return markDecided(tx, proposal.id, "accepted");
@@ -379,7 +384,7 @@ const sha256 = (text: string): string => createHash("sha256").update(text).diges
  * decisa». Poi il limite di 20/min (`consumeActionDecision`) e la decisione. Se la decisione non avviene la
  * prenotazione si toglie (scheda di nuovo `pending`), o la scheda diventa `stale` se la voce è stata decisa altrove.
  */
-async function acceptDecision(userId: number, proposal: CharacterProposal, conv: CharacterConversation): Promise<CharacterProposal> {
+async function acceptDecision(userId: number, proposal: CharacterProposal, conv: CharacterConversation, organizationId: number): Promise<CharacterProposal> {
   if (conv.character !== "alfred" || conv.subjectType !== "alfred_thread") throw invalid();
   const p = parsePayload(PAYLOADS.decision, proposal.payload);
 
@@ -388,7 +393,8 @@ async function acceptDecision(userId: number, proposal: CharacterProposal, conv:
     .select({ action: pendingActionsTable, identity: appToolsTable.identity })
     .from(pendingActionsTable)
     .leftJoin(appToolsTable, eq(appToolsTable.id, pendingActionsTable.toolId))
-    .where(and(eq(pendingActionsTable.userId, userId), eq(pendingActionsTable.number, p.number)))
+    // Solo una voce dell'organizzazione della richiesta: il numero è per utente, non per organizzazione
+    .where(and(eq(pendingActionsTable.userId, userId), eq(pendingActionsTable.number, p.number), eq(pendingActionsTable.organizationId, organizationId)))
     .limit(1);
   if (!item || item.action.status !== "pending" || sha256(`pending\n${item.action.summary}`) !== proposal.targetHash) {
     await markStale(proposal.id, CHARACTER_MESSAGES.staleItem);
@@ -446,8 +452,10 @@ export async function decideCharacterProposal(
   if (decision === "reject") return toProposalView(await markDecided(db, proposalId, "rejected"));
   const kind = proposal.kind as ProposalKind;
   if (kind === "handoff") return toProposalView(await markDecided(db, proposalId, "accepted"));
-  if (kind === "decision") return toProposalView(await acceptDecision(userId, proposal, conv));
   const org = organizationId ?? (await chooseCurrentOrganization(userId));
   if (org === null) throw new CharacterError(403, ORG_MESSAGES.noOrganization);
+  // Una scheda si accetta solo dall'organizzazione della sua conversazione: da un'altra non esiste (stesso 404)
+  if (conv.organizationId !== org) throw new CharacterError(404, CHARACTER_MESSAGES.proposalNotFound);
+  if (kind === "decision") return toProposalView(await acceptDecision(userId, proposal, conv, org));
   return toProposalView(await acceptLucius(userId, proposal, conv, org));
 }

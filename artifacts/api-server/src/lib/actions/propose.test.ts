@@ -278,7 +278,7 @@ describe("handlePropose", () => {
     const steps = (await loadProposalSteps([row!.id])).get(row!.id)!;
     const view = toProposalView(row!, steps, new Map());
     expect(view!.steps[1]!.refs).toEqual([{ param: "token", step: "p1", field: ["id"] }]);
-    expect(await previewExclusion(userId, row!.number, ["p1"])).toEqual({ excluded: ["p1"], skipped: ["p2"] });
+    expect(await previewExclusion({ userId, organizationId: app.organizationId!, role: "admin", channel: "token" }, row!.number, ["p1"])).toEqual({ excluded: ["p1"], skipped: ["p2"] });
   });
 
   it("voce vecchia senza refs salvati: i riferimenti si ricalcolano dagli argomenti pubblici", async () => {
@@ -290,7 +290,7 @@ describe("handlePropose", () => {
     const [again] = await db.select().from(pendingActionsTable);
     const steps = (await loadProposalSteps([row!.id])).get(row!.id)!;
     expect(toProposalView(again!, steps, new Map())!.steps[1]!.refs).toEqual([{ param: "projectId", step: "p1", field: ["id"] }]);
-    expect(await previewExclusion(userId, row!.number, ["p1"])).toEqual({ excluded: ["p1"], skipped: ["p2"] });
+    expect(await previewExclusion({ userId, organizationId: app.organizationId!, role: "admin", channel: "token" }, row!.number, ["p1"])).toEqual({ excluded: ["p1"], skipped: ["p2"] });
   });
 
   it("seconda proposta nella stessa run con la prima pending", async () => {

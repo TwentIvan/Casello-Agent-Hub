@@ -76,7 +76,7 @@ let orgId: number;
       ["sap.review", undefined],
       ["team.uno", undefined],
     ]);
-    const skill = await getSkill("team.uno");
+    const skill = await getSkill("team.uno", orgId);
     expect(skill).toMatchObject({ name: "Uno", kind: "casello", currentVersion: 1, content: "fai uno", toolHints: ["x"] });
     expect((await listSkills()).map((s) => s.code)).toEqual(["sap.review", "team.uno"]);
     expect(await listTemplates({ archived: false })).toHaveLength(2);

@@ -336,7 +336,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
-    () => run("elenca_app", () => listLeadApps(userId)),
+    () => run("elenca_app", () => listLeadApps(actor)),
   );
 
   server.registerTool(
@@ -350,7 +350,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
       },
     },
     ({ richiesta, app }) =>
-      canDecide ? run("chiedi_al_responsabile", () => askProductLead(userId, { richiesta, app })) : scopeError(),
+      canDecide ? run("chiedi_al_responsabile", () => askProductLead(actor, { richiesta, app })) : scopeError(),
   );
 
   server.registerTool(
@@ -362,7 +362,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
     },
     ({ id }) =>
       run("leggi_run", async () => {
-        const view = await readLeadRun(userId, id);
+        const view = await readLeadRun(actor, id);
         if (!view) throw new CentralinoError("run non trovata");
         return view;
       }),
@@ -389,7 +389,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
       return run("approva", async () => {
         const exclude = normalizeExclude(escludi);
         if (exclude === null) throw new CentralinoError(PROPOSAL_MESSAGES.badExclude);
-        return approvePending(userId, numero, userToken, exclude);
+        return approvePending(actor, numero, userToken, exclude);
       });
     },
   );
@@ -402,7 +402,7 @@ function registerCentralinoTools(server: McpServer, userId: number, scopes: read
       inputSchema: { numero: number, nota: z.string().max(500).optional().describe("Motivo del rifiuto") },
       annotations: { destructiveHint: true },
     },
-    ({ numero, nota }) => (canDecide ? run("rifiuta", () => rejectPending(userId, numero, nota)) : scopeError()),
+    ({ numero, nota }) => (canDecide ? run("rifiuta", () => rejectPending(actor, numero, nota)) : scopeError()),
   );
 }
 

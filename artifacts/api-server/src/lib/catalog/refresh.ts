@@ -363,7 +363,8 @@ async function executeRefresh(runId: number, fetchImpl: typeof fetch): Promise<v
   const { newProviders, versions } = await writeCatalog({ ...merged, offers }, failures.length > 0, now);
   const accounts = await reverifyAccounts();
   await enrichFromCatalog(db, {});
-  // Un errore qui non fa perdere il resto del riepilogo
+  // Un errore qui non fa perdere il resto del riepilogo. Trasversale alle organizzazioni (giro del catalogo): `GET
+  // /catalog/status` mostra a ognuno solo le voci con il modello di un suo account
   const agents = await findDeprecatingAgents({ now }).catch((err: unknown) => {
     logger.warn({ catalogRunId: runId, errName: err instanceof Error ? err.name : "unknown" }, "Agenti con il modello in dismissione non letti");
     return [];

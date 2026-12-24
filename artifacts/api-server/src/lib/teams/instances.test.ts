@@ -71,7 +71,7 @@ describe("istanze di squadra", () => {
   it("da modello: una skill deprecata o uno strumento disabilitato dopo il salvataggio del modello non impediscono la copia", async () => {
     const [tool] = await db.insert(appToolsTable).values({ appId, name: "crea_ordine", kind: "http", status: "active", level: "L1", definition: {} }).returning();
     const template = await createTemplate(userId, { name: "Sviluppo", roles: [trole({ skills: ["sap.review"], tools: [tool!.id] })] }, orgId);
-    await deprecateSkill("sap.review");
+    await deprecateSkill("sap.review", orgId);
     await db.update(appToolsTable).set({ status: "disabled" }).where(eq(appToolsTable.id, tool!.id));
     const view = await createInstance(userId, { templateId: template.id, name: "S", ref: ref() });
     expect(view.roles[0]!.skills[0]).toMatchObject({ code: "sap.review", deprecated: true });
@@ -79,7 +79,7 @@ describe("istanze di squadra", () => {
   });
 
   it("copia dal modello fissando le skill alla versione corrente e ricorda la versione del modello", async () => {
-    await updateSkill("sap.review", { content: "istruzioni v2" });
+    await updateSkill("sap.review", { content: "istruzioni v2" }, orgId);
     const template = await createTemplate(userId, { name: "Sviluppo", roles: [trole({ skills: ["sap.review"] })] }, orgId);
     const view = await createInstance(userId, { templateId: template.id, name: "Squadra 1174", ref: ref() });
     expect(view).toMatchObject({
@@ -92,7 +92,7 @@ describe("istanze di squadra", () => {
     });
     expect(view.roles[0]!.skills[0]).toMatchObject({ code: "sap.review", version: 2, name: "Review SAP" });
     // Le modifiche successive della skill non toccano la versione fissata
-    await updateSkill("sap.review", { content: "v3" });
+    await updateSkill("sap.review", { content: "v3" }, orgId);
     expect((await getInstance(view.id)).roles[0]!.skills[0]!.version).toBe(2);
   });
 
@@ -177,7 +177,7 @@ describe("istanze di squadra", () => {
   it("una skill del catalogo deprecata dopo la copia non impedisce di salvare gli stessi ruoli", async () => {
     const template = await createTemplate(userId, { name: "Sviluppo", roles: [trole({ skills: ["sap.review"] })] }, orgId);
     const inst = await createInstance(userId, { templateId: template.id, name: "A", ref: ref() });
-    await deprecateSkill("sap.review");
+    await deprecateSkill("sap.review", orgId);
     const roles = inst.roles.map(() => irole({ skills: [{ code: "sap.review", version: 1 }] }));
     const saved = await saveInstance(userId, inst.id, save(roles, { name: "Rinominata" }));
     expect(saved.name).toBe("Rinominata");

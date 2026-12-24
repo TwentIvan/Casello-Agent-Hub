@@ -20,6 +20,8 @@ import {
   usersTable,
 } from "@workspace/db";
 import type { Character } from "./memory/types";
+import { scopeFor } from "./org/scope-for";
+import type { OrgActor } from "./org/types";
 
 // Tetti di spesa mensili (USD). Chi configura paga: la spesa di un utente è quella fatta sui suoi account AI
 // (run, analisi cloud, chat del piano, sessioni di Alfred, chat di squadra di Lucius, riassunti delle memorie, compiti, turni e collaudi delle squadre con un suo modello); quella di un agente è la somma delle sue run, con
@@ -536,20 +538,24 @@ export interface BudgetSummary {
 
 /**
  * Riepilogo del mese per la console: tetto e spesa dell'utente, agenti, account e modelli con un tetto, run da
- * poter fermare.
+ * poter fermare. Agenti con un tetto e run da fermare solo dell'organizzazione dell'attore e, per le run, solo quelle
+ * che vede (`scopeFor`); senza attore (sessione della piattaforma senza organizzazione) nessun agente né run. Account e
+ * modelli sono personali e restano dell'utente.
  */
-export async function budgetSummary(userId: number, now: Date = new Date()): Promise<BudgetSummary> {
+export async function budgetSummary(userId: number, now: Date = new Date(), actor: OrgActor | null = null): Promise<BudgetSummary> {
   const since = monthStart(now);
   const owned = eq(aiAccountsTable.userId, userId);
   const [cap, spend, partialCount, capped, cappedAccounts, cappedModels] = await Promise.all([
     userCap(userId),
     userSpend(userId, since),
     userPartialCount(userId, since),
-    db
-      .select({ id: agentsTable.id, name: agentsTable.name, appId: agentsTable.appId, cap: agentsTable.monthlyBudgetUsd })
-      .from(agentsTable)
-      .where(isNotNull(agentsTable.monthlyBudgetUsd))
-      .orderBy(asc(agentsTable.id)),
+    actor === null
+      ? Promise.resolve([] as { id: number; name: string; appId: number; cap: string | null }[])
+      : db
+          .select({ id: agentsTable.id, name: agentsTable.name, appId: agentsTable.appId, cap: agentsTable.monthlyBudgetUsd })
+          .from(agentsTable)
+          .where(and(isNotNull(agentsTable.monthlyBudgetUsd), scopeFor(actor, "agent")))
+          .orderBy(asc(agentsTable.id)),
     db
       .select({ id: aiAccountsTable.id, name: aiAccountsTable.name, cap: aiAccountsTable.monthlyBudgetUsd })
       .from(aiAccountsTable)
@@ -614,14 +620,14 @@ export async function budgetSummary(userId: number, now: Date = new Date()): Pro
   if (exhaustedAgentIds.length) scopes.push(inArray(runsTable.agentId, exhaustedAgentIds));
   if (exhaustedAccountIds.length) scopes.push(inArray(aiAccountsTable.id, exhaustedAccountIds));
   if (exhaustedModelIds.length) scopes.push(inArray(runsTable.aiModelId, exhaustedModelIds));
-  const activeRuns = scopes.length
+  const activeRuns = scopes.length && actor !== null
     ? await db
         .select({ id: runsTable.id, agentId: runsTable.agentId, agentName: agentsTable.name, status: runsTable.status })
         .from(runsTable)
         .innerJoin(agentsTable, eq(runsTable.agentId, agentsTable.id))
         .leftJoin(aiModelsTable, eq(runsTable.aiModelId, aiModelsTable.id))
         .leftJoin(aiAccountsTable, eq(aiModelsTable.accountId, aiAccountsTable.id))
-        .where(and(inArray(runsTable.status, [...ACTIVE_RUN_STATUSES]), or(...scopes)))
+        .where(and(inArray(runsTable.status, [...ACTIVE_RUN_STATUSES]), or(...scopes), scopeFor(actor, "run")))
         .orderBy(asc(runsTable.id))
     : [];
 

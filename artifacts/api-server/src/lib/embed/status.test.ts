@@ -93,7 +93,7 @@ describe("embedStatus", () => {
         ],
       })
       .returning();
-    const base = { appId: app!.id, reporterKind: "browser" as const, title: "t", description: "d" };
+    const base = { appId: app!.id, reporterKind: "browser" as const, title: "t", description: "d", organizationId };
     await db.insert(bugReportsTable).values([
       { ...base, number: 1, status: "received" },
       { ...base, number: 2, status: "triage" },
@@ -110,11 +110,14 @@ describe("embedStatus", () => {
       { ...item, userId: other.userId, number: 1 },
     ]);
 
-    const s = await embedStatus(me.userId, app!, "task");
+    const actor = { userId: me.userId, organizationId, role: "admin" as const, channel: "embed" as const };
+    const s = await embedStatus(actor, app!, "task");
     expect(s).toMatchObject({ pending: 1, bugs: 2, leadAvailable: false, leadWorking: false });
     expect(s.actions).toEqual([{ label: "Esegui" }, { label: "Controlla" }]);
     expect(s.botNames).toEqual({ alfred: "Alfred", lucius: "Lucius", lead: "Gina" });
-    expect((await embedStatus(me.userId, app!, "altro")).actions).toEqual([]);
+    expect((await embedStatus(actor, app!, "altro")).actions).toEqual([]);
+    // Un membro che non guida la squadra per i bug dell'App non vede le segnalazioni
+    expect((await embedStatus({ ...actor, role: "member" }, app!, "task")).bugs).toBe(0);
   });
 
   it("leadWorking: vero con una run del Responsabile pending o running di una conversazione dell'utente su quell'App", async () => {
@@ -136,11 +139,12 @@ describe("embedStatus", () => {
     await message(me.userId, app!.id, leadHub.id, "succeeded");
     await message(other.userId, app!.id, leadHub.id, "running");
     await message(me.userId, otherApp!.id, leadOther.id, "running");
-    const idle = await embedStatus(me.userId, app!, "task");
+    const actor = { userId: me.userId, organizationId: 0, role: "member" as const, channel: "embed" as const };
+    const idle = await embedStatus(actor, app!, "task");
     expect(idle.leadWorking).toBe(false);
     expect(idle.leadAvailable).toBe(true);
 
     await message(me.userId, app!.id, leadHub.id, "pending");
-    expect((await embedStatus(me.userId, app!, "task")).leadWorking).toBe(true);
+    expect((await embedStatus(actor, app!, "task")).leadWorking).toBe(true);
   });
 });

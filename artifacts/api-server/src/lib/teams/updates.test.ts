@@ -136,7 +136,7 @@ let orgId: number;
     const template = await createTemplate(userId, { name: "Sviluppo", roles: [tr({ skills: ["sap.review"] })] }, orgId);
     const inst = await createInstance(userId, { templateId: template.id, name: "S", ref: ref() });
     await saveTemplate(userId, template.id, { name: "Sviluppo", roles: [tr({ name: "Coordinatore", skills: ["sap.review", "sap.test"] }), dev()] });
-    await updateSkill("sap.review", { content: "v2" });
+    await updateSkill("sap.review", { content: "v2" }, orgId);
 
     const items = await getUpdates(inst.id);
     expect(items.map((i) => i.id)).toEqual(["role_changed:capo:name", "skill_added:capo:sap.test", "role_added:dev", "skill_version:capo:sap.review"]);
@@ -197,14 +197,14 @@ let orgId: number;
     const inst = await createInstance(userId, { templateId: template.id, name: "S", ref: ref() });
     await saveTemplate(userId, template.id, { name: "Sviluppo", roles: [tr({ skills: ["sap.review"] })] });
     expect(await getUpdates(inst.id)).toEqual([]);
-    await updateSkill("sap.review", { content: "v2" });
+    await updateSkill("sap.review", { content: "v2" }, orgId);
     const applied = await applyUpdates(userId, inst.id, ["skill_version:capo:sap.review"]);
     expect(applied.template!.version).toBe(2);
   });
 
   it("istanza chiusa → 409 sia in lettura sia in applicazione; istanza inesistente → 404", async () => {
     const inst = await createInstance(userId, { name: "S", ref: ref(), roles: [{ ...tr(), skills: [{ code: "sap.review", version: 1 }], localSkills: [] }] });
-    await updateSkill("sap.review", { content: "v2" });
+    await updateSkill("sap.review", { content: "v2" }, orgId);
     expect((await getUpdates(inst.id)).map((i) => i.id)).toEqual(["skill_version:capo:sap.review"]);
     await closeInstance(inst.id);
     await expect(getUpdates(inst.id)).rejects.toMatchObject({ status: 409, message: "squadra chiusa" });

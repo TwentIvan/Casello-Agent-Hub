@@ -367,7 +367,7 @@ async function codeRunnerFor(instance: TeamInstanceRow, role: InstanceRole): Pro
   const [app] = await db.select().from(appsTable).where(eq(appsTable.id, instance.refAppId)).limit(1);
   if (!app) return null;
   const available = await codeAvailability(instance.activatedBy, app);
-  return available.ok ? new CodeToolRunner(instance.activatedBy, app.id) : null;
+  return available.ok ? new CodeToolRunner(instance.activatedBy, app.id, instance.organizationId) : null;
 }
 
 // ─── Letture per l'attività e per il capo ───────────────────────────────────

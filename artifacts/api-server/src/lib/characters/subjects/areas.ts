@@ -1,6 +1,7 @@
 // Argomenti generali di Lucius (`area_agents`, `area_skills`, `area_team_templates`): un elenco con ricerca (al massimo 50
 // voci) e lo strumento di creazione dell'area. Alla proposta si controllano solo forma e limiti; nome o codice già usati
 // (409) e il resto delle regole li dà l'accettazione. Schede di creazione: nessuna impronta (`target_hash` null).
+// Elenchi e App solo dell'organizzazione della conversazione (spec organizzazioni §7).
 
 import { and, asc, eq, ilike, inArray, isNotNull, or } from "drizzle-orm";
 import { z } from "zod";
@@ -24,13 +25,14 @@ const SearchArgs = z.object({ q: z.string().max(100).optional() });
 
 // --- Agenti ------------------------------------------------------------------------------------------
 
-async function listAgents(q?: string) {
-  const conditions = q?.trim() ? [or(ilike(agentsTable.name, likePattern(q)), ilike(appsTable.name, likePattern(q)))] : [];
+async function listAgents(organizationId: number, q?: string) {
+  const conditions = [eq(appsTable.organizationId, organizationId)];
+  if (q?.trim()) conditions.push(or(ilike(agentsTable.name, likePattern(q)), ilike(appsTable.name, likePattern(q)))!);
   const rows = await db
     .select({ id: agentsTable.id, name: agentsTable.name, role: agentsTable.role, status: agentsTable.status, appId: appsTable.id, app: appsTable.name, slug: appsTable.slug })
     .from(agentsTable)
     .innerJoin(appsTable, eq(appsTable.id, agentsTable.appId))
-    .where(conditions.length > 0 ? and(...conditions) : undefined)
+    .where(and(...conditions))
     .orderBy(asc(appsTable.name), asc(agentsTable.name))
     .limit(LIST_MAX + 1);
   return { agents: rows.slice(0, LIST_MAX), truncated: rows.length > LIST_MAX };
@@ -62,7 +64,11 @@ const NewAgentArgs = z.object({
 });
 
 async function proposeAgent(ctx: TurnContext, a: z.infer<typeof NewAgentArgs>, rationale: string): Promise<string> {
-  const [app] = await db.select({ id: appsTable.id }).from(appsTable).where(eq(appsTable.id, a.appId)).limit(1);
+  const [app] = await db
+    .select({ id: appsTable.id })
+    .from(appsTable)
+    .where(and(eq(appsTable.id, a.appId), eq(appsTable.organizationId, ctx.org.organizationId)))
+    .limit(1);
   if (!app) return toolFail(LUCIUS_MESSAGES.appNotFound);
   const toolIds = a.toolIds === undefined ? undefined : [...new Set(a.toolIds)];
   if (toolIds && toolIds.length > 0) {
@@ -75,8 +81,8 @@ async function proposeAgent(ctx: TurnContext, a: z.infer<typeof NewAgentArgs>, r
 
 // --- Skill -------------------------------------------------------------------------------------------
 
-async function listSkillRows(q?: string) {
-  const all = await listSkills(q?.trim() ? { q } : {});
+async function listSkillRows(organizationId: number, q?: string) {
+  const all = await listSkills(q?.trim() ? { q, organizationId } : { organizationId });
   return {
     skills: all.slice(0, LIST_MAX).map((s) => ({ code: s.code, name: s.name, kind: s.kind, currentVersion: s.currentVersion, deprecated: s.deprecated })),
     truncated: all.length > LIST_MAX,
@@ -118,9 +124,9 @@ async function proposeSkill(ctx: TurnContext, a: z.infer<typeof NewSkillArgs>, r
 
 // --- Modelli di squadra ------------------------------------------------------------------------------
 
-async function listTemplateRows(q?: string) {
+async function listTemplateRows(organizationId: number, q?: string) {
   const needle = q?.trim().toLowerCase();
-  const all = (await listTemplates({ archived: false })).filter((t) => !needle || t.name.toLowerCase().includes(needle));
+  const all = (await listTemplates({ archived: false, organizationId })).filter((t) => !needle || t.name.toLowerCase().includes(needle));
   return {
     templates: all.slice(0, LIST_MAX).map((t) => ({ id: t.id, name: t.name, roles: t.roles.length, version: t.version })),
     truncated: all.length > LIST_MAX,
@@ -175,11 +181,13 @@ const creator = (schema: z.ZodType, propose: (ctx: TurnContext, a: any, rational
   },
 });
 
-const area = (type: "area_agents" | "area_skills" | "area_team_templates", title: string, tools: ReturnType<typeof fn>[], handlers: Record<string, AreaTool>, list: (q?: string) => Promise<unknown>, extra: Partial<SubjectHandler> = {}): SubjectHandler => ({
+type AreaList = (organizationId: number, q?: string) => Promise<unknown>;
+
+const area = (type: "area_agents" | "area_skills" | "area_team_templates", title: string, tools: ReturnType<typeof fn>[], handlers: Record<string, AreaTool>, list: AreaList, extra: Partial<SubjectHandler> = {}): SubjectHandler => ({
   character: "lucius",
   type,
   resolve: async () => ({ title }),
-  context: async () => [JSON.stringify(await list())],
+  context: async (org) => [JSON.stringify(await list(org.organizationId))],
   tools,
   runTool: async (call: ChatToolCall, ctx: TurnContext) => {
     const h = Object.hasOwn(handlers, call.name) ? handlers[call.name] : undefined;
@@ -195,22 +203,22 @@ const area = (type: "area_agents" | "area_skills" | "area_team_templates", title
   ...extra,
 });
 
-const listTool = (list: (q?: string) => Promise<unknown>): AreaTool => ({ schema: SearchArgs, run: async (a) => toolOk(await list(a.q)) });
+const listTool = (list: AreaList): AreaTool => ({ schema: SearchArgs, run: async (a, ctx) => toolOk(await list(ctx.org.organizationId, a.q)) });
 
 export const areaAgentsSubject = area("area_agents", "Area Agenti", AREA_AGENTS_TOOLS, {
   elenca_agenti: listTool(listAgents),
-  leggi_strumenti_app: { schema: ReadAppToolsArgs, run: (a) => readAppToolsTool(a, null) },
+  leggi_strumenti_app: { schema: ReadAppToolsArgs, run: (a, ctx) => readAppToolsTool(a, null, ctx.org.organizationId) },
   proponi_nuovo_agente: creator(NewAgentArgs, proposeAgent),
 }, listAgents, {
   // Nessuna app di partenza: gli strumenti del codice vogliono `app`; disponibili se almeno un'app ha il codice leggibile
-  codeApp: async (userId) => {
+  codeApp: async (org) => {
     const apps = await db
       .select()
       .from(appsTable)
-      .where(and(eq(appsTable.sourceType, "github"), isNotNull(appsTable.sourceRepo)))
+      .where(and(eq(appsTable.organizationId, org.organizationId), eq(appsTable.sourceType, "github"), isNotNull(appsTable.sourceRepo)))
       .orderBy(asc(appsTable.id));
     for (const app of apps) {
-      if ((await codeAvailability(userId, app)).ok) return { defaultAppId: null, available: true };
+      if ((await codeAvailability(org.userId, app)).ok) return { defaultAppId: null, available: true };
     }
     return { defaultAppId: null, available: false };
   },

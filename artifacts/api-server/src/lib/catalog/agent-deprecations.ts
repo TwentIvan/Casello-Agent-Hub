@@ -112,7 +112,7 @@ export async function candidatesOf(userIds: number[], now: Date): Promise<Map<nu
  * ritirati senza data per primi) e poi per nome. Il sostituto si cerca tra i modelli di `candidatesFor` (es. l'utente della
  * richiesta) o, senza, tra quelli del proprietario del modello dell'agente.
  */
-export async function findDeprecatingAgents(opts: { now?: Date; candidatesFor?: number } = {}): Promise<AgentDeprecation[]> {
+export async function findDeprecatingAgents(opts: { now?: Date; candidatesFor?: number; organizationId?: number } = {}): Promise<AgentDeprecation[]> {
   const now = opts.now ?? new Date();
   const limit = new Date(now.getTime() + DEPRECATION_WARNING_DAYS * DAY_MS);
   const rows = await db
@@ -136,6 +136,9 @@ export async function findDeprecatingAgents(opts: { now?: Date; candidatesFor?: 
       and(
         isNotNull(aiAccountsTable.userId),
         or(eq(modelOffersTable.status, "retired"), lte(modelOffersTable.deprecationDate, limit)),
+        // Le route chiedono solo gli agenti dell'organizzazione della richiesta; senza (riepilogo dell'aggiornamento del
+        // catalogo, filtrato poi per proprietario del modello) tutte
+        opts.organizationId === undefined ? undefined : eq(appsTable.organizationId, opts.organizationId),
       ),
     );
   if (!rows.length) return [];

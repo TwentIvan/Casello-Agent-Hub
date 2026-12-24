@@ -84,11 +84,13 @@ function rolesWithModel(manifest: unknown): { key: string; name: string; aiModel
 
 /**
  * Usi dei modelli. `aiModelIds` limita a quei modelli, `accountId` ai modelli di quell'account (con entrambi: i
- * modelli chiesti che sono di quell'account); senza filtri tutti gli usi. Ordine stabile: tipo (nell'ordine di
- * `MODEL_USE_KINDS`), testo, id dell'oggetto, ruolo.
+ * modelli chiesti che sono di quell'account); senza filtri tutti gli usi. Con `organizationId` gli oggetti condivisi
+ * (agenti, squadre, modelli di squadra, cicli) solo di quell'organizzazione, le impostazioni personali restano; senza, tutte
+ * le organizzazioni: lo usa l'eliminazione di un account AI personale, che va bloccata da un uso in qualunque organizzazione.
+ * Ordine stabile: tipo (nell'ordine di `MODEL_USE_KINDS`), testo, id dell'oggetto, ruolo.
  */
 export async function listModelUses(
-  filter: { aiModelIds?: number[]; accountId?: number } = {},
+  filter: { aiModelIds?: number[]; accountId?: number; organizationId?: number } = {},
   executor: Tx | typeof db = db,
 ): Promise<ModelUse[]> {
   let ids: Set<number> | null = filter.aiModelIds ? new Set(filter.aiModelIds) : null;
@@ -102,11 +104,13 @@ export async function listModelUses(
   const uses = (column: AnyPgColumn): SQL => (idList === null ? isNotNull(column) : inArray(column, idList));
   const wanted = (id: number): boolean => ids === null || ids.has(id);
   const out: ModelUse[] = [];
+  const org = filter.organizationId;
+  const appsOfOrg = org === undefined ? undefined : inArray(agentsTable.appId, executor.select({ id: appsTable.id }).from(appsTable).where(eq(appsTable.organizationId, org)));
 
   const agents = await executor
     .select({ id: agentsTable.id, name: agentsTable.name, aiModelId: agentsTable.aiModelId })
     .from(agentsTable)
-    .where(uses(agentsTable.aiModelId));
+    .where(and(uses(agentsTable.aiModelId), appsOfOrg));
   for (const a of agents) {
     out.push({ kind: "agent", aiModelId: a.aiModelId!, label: a.name, refName: a.name, link: `/agents/${a.id}`, userId: null, refId: a.id, roleKey: null, teamStatus: null });
   }
@@ -115,7 +119,7 @@ export async function listModelUses(
   const teams = await executor
     .select({ id: teamInstancesTable.id, name: teamInstancesTable.name, status: teamInstancesTable.status, roles: teamInstancesTable.roles })
     .from(teamInstancesTable)
-    .where(ne(teamInstancesTable.status, "closed"));
+    .where(and(ne(teamInstancesTable.status, "closed"), org === undefined ? undefined : eq(teamInstancesTable.organizationId, org)));
   for (const t of teams) {
     if (t.status === "closed") continue;
     for (const r of rolesWithModel(t.roles)) {
@@ -142,7 +146,7 @@ export async function listModelUses(
       teamTemplateVersionsTable,
       and(eq(teamTemplateVersionsTable.templateId, teamTemplatesTable.id), eq(teamTemplateVersionsTable.version, teamTemplatesTable.version)),
     )
-    .where(eq(teamTemplatesTable.archived, false));
+    .where(and(eq(teamTemplatesTable.archived, false), org === undefined ? undefined : eq(teamTemplatesTable.organizationId, org)));
   for (const t of templates) {
     for (const r of rolesWithModel(t.manifest)) {
       if (!wanted(r.aiModelId)) continue;
@@ -190,7 +194,7 @@ export async function listModelUses(
     })
     .from(evolutionCyclesTable)
     .innerJoin(appsTable, eq(evolutionCyclesTable.appId, appsTable.id))
-    .where(uses(evolutionCyclesTable.analysisAiModelId));
+    .where(and(uses(evolutionCyclesTable.analysisAiModelId), org === undefined ? undefined : eq(appsTable.organizationId, org)));
   for (const c of cycles) {
     out.push({
       kind: "evolution_cycle",

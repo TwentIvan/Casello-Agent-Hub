@@ -103,20 +103,19 @@ function selectCurrent(executor: Executor) {
 }
 
 /**
- * Il codice è unico per organizzazione (spec organizzazioni §4.4): con `organizationId` la ricerca resta nell'organizzazione.
- * Senza (solo chiamanti interni non ancora legati a un'organizzazione) vale la prima skill con quel codice.
+ * Il codice è unico per organizzazione (spec organizzazioni §4.4): la ricerca è sempre per (organizzazione, codice), mai per
+ * solo codice. Una skill senza organizzazione (prima dello script -post) non la trova nessuno.
  */
-const byCode = (code: string, organizationId?: number) =>
-  organizationId === undefined ? eq(skillsTable.code, code) : and(eq(skillsTable.code, code), eq(skillsTable.organizationId, organizationId));
+const byCode = (code: string, organizationId: number) => and(eq(skillsTable.code, code), eq(skillsTable.organizationId, organizationId));
 
-export async function getSkill(code: string, organizationId?: number, executor: Executor = db): Promise<SkillView> {
+export async function getSkill(code: string, organizationId: number, executor: Executor = db): Promise<SkillView> {
   const [row] = await selectCurrent(executor).where(byCode(code, organizationId)).limit(1);
   if (!row) throw new SkillError(404, SKILL_MESSAGES.notFound);
   return toView(row);
 }
 
 /** Come `getSkill`, ma null se la skill non esiste. */
-export async function findSkill(code: string, organizationId?: number, executor: Executor = db): Promise<SkillView | null> {
+export async function findSkill(code: string, organizationId: number, executor: Executor = db): Promise<SkillView | null> {
   try {
     return await getSkill(code, organizationId, executor);
   } catch (err) {
@@ -181,7 +180,7 @@ export async function createSkill(
 export async function updateSkill(
   code: string,
   patch: { name?: string; description?: string; content?: string; toolHints?: string[] },
-  organizationId?: number,
+  organizationId: number,
   executor: Executor = db,
 ): Promise<SkillView> {
   await executor.transaction(async (tx) => {
@@ -212,7 +211,7 @@ export async function updateSkill(
   return getSkill(code, organizationId, executor);
 }
 
-export async function deprecateSkill(code: string, organizationId?: number): Promise<SkillView> {
+export async function deprecateSkill(code: string, organizationId: number): Promise<SkillView> {
   const updated = await db
     .update(skillsTable)
     .set({ deprecated: true, updatedAt: new Date() })
@@ -222,7 +221,7 @@ export async function deprecateSkill(code: string, organizationId?: number): Pro
   return getSkill(code, organizationId);
 }
 
-export async function listSkillVersions(code: string, organizationId?: number): Promise<SkillVersionView[]> {
+export async function listSkillVersions(code: string, organizationId: number): Promise<SkillVersionView[]> {
   const [skill] = await db.select({ id: skillsTable.id }).from(skillsTable).where(byCode(code, organizationId)).limit(1);
   if (!skill) throw new SkillError(404, SKILL_MESSAGES.notFound);
   const rows = await db
@@ -233,7 +232,7 @@ export async function listSkillVersions(code: string, organizationId?: number): 
   return rows.map((r) => ({ code, version: r.version, content: r.content, toolHints: r.toolHints, createdAt: r.createdAt }));
 }
 
-export async function getSkillVersion(code: string, version: number, organizationId?: number): Promise<SkillVersionView> {
+export async function getSkillVersion(code: string, version: number, organizationId: number): Promise<SkillVersionView> {
   const [skill] = await db.select({ id: skillsTable.id }).from(skillsTable).where(byCode(code, organizationId)).limit(1);
   if (!skill) throw new SkillError(404, SKILL_MESSAGES.notFound);
   const [row] = await db

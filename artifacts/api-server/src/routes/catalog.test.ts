@@ -8,6 +8,7 @@ import { fakeSourcesFetch } from "../../test/fake-sources";
 import { encryptSecret } from "../lib/secrets";
 import { ensureProviderRegistry } from "../lib/catalog/provider-registry";
 import { LEGACY_GATEWAY_PROVIDER } from "../lib/ai/providers";
+import { createOrg, devOrganizationId } from "../../test/org-fixtures";
 
 // API del catalogo su un'app Express vera (porta 0), senza login (AUTH_DISABLED=true). Il secondo
 // utente si inserisce a mano. Le fonti sono finte; ogni aggiornamento avviato si attende prima di
@@ -630,7 +631,7 @@ describe("agenti con il modello in dismissione", () => {
         { accountId: theirs!.id, modelId: "nuovo", displayName: "Nuovo altrui", offerId: ok!.id, priceInputPerMtok: "0.1", priceOutputPerMtok: "0.2" },
       ])
       .returning();
-    const [app] = await db.insert(appsTable).values({ name: "App", slug: "app-dep", description: "x", baseUrl: "http://app.example" }).returning();
+    const [app] = await db.insert(appsTable).values({ name: "App", slug: "app-dep", description: "x", baseUrl: "http://app.example", organizationId: await devOrganizationId() }).returning();
     const [a1, a2] = await db
       .insert(agentsTable)
       .values([
@@ -638,6 +639,9 @@ describe("agenti con il modello in dismissione", () => {
         { appId: app!.id, name: "Agente altrui", aiModelId: theirOld!.id },
       ])
       .returning();
+    // Un'App di un'altra organizzazione con un agente sul mio modello: le route non la mostrano mai
+    const [foreign] = await db.insert(appsTable).values({ name: "Straniera", slug: "app-straniera", baseUrl: "http://straniera.example", organizationId: await createOrg() }).returning();
+    await db.insert(agentsTable).values({ appId: foreign!.id, name: "Agente straniero", aiModelId: myOld!.id });
     return { me, other: other!.id, myOld: myOld!, theirOld: theirOld!, myAgent: a1!, theirAgent: a2! };
   }
 
@@ -675,7 +679,7 @@ describe("agenti con il modello in dismissione", () => {
     expect(res.json.latest.summary.agents).toEqual([]);
   });
 
-  it("GET /catalog/agent-deprecations: tutti gli agenti, sostituto tra i modelli dell'utente", async () => {
+  it("GET /catalog/agent-deprecations: gli agenti dell'organizzazione, sostituto tra i modelli dell'utente", async () => {
     const s = await seedDeprecations();
     const res = await api("GET", "/catalog/agent-deprecations");
     expect(res.status, res.text).toBe(200);
@@ -683,6 +687,7 @@ describe("agenti con il modello in dismissione", () => {
     expect(items.map((i) => i.agentId).sort()).toEqual([s.myAgent.id, s.theirAgent.id].sort());
     expect(items.map((i) => i.replacement?.name)).toEqual(["Nuovo mio", "Nuovo mio"]);
     expect(res.text).not.toContain("ownerUserId");
+    expect(res.text).not.toContain("Agente straniero");
   });
 
   it("GET /catalog/model-deprecations: tutte le sedi; le impostazioni personali solo dell'utente della richiesta", async () => {
@@ -705,6 +710,7 @@ describe("agenti con il modello in dismissione", () => {
     expect(items.find((i) => i.kind === "default_model")!.link).toBe("/account/modelli");
     expect(res.text).not.toContain("ownerUserId");
     expect(res.text).not.toContain("userId");
+    expect(res.text).not.toContain("Agente straniero");
 
     // «Oggi» conta solo ciò che tocca l'utente: i suoi modelli (agente, predefinito, Lucius), non l'agente con il modello altrui
     expect((await api("GET", "/dashboard/stats", fullBase)).json.modelDeprecations).toBe(3);

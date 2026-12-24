@@ -1,6 +1,7 @@
 // Argomento `agent` di Lucius: un agente di un'app. Strumenti di lettura (agente, catalogo dei tool dell'app, skill) e due
 // proposte: il prompt di sistema (`agent_prompt`) e i tool collegati (`agent_tools`, solo agenti di ruolo `area`).
 // Alla proposta si controllano solo forma e limiti; la validazione completa è dell'accettazione. Mai indirizzi né segreti.
+// Un agente di un'App di un'altra organizzazione non esiste (argomento eliminato, «app non trovata»).
 
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
@@ -92,19 +93,20 @@ const SCHEMAS = {
 type ToolName = keyof typeof SCHEMAS;
 const isToolName = (name: string): name is ToolName => Object.hasOwn(SCHEMAS, name);
 
-async function loadAgent(id: number) {
+/** Agente con la sua App, solo se l'App è dell'organizzazione. */
+async function loadAgent(id: number, organizationId: number) {
   const [row] = await db
-    .select({ agent: agentsTable, appName: appsTable.name, modelName: aiModelsTable.displayName })
+    .select({ agent: agentsTable, app: appsTable, modelName: aiModelsTable.displayName })
     .from(agentsTable)
     .innerJoin(appsTable, eq(appsTable.id, agentsTable.appId))
     .leftJoin(aiModelsTable, eq(aiModelsTable.id, agentsTable.aiModelId))
-    .where(eq(agentsTable.id, id))
+    .where(and(eq(agentsTable.id, id), eq(appsTable.organizationId, organizationId)))
     .limit(1);
-  return row ?? null;
+  return row ? { agent: row.agent, app: row.app, appName: row.app.name, modelName: row.modelName } : null;
 }
 
-async function agentView(id: number) {
-  const row = await loadAgent(id);
+async function agentView(id: number, organizationId: number) {
+  const row = await loadAgent(id, organizationId);
   if (!row) return null;
   const a = row.agent;
   const linked = await db
@@ -132,7 +134,7 @@ async function agentView(id: number) {
 async function propose(ctx: TurnContext, id: number, name: "proponi_prompt_agente" | "proponi_strumenti_agente", a: Record<string, unknown>): Promise<string> {
   const rationale = rationaleSchema.safeParse(a["motivazione"]);
   if (!rationale.success) return toolFail(LUCIUS_MESSAGES.rationale);
-  const row = await loadAgent(id);
+  const row = await loadAgent(id, ctx.org.organizationId);
   if (!row) return toolFail(CHARACTER_MESSAGES.subjectGone);
   let kind: "agent_prompt" | "agent_tools";
   let payload: unknown;
@@ -151,7 +153,7 @@ async function propose(ctx: TurnContext, id: number, name: "proponi_prompt_agent
     kind = "agent_tools";
     payload = { toolIds };
   }
-  const hash = await subjectHash("agent", String(id));
+  const hash = await subjectHash("agent", String(id), ctx.org.organizationId);
   if (hash === null) return toolFail(CHARACTER_MESSAGES.subjectGone);
   const out = await recordProposal(ctx, kind, payload, rationale.data, hash);
   if ("error" in out) return toolFail(out.error);
@@ -163,7 +165,7 @@ async function propose(ctx: TurnContext, id: number, name: "proponi_prompt_agent
 async function proposeTrigger(ctx: TurnContext, id: number, a: z.infer<typeof TriggerArgs>): Promise<string> {
   const rationale = rationaleSchema.safeParse(a.motivazione);
   if (!rationale.success) return toolFail(LUCIUS_MESSAGES.rationale);
-  const row = await loadAgent(id);
+  const row = await loadAgent(id, ctx.org.organizationId);
   if (!row) return toolFail(CHARACTER_MESSAGES.subjectGone);
   const { motivazione: _m, ...config } = a;
   const shape = validateTriggerConfig({ kind: "poll", ...config });
@@ -186,16 +188,17 @@ async function runTool(call: ChatToolCall, ctx: TurnContext): Promise<string> {
   const parsed = SCHEMAS[call.name].safeParse(parseArgs(call.arguments));
   if (!parsed.success) return toolFail(LUCIUS_MESSAGES.badArgs);
   const a = parsed.data as Record<string, unknown>;
+  const org = ctx.org.organizationId;
   try {
-    const row = await loadAgent(id);
+    const row = await loadAgent(id, org);
     if (!row) return toolFail(CHARACTER_MESSAGES.subjectGone);
     switch (call.name) {
       case "leggi_agente":
-        return toolOk(await agentView(id));
+        return toolOk(await agentView(id, org));
       case "leggi_strumenti_app":
-        return await readAppToolsTool(parsed.data as z.infer<typeof ReadAppToolsArgs>, row.agent.appId);
+        return await readAppToolsTool(parsed.data as z.infer<typeof ReadAppToolsArgs>, row.agent.appId, org);
       case "leggi_skill":
-        return await readSkillTool(parsed.data as z.infer<typeof ReadSkillArgs>);
+        return await readSkillTool(parsed.data as z.infer<typeof ReadSkillArgs>, org);
       case "proponi_prompt_agente":
       case "proponi_strumenti_agente":
         return await propose(ctx, id, call.name, a);
@@ -210,14 +213,14 @@ async function runTool(call: ChatToolCall, ctx: TurnContext): Promise<string> {
 export const agentSubject: SubjectHandler = {
   character: "lucius",
   type: "agent",
-  resolve: async (_userId, subjectId) => {
+  resolve: async (org, subjectId) => {
     const id = idFromSubject(subjectId);
-    const row = id === null ? null : await loadAgent(id);
+    const row = id === null ? null : await loadAgent(id, org.organizationId);
     return row ? { title: `Agente · ${row.agent.name}` } : null;
   },
-  context: async (_userId, subjectId) => {
+  context: async (org, subjectId) => {
     const id = idFromSubject(subjectId);
-    const view = id === null ? null : await agentView(id);
+    const view = id === null ? null : await agentView(id, org.organizationId);
     if (!view) return [];
     const catalog = await appToolsView(view.appId);
     const names = catalog.tools.map((t) => ({ id: t.id, name: t.name, level: t.level, status: t.status }));
@@ -225,29 +228,15 @@ export const agentSubject: SubjectHandler = {
   },
   tools: AGENT_TOOLS,
   runTool,
-  codeApp: async (userId, subjectId) => {
+  codeApp: async (org, subjectId) => {
     const id = idFromSubject(subjectId);
-    const [row] =
-      id === null
-        ? []
-        : await db
-            .select({ app: appsTable })
-            .from(agentsTable)
-            .innerJoin(appsTable, eq(appsTable.id, agentsTable.appId))
-            .where(eq(agentsTable.id, id))
-            .limit(1);
+    const row = id === null ? null : await loadAgent(id, org.organizationId);
     if (!row) return { defaultAppId: null, available: false };
-    return { defaultAppId: row.app.id, available: (await codeAvailability(userId, row.app)).ok };
+    return { defaultAppId: row.app.id, available: (await codeAvailability(org.userId, row.app)).ok };
   },
-  architectureApp: async (_userId, subjectId) => {
+  architectureApp: async (org, subjectId) => {
     const id = idFromSubject(subjectId);
     if (id === null) return null;
-    const [row] = await db
-      .select({ app: appsTable })
-      .from(agentsTable)
-      .innerJoin(appsTable, eq(appsTable.id, agentsTable.appId))
-      .where(eq(agentsTable.id, id))
-      .limit(1);
-    return row?.app ?? null;
+    return (await loadAgent(id, org.organizationId))?.app ?? null;
   },
 };

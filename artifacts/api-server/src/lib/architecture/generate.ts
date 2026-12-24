@@ -74,7 +74,7 @@ export async function generateSummary(input: GenerateInput): Promise<GenerateOut
   let delivered: string | null = null;
   let invalid = 0;
 
-  const runner = new CodeToolRunner(input.userId, app.id);
+  const runner = new CodeToolRunner(input.userId, app.id, app.organizationId);
   runner.preload(app.id, materials.source);
 
   const tools = [...codeTools(), deliverTool()];

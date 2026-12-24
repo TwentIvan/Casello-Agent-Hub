@@ -35,13 +35,13 @@ import {
 import { orgActor, currentUserId } from "../lib/auth";
 import { characterBudgetBlock } from "../lib/budget";
 import { ownModel } from "../lib/ai/default-model";
-import { createConversation, getConversation } from "../lib/characters/conversations";
+import { conversationOrg, createConversation, getConversation } from "../lib/characters/conversations";
 import { decideCharacterProposal, toProposalView, type ProposalView } from "../lib/characters/proposals";
 import { findSubject } from "../lib/characters/registry";
 import { embedHostApp } from "../lib/embed/host-app";
 import { CHARACTER_CHAT_SPEC, TurnBusyError, startCharacterTurn } from "../lib/characters/run-turn";
 import { cancelQueued, getQueued, sendChatMessage, stopChatTurn } from "../lib/chat-turns/control";
-import { getAlfredThread, restartAlfredThread } from "../lib/characters/subjects/alfred-thread";
+import { getAlfredThread, restartAlfredThread, stampThreadOrganization } from "../lib/characters/subjects/alfred-thread";
 import { CHARACTER_MESSAGES, CHARACTER_MESSAGE_MAX_CHARS, CharacterError, type PageContext } from "../lib/characters/types";
 import { consumeCharacterMessage, consumeTurnStop } from "../middlewares/rate-limit";
 import { attachmentDecorator, sendChatMessageWithAttachments } from "../lib/chat-attachments/send";
@@ -57,7 +57,7 @@ const LIST_MAX = 100;
 const TOO_MANY_STOPS = "Troppe richieste: riprova tra poco";
 
 const toPublicConversation = (c: CharacterConversation) => {
-  const { userId: _userId, summarizedAt: _summarizedAt, ...rest } = c;
+  const { userId: _userId, summarizedAt: _summarizedAt, organizationId: _organizationId, ...rest } = c;
   return { ...rest, costUsd: toNumberOrNull(c.costUsd) };
 };
 
@@ -73,15 +73,18 @@ const toPublicProposal = (p: ProposalView) => {
   return { ...rest, payload: typeof payload === "object" && payload !== null && !Array.isArray(payload) ? payload : null };
 };
 
-/** L'argomento non si risolve più (oggetto eliminato o tipo non registrato); il filo di Alfred non ha oggetto. */
-async function subjectGone(userId: number, conv: CharacterConversation): Promise<boolean> {
+/**
+ * L'argomento non si risolve più nell'organizzazione della conversazione (oggetto eliminato, utente non più membro o tipo
+ * non registrato); il filo di Alfred non ha oggetto.
+ */
+async function subjectGone(conv: CharacterConversation): Promise<boolean> {
   if (conv.subjectType === "alfred_thread") return false;
   const handler = findSubject(conv.subjectType);
   if (!handler || handler.character !== conv.character) return true;
-  return (await handler.resolve(userId, conv.subjectId)) === null;
+  return (await handler.resolve(await conversationOrg(conv), conv.subjectId)) === null;
 }
 
-async function detail(userId: number, conv: CharacterConversation) {
+async function detail(conv: CharacterConversation) {
   // Il messaggio in coda non è ancora nella cronologia: si espone a parte (`queuedMessage`)
   const messages = await db
     .select()
@@ -92,7 +95,7 @@ async function detail(userId: number, conv: CharacterConversation) {
   const withAttachments = await attachmentDecorator("character", conv.id, messages.map((m) => m.id));
   return {
     ...toPublicConversation(conv),
-    subjectGone: await subjectGone(userId, conv),
+    subjectGone: await subjectGone(conv),
     messages: messages.map((m) => withAttachments(toPublicMessage(m))),
     progress: conv.turnStatus === "running" ? readTurnProgress("character", conv.id) : null,
     proposals: proposals.map((p) => toPublicProposal(toProposalView(p))),
@@ -116,16 +119,16 @@ export function createCharactersRouter(): IRouter {
   router.get("/characters/alfred/thread", async (req, res) => {
     const userId = currentUserId(req);
     await guarded(res, async () => {
-      const conv = await getAlfredThread(userId);
-      res.json(GetAlfredThreadResponse.parse(await detail(userId, conv)));
+      const conv = await getAlfredThread(userId, orgActor(req).organizationId);
+      res.json(GetAlfredThreadResponse.parse(await detail(conv)));
     });
   });
 
   router.post("/characters/alfred/thread/restart", async (req, res) => {
     const userId = currentUserId(req);
     await guarded(res, async () => {
-      const conv = await restartAlfredThread(userId);
-      res.json(RestartAlfredThreadResponse.parse(await detail(userId, conv)));
+      const conv = await restartAlfredThread(userId, orgActor(req).organizationId);
+      res.json(RestartAlfredThreadResponse.parse(await detail(conv)));
     });
   });
 
@@ -133,6 +136,8 @@ export function createCharactersRouter(): IRouter {
     const q = parseRequest(ListCharacterConversationsQueryParams, req.query);
     const conditions = [
       eq(characterConversationsTable.userId, currentUserId(req)),
+      // Solo le conversazioni dell'organizzazione della richiesta (gli argomenti sono oggetti di quell'organizzazione)
+      eq(characterConversationsTable.organizationId, orgActor(req).organizationId),
       eq(characterConversationsTable.character, q.character),
       ne(characterConversationsTable.subjectType, "alfred_thread"),
     ];
@@ -150,7 +155,10 @@ export function createCharactersRouter(): IRouter {
   router.post("/character-conversations", async (req, res) => {
     const body = parseRequest(CreateCharacterConversationBody, req.body);
     await guarded(res, async () => {
-      const conv = await createConversation(currentUserId(req), body.character, body.subjectType, body.subjectId ?? null, body.bestPractice);
+      // Nell'organizzazione della richiesta: l'argomento deve esserne visibile, il turno lavorerà lì
+      const actor = orgActor(req);
+      const org = { organizationId: actor.organizationId, userId: actor.userId, role: actor.role };
+      const conv = await createConversation(org, body.character, body.subjectType, body.subjectId ?? null, body.bestPractice);
       res.status(201).json(CreateCharacterConversationResponse.parse(toPublicConversation(conv)));
     });
   });
@@ -160,7 +168,7 @@ export function createCharactersRouter(): IRouter {
     const userId = currentUserId(req);
     await guarded(res, async () => {
       const conv = await getConversation(userId, id);
-      res.json(GetCharacterConversationResponse.parse(await detail(userId, conv)));
+      res.json(GetCharacterConversationResponse.parse(await detail(conv)));
     });
   });
 
@@ -231,12 +239,17 @@ export function createCharactersRouter(): IRouter {
         const hostApp = req.auth.embedOrigin === undefined ? null : await embedHostApp(req.auth.embedOrigin, req.auth.organizationId);
         page = hostApp ? { ...page, host: { ...page.host, app: hostApp.slug } } : null;
       }
-      const conv = await getConversation(userId, id);
+      let conv = await getConversation(userId, id);
+      const organizationId = orgActor(req).organizationId;
+      // Il filo di Alfred lavora nell'organizzazione da cui l'utente scrive; una conversazione su un oggetto resta della sua
+      // organizzazione e da un'altra non esiste
+      if (conv.subjectType === "alfred_thread") conv = await stampThreadOrganization(conv, organizationId);
+      else if (conv.organizationId !== organizationId) throw new CharacterError(404, CHARACTER_MESSAGES.notFound);
       // Le regole dell'avvio del turno valgono anche per un messaggio che va in coda
       if (content.length > CHARACTER_MESSAGE_MAX_CHARS) throw new CharacterError(400, CHARACTER_MESSAGES.tooLong);
       if (page && (page.page === "host") !== (page.host !== undefined)) throw new CharacterError(400, CHARACTER_MESSAGES.badPageContext);
       if (conv.archivedAt !== null) throw new CharacterError(409, CHARACTER_MESSAGES.archived);
-      if (await subjectGone(userId, conv)) throw new CharacterError(409, CHARACTER_MESSAGES.subjectGone);
+      if (await subjectGone(conv)) throw new CharacterError(409, CHARACTER_MESSAGES.subjectGone);
       // Tetto raggiunto: 409 col motivo, prima di consumare il limite dei messaggi
       const blocked = await characterBudgetBlock(userId, conv.character, conv.aiModelId);
       if (blocked) {

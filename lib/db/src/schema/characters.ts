@@ -6,6 +6,7 @@ import { characterEnum } from "./character-memory";
 import { planTurnStatusEnum } from "./plan-conversations";
 import { planMessageRoleEnum } from "./plan-messages";
 import { planProposalStatusEnum } from "./plan-proposals";
+import { organizationsTable } from "./organizations";
 
 // Conversazione di un personaggio (Alfred o Lucius) su un argomento: il filo generale di Alfred o un oggetto dell'area
 export const characterConversationsTable = pgTable(
@@ -31,6 +32,9 @@ export const characterConversationsTable = pgTable(
     turnStatus: planTurnStatusEnum("turn_status").notNull().default("idle"),
     // Interruttore «Best practice» di Lucius, letto all'inizio di ogni turno
     bestPractice: boolean("best_practice").notNull().default(false),
+    // Organizzazione in cui lavora il personaggio (spec organizzazioni §7): quella della richiesta che ha creato la
+    // conversazione o, per il filo di Alfred, l'ultima da cui l'utente ha scritto. null = nessuna: il turno non vede nulla
+    organizationId: integer("organization_id").references(() => organizationsTable.id, { onDelete: "set null" }),
     archivedAt: timestamp("archived_at"),
     summarizedAt: timestamp("summarized_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),

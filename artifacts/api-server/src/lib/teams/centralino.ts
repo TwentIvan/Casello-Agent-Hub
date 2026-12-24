@@ -264,9 +264,10 @@ function decided(out: Awaited<ReturnType<typeof approveAction>>) {
 /** Canale della decisione per il registro delle azioni: strumenti MCP del centralino o conferma a voce di Alfred. */
 export type DecisionVia = "mcp" | "alfred";
 
-async function auditDecision(userId: number, via: DecisionVia, approve: boolean, out: ReturnType<typeof decided>) {
+async function auditDecision(actor: OrgActor, via: DecisionVia, approve: boolean, out: ReturnType<typeof decided>) {
   await recordAudit({
-    userId,
+    userId: actor.userId,
+    organizationId: actor.organizationId,
     action: approve ? "pending_action.approve" : "pending_action.reject",
     objectType: "pending_action",
     objectId: out.number,
@@ -275,13 +276,27 @@ async function auditDecision(userId: number, via: DecisionVia, approve: boolean,
   });
 }
 
+/**
+ * Voce dell'attore con quel numero nell'organizzazione dell'attore: il numero è per utente (unico fra tutte le sue
+ * organizzazioni), quindi senza il filtro una voce di un'altra organizzazione si deciderebbe da qui. Voce di un'altra
+ * organizzazione → stesso messaggio di una voce inesistente.
+ */
+function ownItemInOrg(actor: OrgActor, number: number) {
+  return and(
+    eq(pendingActionsTable.userId, actor.userId),
+    eq(pendingActionsTable.number, number),
+    eq(pendingActionsTable.organizationId, actor.organizationId),
+  );
+}
+
 export async function approvePending(
-  userId: number,
+  actor: OrgActor,
   number: number,
   userToken?: string,
   exclude?: string[],
   via: DecisionVia = "mcp",
 ) {
+  const userId = actor.userId;
   // Lo stesso budget di `POST /pending-actions/:number/approve|reject` (20/min per utente)
   if (!consumeActionDecision(userId)) throw new CentralinoError(CENTRALINO_MESSAGES.tooManyMessages);
   // Il token dell'utente serve (e viene passato) solo alle azioni il cui strumento ha identità `user`
@@ -289,7 +304,7 @@ export async function approvePending(
     .select({ kind: pendingActionsTable.kind, identity: appToolsTable.identity })
     .from(pendingActionsTable)
     .leftJoin(appToolsTable, eq(appToolsTable.id, pendingActionsTable.toolId))
-    .where(and(eq(pendingActionsTable.userId, userId), eq(pendingActionsTable.number, number)))
+    .where(ownItemInOrg(actor, number))
     .limit(1);
   if (!row) throw new CentralinoError(ACTION_MESSAGES.notFound);
   const pass = needsUserToken(row.kind, row.identity) && userToken !== undefined;
@@ -299,14 +314,18 @@ export async function approvePending(
       ...(exclude && exclude.length > 0 ? { exclude } : {}),
     }),
   );
-  await auditDecision(userId, via, true, out);
+  await auditDecision(actor, via, true, out);
   return out;
 }
 
-export async function rejectPending(userId: number, number: number, note?: string, via: DecisionVia = "mcp") {
+export async function rejectPending(actor: OrgActor, number: number, note?: string, via: DecisionVia = "mcp") {
+  const userId = actor.userId;
   if (!consumeActionDecision(userId)) throw new CentralinoError(CENTRALINO_MESSAGES.tooManyMessages);
+  // La voce dev'essere dell'organizzazione dell'attore (il numero è per utente, non per organizzazione)
+  const [row] = await db.select({ id: pendingActionsTable.id }).from(pendingActionsTable).where(ownItemInOrg(actor, number)).limit(1);
+  if (!row) throw new CentralinoError(ACTION_MESSAGES.notFound);
   const out = decided(await rejectAction(userId, number, note ?? null));
-  await auditDecision(userId, via, false, out);
+  await auditDecision(actor, via, false, out);
   return out;
 }
 
@@ -339,20 +358,20 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-async function findProposal(userId: number, number: number) {
+async function findProposal(actor: OrgActor, number: number) {
   const [action] = await db
     .select()
     .from(pendingActionsTable)
-    .where(and(eq(pendingActionsTable.userId, userId), eq(pendingActionsTable.number, number), eq(pendingActionsTable.kind, "proposal")))
+    .where(and(ownItemInOrg(actor, number), eq(pendingActionsTable.kind, "proposal")))
     .limit(1);
   if (!action) return null;
   const steps = (await loadProposalSteps([action.id])).get(action.id) ?? [];
   return { action, steps };
 }
 
-/** Proposta da leggere all'utente: titolo, motivo e passi con numero e sintesi. Voce altrui o non proposta → «proposta non trovata». */
-export async function readProposal(userId: number, number: number) {
-  const found = await findProposal(userId, number);
+/** Proposta da leggere all'utente: titolo, motivo e passi con numero e sintesi. Voce altrui, di un'altra organizzazione o non proposta → «proposta non trovata». */
+export async function readProposal(actor: OrgActor, number: number) {
+  const found = await findProposal(actor, number);
   if (!found) throw new CentralinoError(CENTRALINO_MESSAGES.proposalNotFound);
   const pub = isObject(found.action.argsPublic) ? found.action.argsPublic : {};
   return {
@@ -370,11 +389,11 @@ export async function readProposal(userId: number, number: number) {
  * Per una proposta restituisce i passi esclusi e quelli saltati a catena, nell'ordine; per le altre voci null.
  */
 export async function previewExclusion(
-  userId: number,
+  actor: OrgActor,
   number: number,
   exclude: string[],
 ): Promise<{ excluded: string[]; skipped: string[] } | null> {
-  const found = await findProposal(userId, number);
+  const found = await findProposal(actor, number);
   if (!found) {
     if (exclude.length > 0) throw new CentralinoError(PROPOSAL_MESSAGES.badExclude);
     return null;

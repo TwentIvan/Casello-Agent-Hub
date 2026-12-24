@@ -26,6 +26,7 @@ import {
   planProposalsTable,
   usersTable,
 } from "@workspace/db";
+import { createOrg } from "../../../test/org-fixtures";
 import { encryptSecret } from "../secrets";
 import { INSTRUCTION_PROPOSAL_RULE } from "../characters/instruction-proposals";
 import { startFakeGithub, type FakeGithub } from "../../../test/fake-github";
@@ -100,6 +101,7 @@ beforeEach(async () => {
       baseUrl: SECRET_URL,
       serviceSecretEnc: encryptSecret("SEGRETO-DI-SERVIZIO"),
       functionalDescription: "Fantacalcio",
+      organizationId: await createOrg(),
     })
     .returning();
   appId = app!.id;

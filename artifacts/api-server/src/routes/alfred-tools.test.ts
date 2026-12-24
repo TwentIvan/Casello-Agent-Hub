@@ -335,8 +335,9 @@ describe("conferma_decisione", () => {
     const sessionB = await newSession(dev);
     expect((await confirm({ codice: code }, sessionB)).json.error).toBe(msg);
     // altro utente (l'HTTP è sempre dell'utente di sviluppo: si prova la funzione), con la sua sessione o con quella del primo
-    await expect(confirmDecision(other, await newSession(other), code)).rejects.toThrow(msg);
-    await expect(confirmDecision(other, sessionId, code)).rejects.toThrow(msg);
+    const otherActor = { userId: other, organizationId: 0, role: "member" as const, channel: "session" as const };
+    await expect(confirmDecision(otherActor, await newSession(other), code)).rejects.toThrow(msg);
+    await expect(confirmDecision(otherActor, sessionId, code)).rejects.toThrow(msg);
     expect((await statusOf(n)).status).toBe("pending");
 
     vi.useFakeTimers({ toFake: ["Date"] });

@@ -5,6 +5,7 @@ import { HANDOFF_TOOL, runHandoff } from "./handoff";
 import { createTurnContext } from "./proposals";
 import { registerSubject } from "./registry";
 import { toolOk, type SubjectHandler, type TurnContext } from "./types";
+import { createOrgWithMember } from "../../../test/org-fixtures";
 
 // Argomenti finti: `agent` di Lucius risolto sul DB, il filo di Alfred sempre presente
 const agentSubject: SubjectHandler = {
@@ -30,6 +31,7 @@ const alfredThread: SubjectHandler = {
 
 let restore: Array<() => void> = [];
 let userId: number;
+let orgId: number;
 let appId: number;
 let agentId: number;
 let alfredCtx: TurnContext;
@@ -44,16 +46,17 @@ afterAll(async () => {
 });
 
 async function contextFor(character: "alfred" | "lucius", subjectType: string, subjectId: string | null): Promise<TurnContext> {
-  const [conv] = await db.insert(characterConversationsTable).values({ userId, character, subjectType, subjectId, title: "" }).returning();
+  const [conv] = await db.insert(characterConversationsTable).values({ userId, character, subjectType, subjectId, title: "", organizationId: orgId }).returning();
   const [msg] = await db.insert(characterMessagesTable).values({ conversationId: conv!.id, role: "assistant", content: "" }).returning();
-  return createTurnContext({ userId, conversationId: conv!.id, messageId: msg!.id, subjectId });
+  return createTurnContext({ userId, org: { organizationId: orgId, userId, role: "admin" }, conversationId: conv!.id, messageId: msg!.id, subjectId });
 }
 
 beforeEach(async () => {
   await pool.query("TRUNCATE apps, users RESTART IDENTITY CASCADE");
   const [user] = await db.insert(usersTable).values({ email: "a@x.it" }).returning();
   userId = user!.id;
-  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example" }).returning();
+  orgId = (await createOrgWithMember("admin", { userId })).organizationId;
+  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example", organizationId: orgId }).returning();
   appId = app!.id;
   const [agent] = await db.insert(agentsTable).values({ appId, name: "Rose", role: "area" }).returning();
   agentId = agent!.id;

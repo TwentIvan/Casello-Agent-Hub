@@ -2237,6 +2237,7 @@ ALTER TABLE "agent_triggers" ADD COLUMN IF NOT EXISTS "organization_id" integer 
 ALTER TABLE "analyses" ADD COLUMN IF NOT EXISTS "organization_id" integer REFERENCES "public"."organizations"("id") ON DELETE restrict;
 ALTER TABLE "bug_reports" ADD COLUMN IF NOT EXISTS "organization_id" integer REFERENCES "public"."organizations"("id") ON DELETE restrict;
 ALTER TABLE "audit_events" ADD COLUMN IF NOT EXISTS "organization_id" integer REFERENCES "public"."organizations"("id") ON DELETE restrict;
+ALTER TABLE "character_conversations" ADD COLUMN IF NOT EXISTS "organization_id" integer REFERENCES "public"."organizations"("id") ON DELETE set null;
 
 -- Indici per gli elenchi filtrati per organizzazione (orgScope) sulle tabelle con la copia di organization_id
 CREATE INDEX IF NOT EXISTS "runs_organization_idx" ON "runs" USING btree ("organization_id");

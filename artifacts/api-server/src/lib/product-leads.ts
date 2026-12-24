@@ -16,9 +16,11 @@ import { LEAD_INPUT_MARKER } from "./lead-chat/input";
 import { createQueuedRun } from "./run-queue";
 import { CentralinoError } from "./teams/centralino";
 import { consumeLeadRequest } from "../middlewares/rate-limit";
+import type { OrgContext } from "./org/context";
 
 // Richieste di Alfred ai Responsabili di prodotto (agente `general` dell'app): una run nella coda delle run, con
-// attesa breve dell'esito. Solo App e modelli dell'utente; mai il testo della richiesta nei log.
+// attesa breve dell'esito. Solo App dell'organizzazione dell'attore (spec organizzazioni §7: un'App di un'altra organizzazione
+// è «non trovata», come una inesistente) e modelli dell'utente; mai il testo della richiesta nei log.
 
 export const LEAD_WAIT_MS = 25_000;
 export const LEAD_POLL_MS = 1_000;
@@ -70,8 +72,8 @@ function firstSentence(text: string): string {
   return sentence.slice(0, DESCRIPTION_MAX);
 }
 
-/** App dell'utente con un Responsabile pronto: `active`, con modello di un suo account. Ordinate per nome. */
-export async function listLeadApps(userId: number): Promise<{ app: string; nome: string; descrizione: string }[]> {
+/** App dell'organizzazione dell'attore con un Responsabile pronto: `active`, con modello di un suo account. Ordinate per nome. */
+export async function listLeadApps(actor: OrgContext): Promise<{ app: string; nome: string; descrizione: string }[]> {
   const rows = await db
     .select({ app: appsTable })
     .from(appsTable)
@@ -81,7 +83,7 @@ export async function listLeadApps(userId: number): Promise<{ app: string; nome:
     )
     .innerJoin(aiModelsTable, eq(aiModelsTable.id, agentsTable.aiModelId))
     .innerJoin(aiAccountsTable, eq(aiAccountsTable.id, aiModelsTable.accountId))
-    .where(and(eq(appsTable.status, "active"), eq(aiAccountsTable.userId, userId)))
+    .where(and(eq(appsTable.status, "active"), eq(appsTable.organizationId, actor.organizationId), eq(aiAccountsTable.userId, actor.userId)))
     .orderBy(asc(appsTable.name), asc(appsTable.id))
     .limit(LEAD_APPS_MAX);
   return rows.map(({ app }) => {
@@ -104,9 +106,10 @@ export function leadRunInput(userName: string | null, richiesta: string): string
   return `Richiesta di ${userName ?? "l'utente"} ${LEAD_INPUT_MARKER}\n${REQUEST_OPEN}\n${text}\n${REQUEST_CLOSE}`;
 }
 
-async function resolveApp(appRef: string) {
+/** App per slug o nome, solo nell'organizzazione data: fuori da lì non esiste (stesso messaggio di un'App inesistente). */
+async function resolveApp(appRef: string, organizationId: number) {
   const ref = appRef.trim().toLowerCase();
-  const apps = await db.select().from(appsTable);
+  const apps = await db.select().from(appsTable).where(eq(appsTable.organizationId, organizationId));
   const bySlug = apps.find((a) => a.slug.toLowerCase() === ref);
   if (bySlug) return bySlug;
   const byName = apps.filter((a) => a.name.trim().toLowerCase() === ref);
@@ -171,8 +174,13 @@ async function buildView(run: typeof runsTable.$inferSelect): Promise<LeadRunVie
   };
 }
 
-/** Run dell'utente (proprietario = chi possiede l'account AI del modello della run), altrimenti null. */
-export async function readLeadRun(userId: number, runId?: number): Promise<LeadRunView | null> {
+/**
+ * Run dell'utente (proprietario = chi possiede l'account AI del modello della run) nell'organizzazione dell'attore,
+ * altrimenti null: una run di un'altra organizzazione non si legge nemmeno se il modello è dell'utente.
+ */
+export async function readLeadRun(actor: OrgContext, runId?: number): Promise<LeadRunView | null> {
+  const userId = actor.userId;
+  const inOrg = eq(runsTable.organizationId, actor.organizationId);
   if (runId === undefined) {
     // Senza id: l'ultima richiesta passata a un Responsabile tramite Alfred nelle ultime 24 ore
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
@@ -185,6 +193,7 @@ export async function readLeadRun(userId: number, runId?: number): Promise<LeadR
       .where(
         and(
           eq(aiAccountsTable.userId, userId),
+          inOrg,
           eq(agentsTable.role, "general"),
           gte(runsTable.createdAt, since),
           like(runsTable.input, `%${LEAD_INPUT_MARKER}%`),
@@ -199,7 +208,7 @@ export async function readLeadRun(userId: number, runId?: number): Promise<LeadR
     .from(runsTable)
     .innerJoin(aiModelsTable, eq(aiModelsTable.id, runsTable.aiModelId))
     .innerJoin(aiAccountsTable, eq(aiAccountsTable.id, aiModelsTable.accountId))
-    .where(and(eq(runsTable.id, runId), eq(aiAccountsTable.userId, userId)))
+    .where(and(eq(runsTable.id, runId), inOrg, eq(aiAccountsTable.userId, userId)))
     .limit(1);
   return row ? buildView(row.run) : null;
 }
@@ -209,17 +218,18 @@ export async function readLeadRun(userId: number, runId?: number): Promise<LeadR
  * (richiesta, limite, App, Responsabile e modello, tetto, coda piena).
  */
 export async function askProductLead(
-  userId: number,
+  actor: OrgContext,
   args: { richiesta: string; app?: string; hostApp?: string },
   opts: { waitMs?: number; pollMs?: number } = {},
 ): Promise<LeadRunView> {
+  const userId = actor.userId;
   const waitMs = opts.waitMs ?? LEAD_WAIT_MS;
   const pollMs = opts.pollMs ?? LEAD_POLL_MS;
   const richiesta = args.richiesta.trim();
   if (richiesta === "" || richiesta.length > LEAD_REQUEST_MAX) throw new ProductLeadError(PRODUCT_LEAD_MESSAGES.emptyRequest);
 
   const ref = args.app?.trim() ? args.app.trim() : (args.hostApp?.trim() || DEFAULT_LEAD_APP_SLUG);
-  const app = await resolveApp(ref);
+  const app = await resolveApp(ref, actor.organizationId);
   if (!app) throw new ProductLeadError(PRODUCT_LEAD_MESSAGES.appNotFound(ref));
 
   const lead = app.status === "active" ? await productLead(app.id) : null;

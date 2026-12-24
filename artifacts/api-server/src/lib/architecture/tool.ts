@@ -1,5 +1,5 @@
 import { db, appsTable, appArchitectureTable, type App, type AppArchitecture } from "@workspace/db";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { ChatCompletionFunctionTool } from "openai/resources/chat/completions";
 import { logger } from "../logger";
 import { internalTool } from "../teams/role-tools";
@@ -9,7 +9,8 @@ import { neutralize } from "./prompts";
 
 // Strumento interno `leggi_architettura`: i Responsabili (agenti `general`) leggono la sintesi o la mappa
 // dell'architettura di un'App; nelle chat lo usa anche Lucius (`ARCHITECTURE_CHAT_TOOL`). Risultati con messaggi fissi,
-// mai eccezioni; il testo è dato non attendibile.
+// mai eccezioni; il testo è dato non attendibile. Lo slug si cerca solo nell'organizzazione di chi legge (la run, la
+// conversazione, la squadra): un'App di un'altra organizzazione è «app non trovata», come una inesistente.
 
 export const ARCHITECTURE_TOOL_NAME = "leggi_architettura";
 
@@ -61,9 +62,10 @@ export async function architectureBlockFor(appId: number | null): Promise<string
 
 /**
  * Versione per le chat: argomenti in JSON grezzo; risultato testo, «Errore: …» se non riesce (come gli altri lettori).
- * `app` null = nessuna App di partenza (serve `app`).
+ * `app` null = nessuna App di partenza (serve `app`). `organizationId`: organizzazione della conversazione (null = nessuna:
+ * solo l'App di partenza).
  */
-export async function runArchitectureChatTool(app: App | null, rawArgs: string): Promise<string> {
+export async function runArchitectureChatTool(app: App | null, rawArgs: string, organizationId: number | null): Promise<string> {
   let args: Record<string, unknown> = {};
   try {
     const v: unknown = JSON.parse(rawArgs || "{}");
@@ -71,7 +73,7 @@ export async function runArchitectureChatTool(app: App | null, rawArgs: string):
   } catch {
     // argomenti illeggibili: si legge come senza argomenti
   }
-  const r = await handleReadArchitecture(app, args);
+  const r = await handleReadArchitecture(app, args, { organizationId });
   return r.ok ? r.content : `Errore: ${r.content}`;
 }
 
@@ -90,12 +92,13 @@ const fail = (message: string): ToolResult => ({ ok: false, content: message });
 
 /**
  * `app` null (chat senza App di partenza): `app` negli argomenti è obbligatorio. Con `onlyOwnApp` (run di vaglio delle
- * segnalazioni) si legge solo l'App di partenza: un'altra App è «app non trovata».
+ * segnalazioni) si legge solo l'App di partenza: un'altra App è «app non trovata». Lo slug si cerca solo in
+ * `organizationId` (null: nessuna organizzazione, nessuna App per slug); l'App di partenza la sceglie il chiamante.
  */
 export async function handleReadArchitecture(
   app: App | null,
   args: Record<string, unknown>,
-  opts: { onlyOwnApp?: boolean } = {},
+  opts: { organizationId: number | null; onlyOwnApp?: boolean },
 ): Promise<ToolResult> {
   try {
     let target = app;
@@ -103,7 +106,12 @@ export async function handleReadArchitecture(
       const slug = typeof args["app"] === "string" ? args["app"].trim().toLowerCase() : "";
       if (!SLUG_RE.test(slug)) return fail(ARCH_MESSAGES.appNotFound);
       if (opts.onlyOwnApp && slug !== app?.slug) return fail(ARCH_MESSAGES.appNotFound);
-      const [found] = await db.select().from(appsTable).where(eq(appsTable.slug, slug)).limit(1);
+      if (opts.organizationId === null) return fail(ARCH_MESSAGES.appNotFound);
+      const [found] = await db
+        .select()
+        .from(appsTable)
+        .where(and(eq(appsTable.slug, slug), eq(appsTable.organizationId, opts.organizationId)))
+        .limit(1);
       if (!found) return fail(ARCH_MESSAGES.appNotFound);
       target = found;
     }

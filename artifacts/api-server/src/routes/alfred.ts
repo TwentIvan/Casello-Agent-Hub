@@ -131,7 +131,7 @@ export function createAlfredRouter(): IRouter {
         if (Number.isNaN(parsed.getTime()) || parsed.toISOString() !== after) throw new AlfredError(NOTIFICATION_MESSAGES.badCursor, 400);
         cursor = parsed;
       }
-      res.json(GetAlfredNotificationsResponse.parse(await alfredNotifications(userId, cursor, new Date())));
+      res.json(GetAlfredNotificationsResponse.parse(await alfredNotifications(userId, orgActor(req).organizationId, cursor, new Date())));
     } catch (err) {
       if (!replyAlfredError(res, err)) throw err;
     }

@@ -77,6 +77,8 @@ ALTER TABLE "agent_triggers" ADD COLUMN IF NOT EXISTS "organization_id" integer 
 ALTER TABLE "analyses" ADD COLUMN IF NOT EXISTS "organization_id" integer REFERENCES "public"."organizations"("id") ON DELETE restrict;
 ALTER TABLE "bug_reports" ADD COLUMN IF NOT EXISTS "organization_id" integer REFERENCES "public"."organizations"("id") ON DELETE restrict;
 ALTER TABLE "audit_events" ADD COLUMN IF NOT EXISTS "organization_id" integer REFERENCES "public"."organizations"("id") ON DELETE restrict;
+-- Conversazioni dei personaggi: organizzazione in cui lavora il personaggio (quella della richiesta; per il filo di Alfred l'ultima da cui l'utente ha scritto)
+ALTER TABLE "character_conversations" ADD COLUMN IF NOT EXISTS "organization_id" integer REFERENCES "public"."organizations"("id") ON DELETE set null;
 
 -- Indici per gli elenchi filtrati per organizzazione (orgScope) sulle tabelle con la copia di organization_id
 CREATE INDEX IF NOT EXISTS "runs_organization_idx" ON "runs" USING btree ("organization_id");
@@ -126,4 +128,5 @@ UPDATE "agent_triggers" SET "organization_id" = (SELECT min("id") FROM "organiza
 UPDATE "analyses" SET "organization_id" = (SELECT min("id") FROM "organizations") WHERE "organization_id" IS NULL;
 UPDATE "bug_reports" SET "organization_id" = (SELECT min("id") FROM "organizations") WHERE "organization_id" IS NULL;
 UPDATE "audit_events" SET "organization_id" = (SELECT min("id") FROM "organizations") WHERE "organization_id" IS NULL;
+UPDATE "character_conversations" SET "organization_id" = (SELECT min("id") FROM "organizations") WHERE "organization_id" IS NULL;
 -- ai_accounts: gli account esistenti sono tutti personali (user_id valorizzato), organization_id resta null

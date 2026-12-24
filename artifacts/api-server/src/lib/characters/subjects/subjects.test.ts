@@ -40,15 +40,16 @@ const call = (t: SubjectType, ctx: TurnContext, name: string, args: unknown) =>
 async function newCtx(type: SubjectType, subjectId: string | null): Promise<TurnContext> {
   const [conv] = await db
     .insert(characterConversationsTable)
-    .values({ userId, character: "lucius", subjectType: type, subjectId, subjectTitle: "t", title: "" })
+    .values({ userId, character: "lucius", subjectType: type, subjectId, subjectTitle: "t", title: "", organizationId: orgId })
     .returning();
   const [m] = await db.insert(characterMessagesTable).values({ conversationId: conv!.id, role: "assistant", content: "" }).returning();
-  return createTurnContext({ userId, conversationId: conv!.id, messageId: m!.id, subjectId });
+  return createTurnContext({ userId, org: org(), conversationId: conv!.id, messageId: m!.id, subjectId });
 }
 
 const role = (over: Record<string, unknown> = {}) => ({ key: "capo", name: "Capo", task: "Guida", isLead: true, runsOn: "node", aiModelId: null, tools: [], skills: [], ...over });
 const RATIONALE = "perché serve";
 let orgId: number;
+const org = () => ({ organizationId: orgId, userId, role: "admin" as const });
 
 beforeEach(async () => {
   await pool.query("TRUNCATE apps, ai_accounts, users, skills, team_templates RESTART IDENTITY CASCADE");
@@ -88,7 +89,7 @@ afterAll(async () => {
 
 describe("argomento agent", () => {
   it("agent_context_no_urls_no_secrets", async () => {
-    const texts = await handler("agent").context(userId, String(agentId), null);
+    const texts = await handler("agent").context(org(), String(agentId), null);
     const all = texts.join("\n");
     expect(all).toContain("Prompt iniziale");
     expect(all).toContain("cambia_password");
@@ -97,8 +98,8 @@ describe("argomento agent", () => {
     const read = JSON.stringify(await call("agent", ctx, "leggi_agente", {}));
     expect(read).not.toContain("base-segreta");
     expect(read).toContain("Prompt iniziale");
-    expect(await handler("agent").resolve(userId, String(agentId))).toEqual({ title: "Agente · Cassa" });
-    expect(await handler("agent").resolve(userId, "999")).toBeNull();
+    expect(await handler("agent").resolve(org(), String(agentId))).toEqual({ title: "Agente · Cassa" });
+    expect(await handler("agent").resolve(org(), "999")).toBeNull();
   });
 
   it("leggi_strumenti_app_masks_sensitive", async () => {
@@ -125,7 +126,7 @@ describe("argomento agent", () => {
     expect(ok.ok).toBe(true);
     const [p] = await db.select().from(characterProposalsTable).where(eq(characterProposalsTable.id, ok.result.proposalId));
     expect(p).toMatchObject({ kind: "agent_tools", payload: { toolIds: [toolId] }, rationale: RATIONALE, status: "pending" });
-    expect(p!.targetHash).toBe(await subjectHash("agent", String(agentId)));
+    expect(p!.targetHash).toBe(await subjectHash("agent", String(agentId), orgId));
     const foreign = await call("agent", ctx, "proponi_strumenti_agente", { toolIds: [9999], motivazione: RATIONALE });
     expect(foreign.ok).toBe(false);
   });
@@ -146,7 +147,7 @@ describe("argomento agent", () => {
     for (const [name, args] of [["leggi_agente", {}], ["proponi_prompt_agente", { systemPrompt: "x", motivazione: RATIONALE }]] as const) {
       expect(await call("agent", ctx, name, args)).toEqual({ ok: false, error: "argomento eliminato" });
     }
-    expect(await subjectHash("agent", String(agentId))).toBeNull();
+    expect(await subjectHash("agent", String(agentId), orgId)).toBeNull();
     // Il turno vero con un argomento sparito è rifiutato a monte (409), non lancia
     const [conv] = await db.select().from(characterConversationsTable).where(eq(characterConversationsTable.id, ctx.conversationId));
     await expect(startCharacterTurn(conv!.id, "Ciao", null)).rejects.toMatchObject({ status: 409, message: "argomento eliminato" });
@@ -163,7 +164,7 @@ describe("argomento skill", () => {
     expect(ok.ok).toBe(true);
     const [p] = await db.select().from(characterProposalsTable).where(eq(characterProposalsTable.id, ok.result.proposalId));
     expect(p).toMatchObject({ kind: "skill_content", payload: { content: "Nuove istruzioni", toolHints: ["cambia_password"] } });
-    expect(p!.targetHash).toBe(await subjectHash("skill", "fatture"));
+    expect(p!.targetHash).toBe(await subjectHash("skill", "fatture", orgId));
     for (const hint of ["", "x".repeat(101)]) {
       const r = await call("skill", ctx, "proponi_contenuto_skill", { content: "ok", toolHints: [hint], motivazione: RATIONALE });
       expect(r.ok).toBe(false);
@@ -172,7 +173,7 @@ describe("argomento skill", () => {
     const read = await call("skill", ctx, "leggi_versione_skill", { version: 1 });
     expect(read.result.content).toBe("Istruzioni");
     expect((await call("skill", ctx, "leggi_versione_skill", { version: 7 })).ok).toBe(false);
-    expect(await handler("skill").resolve(userId, "fatture")).toEqual({ title: "Skill · fatture" });
+    expect(await handler("skill").resolve(org(), "fatture")).toEqual({ title: "Skill · fatture" });
   });
 });
 
@@ -187,17 +188,17 @@ describe("argomento team_template", () => {
     expect(ok.ok).toBe(true);
     const [p] = await db.select().from(characterProposalsTable).where(eq(characterProposalsTable.id, ok.result.proposalId));
     expect(p).toMatchObject({ kind: "template_roles" });
-    expect(p!.targetHash).toBe(await subjectHash("team_template", String(id)));
+    expect(p!.targetHash).toBe(await subjectHash("team_template", String(id), orgId));
     const read = await call("team_template", ctx, "leggi_modello", {});
     expect(read.result.roles[0].name).toBe("Capo");
-    expect(await handler("team_template").resolve(userId, String(id))).toEqual({ title: "Modello di squadra · Squadra" });
+    expect(await handler("team_template").resolve(org(), String(id))).toEqual({ title: "Modello di squadra · Squadra" });
   });
 
   it("archived_template_resolves_but_rejects_edits", async () => {
     const id = await insertTemplateUnchecked({ name: "Vecchio", roles: [role()] as never }, orgId);
     const { teamTemplatesTable } = await import("@workspace/db");
     await db.update(teamTemplatesTable).set({ archived: true }).where(eq(teamTemplatesTable.id, id));
-    expect(await handler("team_template").resolve(userId, String(id))).not.toBeNull();
+    expect(await handler("team_template").resolve(org(), String(id))).not.toBeNull();
     const ctx = await newCtx("team_template", String(id));
     expect(await call("team_template", ctx, "proponi_ruoli_modello", { roles: [role()], motivazione: RATIONALE })).toEqual({ ok: false, error: "modello archiviato" });
   });
@@ -210,9 +211,9 @@ describe("aree", () => {
     await insertTemplateUnchecked({ name: "Squadra uno", roles: [role()] as never }, orgId);
     await insertTemplateUnchecked({ name: "Altra", roles: [role()] as never }, orgId);
 
-    expect(await handler("area_agents").resolve(userId, null)).toEqual({ title: "Area Agenti" });
-    expect(await handler("area_skills").resolve(userId, null)).toEqual({ title: "Area Skill" });
-    expect(await handler("area_team_templates").resolve(userId, null)).toEqual({ title: "Area Modelli di squadra" });
+    expect(await handler("area_agents").resolve(org(), null)).toEqual({ title: "Area Agenti" });
+    expect(await handler("area_skills").resolve(org(), null)).toEqual({ title: "Area Skill" });
+    expect(await handler("area_team_templates").resolve(org(), null)).toEqual({ title: "Area Modelli di squadra" });
 
     const agents = await call("area_agents", await newCtx("area_agents", null), "elenca_agenti", {});
     expect(agents.result.agents.map((a: { name: string }) => a.name).sort()).toEqual(["Cassa", "Generale"]);
@@ -222,7 +223,7 @@ describe("aree", () => {
     expect(skills.result.skills).toEqual([{ code: "magazzino", name: "Magazzino", kind: "casello", currentVersion: 1, deprecated: false }]);
     const templates = await call("area_team_templates", await newCtx("area_team_templates", null), "elenca_modelli", { q: "uno" });
     expect(templates.result.templates).toMatchObject([{ name: "Squadra uno", roles: 1, version: 1 }]);
-    expect((await handler("area_skills").context(userId, null, null))[0]).toContain("fatture");
+    expect((await handler("area_skills").context(org(), null, null))[0]).toContain("fatture");
 
     // Creazione: schede senza impronta
     const a = await call("area_agents", await newCtx("area_agents", null), "proponi_nuovo_agente", { appId, name: "Nuovo", systemPrompt: "Sei nuovo", toolIds: [toolId], motivazione: RATIONALE });
@@ -267,31 +268,31 @@ describe("subjectHash", () => {
     await createSkill({ code: "fatture", name: "Fatture", kind: "casello", content: "v1" }, orgId);
     const id = await insertTemplateUnchecked({ name: "Squadra", roles: [role()] as never }, orgId);
     const before = {
-      agent: await subjectHash("agent", String(agentId)),
-      skill: await subjectHash("skill", "fatture"),
-      tpl: await subjectHash("team_template", String(id)),
+      agent: await subjectHash("agent", String(agentId), orgId),
+      skill: await subjectHash("skill", "fatture", orgId),
+      tpl: await subjectHash("team_template", String(id), orgId),
     };
     expect(Object.values(before).every((h) => typeof h === "string" && h.length === 64)).toBe(true);
-    expect(await subjectHash("agent", String(agentId))).toBe(before.agent);
+    expect(await subjectHash("agent", String(agentId), orgId)).toBe(before.agent);
 
     await db.update(agentsTable).set({ systemPrompt: "Cambiato" }).where(eq(agentsTable.id, agentId));
-    const afterPrompt = await subjectHash("agent", String(agentId));
+    const afterPrompt = await subjectHash("agent", String(agentId), orgId);
     expect(afterPrompt).not.toBe(before.agent);
     await db.insert(agentToolsTable).values({ agentId, toolId });
-    expect(await subjectHash("agent", String(agentId))).not.toBe(afterPrompt);
+    expect(await subjectHash("agent", String(agentId), orgId)).not.toBe(afterPrompt);
 
-    await updateSkill("fatture", { content: "v2" });
-    expect(await subjectHash("skill", "fatture")).not.toBe(before.skill);
+    await updateSkill("fatture", { content: "v2" }, orgId);
+    expect(await subjectHash("skill", "fatture", orgId)).not.toBe(before.skill);
     await appendTemplateVersionUnchecked(id, { name: "Squadra", roles: [role({ name: "Altro" })] as never });
-    expect(await subjectHash("team_template", String(id))).not.toBe(before.tpl);
+    expect(await subjectHash("team_template", String(id), orgId)).not.toBe(before.tpl);
 
-    expect(await subjectHash("agent", "9999999999")).toBeNull();
-    expect(await subjectHash("team_template", "9999999999")).toBeNull();
-    expect(await handler("agent").resolve(userId, "9999999999")).toBeNull();
-    expect(await handler("team_template").resolve(userId, "9999999999")).toBeNull();
-    expect(await subjectHash("skill", "assente")).toBeNull();
-    expect(await subjectHash("team_template", "9999")).toBeNull();
-    expect(await subjectHash("alfred_thread", "1")).toBeNull();
+    expect(await subjectHash("agent", "9999999999", orgId)).toBeNull();
+    expect(await subjectHash("team_template", "9999999999", orgId)).toBeNull();
+    expect(await handler("agent").resolve(org(), "9999999999")).toBeNull();
+    expect(await handler("team_template").resolve(org(), "9999999999")).toBeNull();
+    expect(await subjectHash("skill", "assente", orgId)).toBeNull();
+    expect(await subjectHash("team_template", "9999", orgId)).toBeNull();
+    expect(await subjectHash("alfred_thread", "1", orgId)).toBeNull();
   });
 });
 

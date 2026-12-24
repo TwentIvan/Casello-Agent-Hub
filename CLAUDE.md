@@ -110,6 +110,8 @@ Lingua: italiano per commenti, documentazione, issue e messaggi di commit. Codic
   la ricetta di avvio la scopre e la salva l'agente, «Riaccendi» riapre il link senza modello, «Correggi da solo» rimanda il lavoro al capo (al più 2 volte); migrazione applicata dal deploy, variabile `COLLAUDO_REPO` (vedi "Collaudo del lavoro"). Spec: `docs/superpowers/specs/2026-11-26-botcave-collaudo-rilascio-design.md`.
 - Relazioni tra i ruoli: nel modello di squadra e nella scheda squadra si disegnano (canvas) le frecce «questo ruolo può contattare quello»; durante un compito i ruoli `cloud` collegati si consultano (`consulta_ruolo`, risposta subito, il consultato in sola lettura) o si lasciano messaggi (`scrivi_a_ruolo`, letti al prossimo compito); il capo resta l'unico che assegna (vedi "Relazioni tra i ruoli"). Spec: `docs/superpowers/specs/2026-11-28-botcave-relazioni-ruoli-design.md`.
 - Consolidamento del catalogo dei modelli: un 404 isolato non toglie più un modello e una chiamata riuscita lo rimette disponibile; l'autoaggiornamento ritenta dopo un esito parziale, chiude le esecuzioni appese, scarta una fonte con dati anomali e dichiara la propria salute («Oggi» e Catalogo modelli); una funzione unica dice dove è usato un modello (avvisi di dismissione su tutte le sedi, eliminazione dell'account, prontezza delle squadre); migrazione applicata dal deploy (vedi "Catalogo dei modelli").
+- Organizzazioni (tappa 1 di 4): più organizzazioni nello stesso database, ruoli `admin` e `member` con una sola funzione `can()`, ingresso solo con inviti (amministratori della piattaforma nel database, `ALLOWED_EMAILS` solo semina), un controllo per
+  organizzazione su ogni route (test di copertura), token legati all'organizzazione e all'App, proposte di modifica dei cataloghi per i membri, cessione e pausa delle squadre; migrazione applicata dal deploy più uno script `-post` a mano (vedi "Organizzazioni di Botcave"). Spec: `docs/superpowers/specs/2026-12-21-botcave-organizzazioni-design.md`.
 - Frontend `artifacts/casello` completo: login Google, dashboard, App, Agenti (con Tool), lancio e
   monitoraggio delle Run. Pagine in `src/pages/`, componenti per area in `src/components/`; solo hook
   generati da Orval, mai fetch a mano.
@@ -185,7 +187,7 @@ Lingua: italiano per commenti, documentazione, issue e messaggi di commit. Codic
 
 - `lib/api-spec/openapi.yaml` — contratto API, fonte di verità (contract-first)
 - `lib/api-client-react/src/generated/` — client generato da Orval: NON modificare a mano
-- `lib/db/src/schema/` — schema Drizzle, una tabella per file (apps (con `alfred_name`, `lucius_name`, `lead_name`, `page_actions`, `embed_pages_seen`), agents, app_tools, agent_tools, runs,
+- `lib/db/src/schema/` — schema Drizzle, una tabella per file (organizations, organization_members, organization_invites, apps (con `alfred_name`, `lucius_name`, `lead_name`, `page_actions`, `embed_pages_seen`), agents, app_tools, agent_tools, runs,
   run_steps, sessions, analyses, analysis_items, agent_skills, users, user_identities, github_installations,
   ai_accounts, ai_models, providers, models, model_offers, catalog_runs, plan_conversations, plan_messages, plan_proposals,
   skills, skill_versions, team_templates, team_template_versions, team_instances, team_instance_skills,
@@ -225,7 +227,10 @@ Lingua: italiano per commenti, documentazione, issue e messaggi di commit. Codic
   (`mcp-sync.ts`), livelli d'azione (`levels.ts`), catalogo (`catalog.ts`), validazione delle definizioni
   (`definition.ts`), esecutore HTTP (`executor.ts`), regole degli header verso le app (`headers.ts`: autenticazione e header fissi), oscuramento degli argomenti sensibili (`sensitive.ts`)
 - `artifacts/api-server/src/lib/secrets.ts` — cifratura AES-256-GCM dei segreti di servizio (anche il token GitHub)
-- `artifacts/api-server/src/lib/users.ts` — utenti e identità (`isAllowed`, `resolveLogin`, `linkIdentity`, `unlinkIdentity`)
+- `artifacts/api-server/src/lib/users.ts` — utenti e identità (`resolveLogin`, `linkIdentity`, `unlinkIdentity`; `isAllowed` serve solo alla semina e alla chiave d'emergenza di `ALLOWED_EMAILS`)
+- `artifacts/api-server/src/lib/org/` — organizzazioni (vedi "Organizzazioni di Botcave"): tipi e permessi (`types.ts`, `permissions.ts` con `can()`), messaggi fissi (`messages.ts`, `ORG_MESSAGES`), caricamento e controllo degli oggetti (`load.ts`, `check.ts`),
+  filtri degli elenchi (`scope.ts` con `orgScope`, `requireOrgObject`, `actorFor`; `scope-for.ts` con `scopeFor`), middleware delle route ed eccezioni (`route-guards.ts`: `guarded`, `guardedOrg`, `exempt`, `ROUTE_GUARDS`, `listApiRoutes`), ingresso e membri (`membership.ts`: `admitLogin`, `canEnter`;
+  `enter-cache.ts`), inviti (`invites.ts`), piattaforma e semina (`platform.ts`), proposte sui cataloghi (`catalog-proposals.ts`, `catalog-service.ts`), contesto del lavoro in background (`context.ts`, `OrgContext`); route `src/routes/organizations.ts`, `platform.ts`, `catalog-proposals.ts`
 - `artifacts/api-server/src/lib/github/` — GitHub App: configurazione (`config.ts`), client con JWT e token di
   installazione (`app.ts`), login/collegamento/callback (`oauth-routes.ts`), sincronizzazione delle installazioni
   (`installations.ts`); finto GitHub per i test in `artifacts/api-server/test/fake-github.ts`
@@ -392,7 +397,7 @@ Lingua: italiano per commenti, documentazione, issue e messaggi di commit. Codic
 
 ## Modello di dominio
 
-- **App**: applicazione registrata: nome, `slug`, `base_url`, `internal_base_url` (raggiunto
+- **App**: applicazione registrata, di un'organizzazione (`organization_id`, vedi "Organizzazioni di Botcave"): nome, `slug` (unico in tutto Botcave), `base_url`, `internal_base_url` (raggiunto
   dall'esecutore al posto di `base_url`), autenticazione utente/servizio (header + scheme), segreto di
   servizio cifrato (mai esposto: l'API dice solo `serviceSecretSet`), `mcp_url` (server MCP dell'app, facoltativo), stato
   e header fissi `extra_headers` (`[{name, value}]`, non segreti, es. `X-Organization-Id`): l'esecutore li manda su ogni chiamata ai tool,
@@ -411,6 +416,94 @@ Lingua: italiano per commenti, documentazione, issue e messaggi di commit. Codic
   (metodo, path, posizione dei parametri) e `params_schema` JSON (`"x-sensitive": true` oscura un parametro)
 - **Run**: esecuzione di un Agent: input, output, errore, durata, token, stato
   (pending/running/awaiting_client/succeeded/failed/cancelled; `awaiting_client` = in attesa dell'esito di un tool `ui` dal client); i passi in `run_steps`
+
+## Organizzazioni di Botcave
+
+- Spec: `docs/superpowers/specs/2026-12-21-botcave-organizzazioni-design.md` (tappa 1 di 4; chiude B6 e B8 della revisione del 18 dicembre, B7 è la tappa 2); piano `docs/superpowers/plans/2026-12-21-botcave-organizzazioni-tappa-1.md`.
+  Dove il codice differisce dalla spec vale il codice, descritto qui. Più organizzazioni nello stesso database: ogni oggetto è di una, ogni richiesta lavora in una con un ruolo (`admin` | `member`). Codice in `lib/org/`.
+  Da non confondere con "App con organizzazioni" (le organizzazioni interne delle app ospiti).
+- **Dati**: `organizations` (nome 1..80, slug unico `^[a-z0-9][a-z0-9-]{1,39}$`, `monthly_budget_usd` per la tappa 4, `created_by`), `organization_members` (`role`, `added_by`, `UNIQUE(organization_id, user_id)`), `organization_invites` (`kind`
+  `member|platform_admin`, organizzazione null per `platform_admin`, email in minuscolo, ruolo, scadenza a 7 giorni, `accepted_at`, `revoked_at`; al più uno aperto per organizzazione, email e tipo), `users.platform_admin` e `users.last_organization_id`.
+  `organization_id` (FK `RESTRICT`) sugli oggetti radice `apps`, `skills`, `team_templates`, `github_installations`, `api_tokens` (più `app_id` per l'ambito `runs`), `oauth_grants` e `ai_accounts` (CHECK `ai_accounts_owner_check`, `NOT VALID`: personale con `user_id` o
+  dell'organizzazione, mai entrambi né nessuno, esente il vecchio `system_gateway`; in questa tappa gli account restano tutti personali). Copia scritta alla creazione e mai cambiata su `team_instances`, `runs`, `pending_actions`, `agent_triggers`, `analyses`,
+  `bug_reports`, `audit_events` (resta nullable anche dopo il `-post`: gli eventi di piattaforma non hanno organizzazione), `character_conversations` e `character_messages` (`SET NULL`); agenti, tool, piani, cicli e collaudi la ereditano dall'App, compiti, turni,
+  eventi e lavori dalla squadra. Proprietà: `runs.started_by_user_id` e `started_by_token_id`, `team_instances.transfer_to_user_id`, `paused_at`, `paused_by`. Unicità: `apps.slug` in tutto Botcave; `skills.code` per organizzazione
+  (`skills_org_code_unique`, il vecchio vincolo globale è già tolto); nomi dei modelli di squadra non archiviati per organizzazione (`team_templates_org_name_active_unique`), ma il vecchio indice globale resta fino allo script `-post`. Una riga senza
+  `organization_id` (prima del `-post`) è invisibile a tutti.
+- **Ingresso** (`membership.ts`, `invites.ts`, `platform.ts`): al login (Google e GitHub, `admitLogin`, in una transazione) si accettano gli inviti aperti per le email verificate, poi entra chi è membro di un'organizzazione o amministratore della piattaforma;
+  altrimenti nessun utente resta creato e la callback torna a `/?auth=denied` («account non abilitato: chiedi un invito», `LoginDeniedError`). Organizzazione attiva in sessione (`currentOrganizationId`): al login l'ultima usata ancora valida
+  (`last_organization_id`) o la prima; un invito accettato la diventa solo se l'utente non ne aveva. Esito di `canEnter` e ruolo in cache per 60 s (`enter-cache.ts`; subito nel processo che toglie un membro). Chiave d'emergenza: chi entra solo per
+  `ALLOWED_EMAILS` (né membro né amministratore) diventa amministratore della piattaforma. **`ALLOWED_EMAILS`** è solo semina all'avvio (`seedPlatformAdmins` in `index.ts`): un'email di un utente esistente lo rende amministratore della piattaforma e admin
+  dell'organizzazione iniziale se ne è membro, un'email senza utente riceve un invito `platform_admin` senza scadenza, gli inviti della semina per email tolte dalla lista si revocano; non toglie mai nessuno. Con `AUTH_DISABLED` l'utente `dev@localhost` è
+  admin dell'organizzazione iniziale (creata «Sviluppo» se manca). L'ultimo admin di un'organizzazione e l'ultimo amministratore della piattaforma non si tolgono né si declassano (409); togliere o declassare un membro revoca i suoi inviti aperti.
+- **Contesto della richiesta** (`requireAuth`, `orgActor(req)` → `OrgActor {userId, organizationId, role, channel session|token|embed|run}`): sessione = organizzazione attiva (utente non più membro: passa a un'altra sua, se non ne ha → 401); token personale =
+  organizzazione della creazione, ricontrollata a ogni richiesta (non più membro → 401); collegamento dell'app Claude = organizzazione fissata al consenso; pannello incorporato = organizzazione dell'App ospite (al consenso quella attiva dell'utente se ha
+  un'App con quell'origine, altrimenti la prima sua che ne ha una; poi sempre quella del collegamento; App sparita o utente non più membro → 404). Amministratore della piattaforma senza organizzazioni: `req.auth.kind = "platform"`, solo `/platform/*`,
+  `GET /auth/me`, `/auth/github*` e `GET /account/organizations`, altrove 403 «non fai parte di nessuna organizzazione: chiedi un invito»; non vede i dati delle organizzazioni di cui non è membro.
+- **Permessi** (`permissions.ts`, `can(actor, action, object)` → `allow | hidden | forbidden`, puro; azioni `view`, `use`, `edit`, `edit_secrets`, `run`, `guide`, `close`, `decide`, `manage_members`, `transfer`, `accept_transfer`):
+  - cataloghi (App, agenti, tool, skill, modelli di squadra): tutti li vedono e li usano e avviano run sugli agenti, solo l'admin li modifica; `edit_secrets` (indirizzi, autenticazione, segreto di servizio, header fissi, repository e installazione, segreto
+    d'identità) solo l'admin e solo da sessione (con un token 403 «indirizzi, autenticazione e segreti si modificano solo dalla console da un admin», anche `POST /apps`);
+  - squadra in bozza: chi l'ha creata (vede, modifica, chiude, attiva) e l'admin (vede, modifica, chiude, non attiva); attiva: chi la guida (`activated_by`; per una chiusa mai attivata chi l'ha creata) tutto, l'admin vede, chiude, mette in pausa e cede
+    ma non scrive dentro (403 «squadra di <nome>: solo chi la guida la modifica»), il destinatario di una cessione la vede e accetta, gli altri 404;
+  - run: chi l'ha avviata (per una run d'innesco chi ha creato l'innesco) vede, istruisce, manda l'esito del client e annulla; l'admin vede e annulla tutte quelle dell'organizzazione (istruzioni ed esito 403); inneschi: chi li ha creati e l'admin
+    (segreti solo da sessione); voci «Da confermare»: le decide solo il destinatario, l'admin le vede tutte con `?all=true` (decidere 403 «ogni voce la decide solo il suo destinatario»); segnalazioni dei bug: l'admin e chi guida la squadra per i bug;
+    conversazioni dei personaggi: solo il proprietario; organizzazione: tutti vedono i membri, solo l'admin gestisce membri e inviti.
+  Un oggetto di un'altra organizzazione o non visibile risponde 404 col messaggio di `ORG_MESSAGES.notFound` (mai il nome); visibile ma non permesso 403 con un messaggio fisso di `ORG_MESSAGES`.
+- **Applicazione nelle route** (`scope.ts`, `scope-for.ts`, `load.ts`, `check.ts`, `route-guards.ts`): elenchi con `orgScope(req, tipo)` (organizzazione, più «solo i propri» per il membro dove vale); oggetto singolo con `requireOrgObject` (carica, `can()`, 404/403).
+  Sulla route il controllo si monta come middleware: `guarded(tipo, azione, {param | resolve})` (oggetto in `res.locals.orgObject`; `resolve` converte numero della voce o della segnalazione in id) e `guardedOrg(tipo, azione)` per le creazioni senza
+  oggetto nel percorso. **Test di copertura** `test/org-route-coverage.test.ts`: ogni route con un parametro nel percorso monta `guarded` (prima dell'ultimo handler, sul parametro giusto) o ha un'eccezione motivata (`exempt(motivo)` in `ROUTE_GUARDS`:
+  route pubbliche, nodi, collaudo, webhook, segnalazioni dal plugin, dati personali cercati per `user_id`, membri e piattaforma); **una route nuova con un parametro va protetta con `guarded` o motivata, altrimenti la CI è rossa**; un nuovo prefisso
+  di montaggio va in `MOUNT_PREFIXES`. Il test non vede gli id in query o nel corpo né gli elenchi: si filtrano nei handler, e un id nel corpo di un'altra organizzazione vale come inesistente.
+- **Proposte sui cataloghi** (`catalog-proposals.ts`, `catalog-service.ts`, `POST /api/catalog-proposals {method, path, body?, summary}`): un membro, e il token `agent` di Barbara anche se l'utente è admin, che scrive su un catalogo riceve 403 «solo l'admin
+  modifica i cataloghi: usa Proponi una modifica» e propone: la scrittura si valida come farebbe la route (oggetto dell'organizzazione, schema del corpo), poi una voce `catalog_change` per ogni admin con lo stesso gruppo; il primo admin che approva la
+  esegue con la funzione di servizio della route (solo le route di catalogo con azione `edit`, `catalogProposalRoutes`; una creazione nasce nell'organizzazione dell'admin), le altre voci chiudono `rejected` «proposta già decisa da un altro admin»; oggetto
+  sparito → `failed`. Non si propongono indirizzi, autenticazione e segreti né route fuori dai cataloghi; un admin riceve 400 «sei admin: modifica direttamente, senza proposta». Limiti: 10 al minuto per utente e al più 10 proposte aperte per autore
+  (429/409). Strumento `propose_catalog_change` (L1) nel catalogo dell'App 4 (`docs/botcave-self/catalogo-tool.json`).
+- **Token** (`api-tokens.ts`): ogni token personale nasce legato all'organizzazione attiva e vale con il ruolo che l'utente ha lì; i token di prima, senza organizzazione, non valgono. Ambito `runs` con `appId` obbligatorio (400 «un token con l'ambito runs
+  va legato a un'App: sceglila»; App di un'altra organizzazione 400 «App non trovata nell'organizzazione»; `appId` senza `runs` 400): avvia run solo sugli agenti della sua App (403 «il token avvia run solo sugli agenti della sua App») e legge solo le
+  run che ha avviato (`started_by_token_id`; le altre 404, `childRunIds` compresi). I vecchi token `runs` senza App (`app_id` null, es. quello di The Hub Up) valgono ancora su tutte le App della loro organizzazione, sempre solo sulle run che hanno
+  avviato, con un avviso nel log: vanno rigenerati con l'App. Il token `agent` di Barbara è legato all'organizzazione attiva alla creazione (crearlo dall'organizzazione dell'App di Barbara).
+- **Squadre** (`teams/instances.ts`, `routes/team-instances.ts`): una squadra nasce nell'organizzazione della sua App di riferimento; App, skill, strumenti, modelli di squadra e modelli AI di altri non esistono per lei (`validateRoles` con l'organizzazione;
+  copiando da un modello di squadra un modello AI di un altro utente → 400 «modello non disponibile», ma salvando i ruoli un modello già presente nello stesso ruolo resta ammesso). Attiva solo chi ha creato la bozza. **Cessione**:
+  `POST /api/team-instances/:id/transfer {userId}` (chi la guida o l'admin; solo squadre attive, altrimenti 409 «si cede solo una squadra attiva»; destinatario membro della stessa organizzazione, altrimenti 404; chi la guida già → 409) scrive
+  `transfer_to_user_id` (una nuova cessione sostituisce la precedente); `POST …/transfer/accept` (solo il destinatario), in una transazione: `activated_by` = destinatario, proposte di piano e merge in coda di chi guidava ritirati (`rejected` senza
+  `decided_by`, il PLAN torna alla versione approvata), voci «Porta in produzione» aperte passate alla nuova guida (le `action` restano a chi le ha generate), turno al capo; cessione nel frattempo ritirata o sostituita → 409. Fino alla tappa 4 la
+  spesa dei ruoli resta al proprietario dei modelli. **Pausa** (`POST …/pause` e `…/resume`, azione `close`: chi la guida o l'admin): compiti in coda e in attesa del nodo `cancelled` con l'esito d'ambiente «squadra in pausa: la riprende l'admin o chi
+  la guida» (non conta nei freni del capo), turni del capo lasciati in coda, niente turni, compiti, consultazioni, merge automatici né collaudi nuovi (gli aperti si chiudono), nessun compito al nodo; alla ripresa il capo riceve «La squadra è ripresa
+  dopo la pausa: riprendi il lavoro.». Il turno del capo va sul Mac solo se il modello Claude Code è della guida, ancora membro; altrimenti il ripiego cloud dell'account o il turno fallisce col messaggio fisso. Chat di Lucius sulla squadra, eventi,
+  bollettino, allegati, collaudi e centralino seguono la visibilità della squadra.
+- **Run, coda, inneschi e viste**: `createQueuedRun` scrive l'organizzazione dell'App dell'agente (App senza organizzazione → nessuna run) e chi l'ha avviata (sessione, token e Responsabile: l'utente; figlia di una segnalazione: chi vede la madre;
+  innesco e vaglio dei bug: null); ogni voce di «Da confermare» porta l'organizzazione (data, della squadra o dell'App; non ricavabile → non accodata, «voce senza organizzazione: non si mette in coda»); il numero resta per destinatario
+  (`?user=<id>` sceglie di chi è la voce, `QueuedAction.ownerUserId`); gli inneschi nascono con l'organizzazione dell'App. `/api/live` e `/api/agent-activity` danno a ognuno solo le run che vede; «Oggi» conta solo ciò che l'attore vede; la flotta mostra
+  gli agenti dell'organizzazione con le run visibili, mentre pausa e limiti restano globali di Botcave e li cambia solo un admin in sessione (403 «pausa e limiti della flotta li cambia solo un admin»); nel registro delle azioni ognuno vede i propri
+  eventi dell'organizzazione attiva più quelli senza organizzazione (nessuna vista admin degli eventi altrui) e ogni evento porta l'organizzazione (azioni nuove `org.activate`, `org.invite.*`, `org.member.*`, `platform.*`, `team.transfer`,
+  `team.transfer.accept`, `team.pause`, `team.resume`).
+- **Lavoro in background** (`context.ts`, `OrgContext {organizationId, userId, role}`): scheduler e giri leggono righe di tutte le organizzazioni, ma ogni lavoro gira con l'organizzazione della sua riga e con l'utente per conto del quale gira (run: chi
+  l'ha avviata, poi chi ha creato l'innesco, poi il proprietario del modello; squadra: la guida), mai con permessi globali; un ex membro lavora come `member` senza nulla di proprio. Ricevono il contesto: `elenca_app`, `chiedi_al_responsabile` e
+  `leggi_run` (centralino, voce e filo scritto di Alfred), `leggi_architettura`, la lettura del codice di Lucius, le «Altre app» e `read_app` della chat del piano, gli argomenti di Lucius (agenti, skill per organizzazione e codice, modelli, aree, impronte
+  delle schede), `approva`, `rifiuta` e `leggi_proposta` del centralino (voce cercata nell'organizzazione dell'attore), le novità di Alfred e lo stato del pannello.
+- **Personaggi e conversazioni**: una conversazione dei personaggi nasce nell'organizzazione della richiesta e il suo turno lavora lì finché l'utente ne è membro (altrimenti non vede nulla, `noOrgContext`); il filo di Alfred resta uno per utente e prende
+  l'organizzazione da cui l'utente scrive (si timbra solo con un messaggio che avvia il turno; «Ricomincia» tiene quella del filo archiviato); si gestisce (lettura, modello, Ferma, coda, eliminazione dell'archiviato) da ogni organizzazione dell'utente,
+  ma le sue schede si accettano solo dall'organizzazione timbrata (altrimenti 404 «conversazione non trovata»). Conversazioni del piano, di squadra e del Responsabile si aprono solo finché l'utente vede l'App o la squadra; il Responsabile si cerca per
+  slug solo nell'organizzazione. Restano personali (`user_id`): nodi, memorie, istruzioni personali, sessioni di Alfred, impostazioni dei personaggi, account AI.
+- **Route** (solo con il login, `sessionOnly`): `GET /api/account/organizations` (con ruolo e quella attiva; accetta gli inviti aperti per le email salvate), `POST /api/account/organizations/:id/activate` (cambia quella attiva), `GET|POST
+  /api/organizations/current/members` (il POST invita sempre, non aggiunge mai direttamente un utente esistente), `PATCH|DELETE …/members/:userId`, `GET|POST /api/organizations/current/invites`, `DELETE …/invites/:id`; piattaforma (solo amministratori
+  della piattaforma): `GET|POST /api/platform/organizations` (nome, slug ed email del primo admin, che riceve un invito admin accettato al suo login), `GET|POST /api/platform/admins`, `DELETE /api/platform/admins/invites/:id`, `DELETE
+  /api/platform/admins/:userId`. Errori con `{error}` e i messaggi fissi di `ORG_MESSAGES` (`lib/org/messages.ts`): mai nomi di oggetti di altre organizzazioni.
+- **Console**: in questa tappa solo ciò che il codegen rende necessario (tipo «Modifica del catalogo» nella coda, testo del login negato, nomi degli eventi nel registro); la console crea ancora token `runs` senza App (400 dal server) e non ha pulsanti
+  per cessione, accettazione, pausa e ripresa.
+- **Prove**: `lib/org/permissions.test.ts` (ogni riga della tabella), `scope.test.ts`, `membership.test.ts`, `invites.test.ts`, `catalog-proposals.test.ts`, `background.test.ts`, `route-guards.test.ts`; route `routes/org-catalogs.test.ts`,
+  `org-teams.test.ts`, `org-runs.test.ts`, `org-personal.test.ts`, `organizations.test.ts`, `platform.test.ts` e `lib/auth-org.test.ts`; copertura `test/org-route-coverage.test.ts`; migrazione `test/migration-organizzazioni.test.ts`; prova di flusso
+  `test/organizations-flow.test.ts` (router vero di `/api` con sessioni finte: la piattaforma crea due organizzazioni, primo admin e membri entrano con l'invito al primo login, un estraneo no, ultimo admin non rimovibile, modifica di un agente che
+  diventa una proposta decisa dall'admin, squadra invisibile al collega, Mac del collega senza i suoi compiti, admin che chiude ma non scrive nel PLAN, token `runs` legato all'App, giro di tutte le GET senza parametri senza righe dell'altra
+  organizzazione). `test/org-fixtures.ts` rende membri gli utenti dei test: ogni utente che passa da `requireAuth` deve esserlo.
+- **Migrazione**: `docs/migrations/2026-12-22-organizzazioni.sql` (additiva e idempotente, la applica il deploy): tipi `organization_role` e `organization_invite_kind`, valore `catalog_change` di `pending_action_kind`, tabelle, colonne e indici sopra
+  (anche sulle copie di `organization_id`), organizzazione iniziale «Fantamister» (`fantamister`) se non ne esiste una, con tutti gli utenti esistenti membri `member` e tutte le righe esistenti sue (l'avvio promuove ad admin le email di
+  `ALLOWED_EMAILS`); riportata in `docs/schema-casello.sql`. Poi **`docs/migrations/2026-12-22-organizzazioni-post.sql` a mano su Neon DOPO il deploy**, verificato che nessuna riga sia senza organizzazione (`NOT NULL` sulle colonne
+  `organization_id` e sulle copie, vecchio indice globale dei nomi dei modelli di squadra). Nessuna variabile nuova: cambia il significato di `ALLOWED_EMAILS`.
+- Rischi accettati: niente Row Level Security; il test di copertura vale per le route, non per le query interne (riviste a mano nella tappa 1). Restano: **tappa 2** (App e rete, B7: segreto cancellato al cambio d'origine di un indirizzo o dell'header
+  di servizio, filtro di rete per gli indirizzi con `APP_INTERNAL_HOSTS`), **tappa 3** (console: pagine Organizzazione e Piattaforma, inviti, cambio d'organizzazione, «Proponi una modifica», «Cedi la squadra»), **tappa 4** (account AI
+  dell'organizzazione, regola del modello personale, tetto e spesa dell'organizzazione; fino ad allora dopo una cessione la spesa resta al proprietario dei modelli).
 
 ## Aggiornamenti in tempo reale delle run
 
@@ -447,7 +540,7 @@ Lingua: italiano per commenti, documentazione, issue e messaggi di commit. Codic
 
 ## Flotta degli agenti
 
-- Issue #117 (ispirata alla governance delle flotte di agenti di Herdr). Osservabilità e controllo centrale di tutti gli agenti in un posto; codice in `lib/fleet/`. Agenti e App sono condivisi tra gli utenti ammessi: la politica vale per tutti.
+- Issue #117 (ispirata alla governance delle flotte di agenti di Herdr). Osservabilità e controllo centrale di tutti gli agenti in un posto; codice in `lib/fleet/`. La vista mostra gli agenti dell'organizzazione dell'attore con le sole run che vede; pausa e limiti restano globali di Botcave e li cambia solo un admin in sessione (vedi "Organizzazioni di Botcave").
 - **Salute** (`health.ts`, `fleetHealth`, pura): agente non `active` → `off`; `failing` senza modello (`no_model`), con un innesco in errore (`trigger_error`) o con meno della metà delle run riuscite su almeno 3 concluse nelle ultime 24 ore (`high_failure`); `degraded` con qualche run fallita (`some_failures`), una run `running` partita da oltre 15 minuti (`stuck_run`) o almeno 20 run in coda (`backlog`); altrimenti `healthy` (anche senza run). Le run annullate non contano nel tasso.
 - **Vista** (`service.ts`, `GET /api/fleet`, ambiti per metodo, solo letture): per agente salute e problemi, attività (`listAgentActivity`), run in corso e in coda, run riuscite, fallite e annullate nelle 24 ore (per `finished_at`), tasso di successo, durata media, costo (null se nessuna ha prezzo, `unpriced24h`), ultima run, ultimo errore delle 24 ore su una riga (≤ 200); riepilogo e politica. Ordine: falliscono, rallentati, sani, spenti, poi per nome.
 - **Politica** (`fleet_policy`, una riga con `id = 1`, CHECK sui limiti; senza riga valgono i predefiniti): `max_running_runs` 1..20 (default 6) e `max_running_per_agent` 1..10 (default 2, non oltre il totale) li legge lo scheduler di `lib/run-queue.ts` a ogni giro (`readSchedulerPolicy`; `MAX_RUNNING_*` restano come predefiniti); `paused` con `paused_at`, `paused_by` (`SET NULL`) e `pause_reason` (≤ 300 su una riga, niente credenziali). In pausa lo scheduler non avvia run (restano `pending`), il controllo degli inneschi (`pollDueTriggers`) non fa giri di sorveglianza né run programmate (alla ripresa una scadenza persa vale una volta sola), i webhook e le richieste accodano; le run in corso arrivano in fondo.
@@ -544,7 +637,7 @@ Lingua: italiano per commenti, documentazione, issue e messaggi di commit. Codic
 
 ## App con organizzazioni
 
-Convenzione per ogni app collegata a Botcave che separa i dati per organizzazione (The Hub Up per prima; poi Mister, ReMove, Vimini,
+Convenzione per ogni app collegata a Botcave che separa i dati per organizzazione (le organizzazioni dell'app ospite, non quelle di Botcave: per quelle vedi "Organizzazioni di Botcave"; The Hub Up per prima; poi Mister, ReMove, Vimini,
 TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli header fissi dell'app (`extra_headers`, es.
 `X-Organization-Id` e `X-Organization-Scope` per The Hub Up), mandati su ogni chiamata ai tool.
 
@@ -581,7 +674,7 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   `plan_change` (piano o modifica del PLAN proposti dal capo di una squadra, vedi "Squadre (esecuzione)"); colonne
   `team_instance_id` (squadra, `SET NULL`) e `plan_version`; per `plan`/`plan_change` `tool_id` e `app_id` sono null
   (CHECK: obbligatori solo con `kind = action`) e `args_enc`/`args_public` contengono la proposta; l'approvazione non
-  vuole `userToken`. Tipo `proposal`: proposta multipla di un agente, con i passi in `pending_action_steps` (vedi "Proposte multiple"). Tipo `bug`: segnalazione di un bug dal plugin, vagliata dal Responsabile, con `app_id` e senza tool (vedi "Segnalazione dei bug dal plugin"). Tipo `merge`: merge di una PR di una squadra che tocca migrazioni o schema (vedi "Strumenti GitHub delle squadre"). Tipo `app_bootstrap`: nascita di un'App da zero, senza app né tool, con `recipient` = repository (vedi "Nuova app da zero"). Numerazione e limite di 50 valgono per tutti i tipi.
+  vuole `userToken`. Tipo `proposal`: proposta multipla di un agente, con i passi in `pending_action_steps` (vedi "Proposte multiple"). Tipo `bug`: segnalazione di un bug dal plugin, vagliata dal Responsabile, con `app_id` e senza tool (vedi "Segnalazione dei bug dal plugin"). Tipo `merge`: merge di una PR di una squadra che tocca migrazioni o schema (vedi "Strumenti GitHub delle squadre"). Tipo `app_bootstrap`: nascita di un'App da zero, senza app né tool, con `recipient` = repository (vedi "Nuova app da zero"). Tipo `catalog_change`: modifica di un catalogo proposta da un membro, una voce per admin (vedi "Organizzazioni di Botcave"). Numerazione e limite di 50 valgono per tutti i tipi.
 - Route (`routes/pending-actions.ts`; il limite di 20/min per utente vale solo per approvare e rifiutare, non per le GET,
   ed è lo stesso contatore degli strumenti MCP `approva`/`rifiuta`, `consumeActionDecision`): `GET /api/pending-actions`, `GET /api/pending-actions/:number`,
   `POST …/approve` (con `userToken` se l'identità del tool è `user`), `POST …/reject` (nota ≤ 500 caratteri). Ambiti
@@ -664,7 +757,7 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
 - Migrazione: `docs/migrations/2026-11-squadre.sql` (additiva e idempotente, nessuna modifica a tabelle esistenti, niente
   `-post`): da applicare in produzione PRIMA del merge e da segnalare nella PR; riportata in `docs/schema-casello.sql`.
 - L'esecuzione (3b) è descritta in "Squadre (esecuzione)", il nodo locale (4) in "Nodi (esecuzione dei ruoli node)".
-  Organizzazioni e policy dei dati (2) e The Hub Up (5) restano fuori.
+  The Hub Up (5) resta fuori; organizzazioni e visibilità delle squadre in "Organizzazioni di Botcave".
 
 ## Relazioni tra i ruoli
 
@@ -699,7 +792,9 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   dalla spec vale il codice, descritto qui. Una squadra `active` lavora sul suo lavoro di riferimento: il capo tiene il PLAN,
   assegna compiti ai ruoli `cloud`, riceve gli esiti; gli eventi alimentano il bollettino; l'utente decide da console o dal
   centralino. Esecuzione in background nel processo dell'API (come run e analisi), senza `run-executor` né la tabella `agents`.
-- **Attivazione**: `POST /api/team-instances/:id/activate` (`draft` → `active`, `activated_by` = chi attiva, che riceve le
+- **Organizzazioni**: una squadra la vedono chi la guida (o chi ha creato la bozza) e l'admin della sua organizzazione; l'admin la chiude, la mette in pausa e la cede ma non scrive
+  dentro; cessione (`…/transfer`, `…/transfer/accept`) e pausa (`…/pause`, `…/resume`) sono descritte in "Organizzazioni di Botcave".
+- **Attivazione**: `POST /api/team-instances/:id/activate` (solo chi ha creato la bozza, l'admin riceve 403; `draft` → `active`, `activated_by` = chi attiva, che riceve le
   voci in coda e paga con i propri account; già attiva → 409 «la squadra è già attiva», chiusa → 409 «squadra chiusa»):
   crea il PLAN `draft` se manca e accoda un turno con motivo `activation`, tutto in una transazione. Si attiva SOLO così:
   `PUT /api/team-instances/:id` non cambia più lo stato (`status: "active"` → 400 «usa Attiva per avviare la squadra»,
@@ -870,7 +965,7 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   `team_instance_id`, `plan_version`; `tool_id`/`app_id` nullable) e `users` (`centralino_ai_model_id`). Da applicare in produzione
   PRIMA del merge e da segnalare nella PR; riportata in `docs/schema-casello.sql`.
 - Il nodo locale (esecuzione dei ruoli `node` e dei loro compiti `waiting_node`) è descritto in "Nodi (esecuzione dei ruoli node)".
-- Non ancora fatto: interfaccia in The Hub Up (5), organizzazioni e policy dei dati (2).
+- Non ancora fatto: interfaccia in The Hub Up (5), modelli e tetti dell'organizzazione (tappa 4 delle organizzazioni).
 
 ## Nodi (esecuzione dei ruoli node)
 
@@ -930,8 +1025,8 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   troppo grande», 413) e 50 MiB per squadra tra i non eliminati («spazio allegati della squadra esaurito», 413); nome 1..200 caratteri senza
   `/`, `\`, `..` né controlli («allegato non valido», 400); nome già usato da un allegato non eliminato della squadra, senza distinguere
   le maiuscole (sul nodo si sovrascriverebbero) → 409 «nome già usato», controllato nella transazione con la squadra bloccata; squadra
-  chiusa → 409 «squadra chiusa». Come per le squadre non c'è un
-  proprietario per allegato (le squadre sono condivise tra gli utenti ammessi; la proprietà per utente è del sottoprogetto 2). Il capo li
+  chiusa → 409 «squadra chiusa». Non c'è un
+  proprietario per allegato: gli allegati seguono la visibilità della squadra (chi la guida e l'admin della sua organizzazione). Il capo li
   assegna con `assegna_compito` (`attachments`: id, max 20, tutti della squadra e non eliminati, altrimenti «allegato <id> inesistente»;
   riletti nella transazione di `startTask`, con la squadra bloccata). Eliminare: cancellazione vera se nessun compito `queued`,
   `waiting_node` o `running` lo cita, altrimenti solo `deleted_at` (sparisce dall'elenco e dal limite, ma il nodo che lo ha in carico lo
@@ -997,7 +1092,8 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   distruttivi (`rm`, `git reset`, `git clean`, `git push --force`), `segnala` per i blocchi di spazio, Git, accesso o nodo e niente riassegnazione finché l'utente non dice di aver risolto (`turn-runner.ts`).
 - Migrazione: `docs/migrations/2026-11-spazio-di-lavoro-automatico.sql` (additiva e idempotente, niente `-post`): colonna `nodes.git_status` (jsonb). Da applicare su Neon PRIMA del merge (SQL completo in chat) e da segnalare nella PR; riportata in `docs/schema-casello.sql`.
   Nessuna variabile nuova, permessi della GitHub App invariati.
-- Non ancora fatto: interfaccia in The Hub Up (5), organizzazioni e policy dei dati (2: proprietà degli allegati e dei nodi per organizzazione).
+- Organizzazioni: i nodi restano personali e prendono solo compiti e turni di squadre guidate dal loro utente, in organizzazioni di cui è ancora membro (vedi "Organizzazioni di Botcave").
+- Non ancora fatto: interfaccia in The Hub Up (5).
 
 ## Modelli AI (account AI)
 
@@ -1567,7 +1663,8 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
 ## Autenticazione
 
 - Login Google OIDC (`/api/auth/login` → Google → `/api/auth/callback`), sessione in Postgres (tabella
-  `sessions`) con cookie `casello.sid` httpOnly. Accede solo chi è in `ALLOWED_EMAILS`.
+  `sessions`) con cookie `casello.sid` httpOnly. Entra chi è membro di un'organizzazione o ha un invito aperto per una sua email verificata (vedi "Organizzazioni di Botcave");
+  gli altri tornano a `/?auth=denied` con «account non abilitato: chiedi un invito».
 - Tutto `/api` richiede la sessione tranne `/api/healthz` e `/api/auth/*`; senza sessione risponde 401 e
   il frontend (`AuthGate`) mostra la pagina di login.
 - Difesa CSRF (`lib/request-origin.ts`, `isForeignWrite`): con la sessione (cookie) le richieste diverse da GET/HEAD/OPTIONS valgono solo dall'origine della console.
@@ -1579,8 +1676,8 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   `AUTH_DISABLED=true` salta il login solo in sviluppo ed è rifiutata con `NODE_ENV=production`.
 - Client OAuth su Google Cloud: redirect URI autorizzato `${PUBLIC_APP_URL}/api/auth/callback`.
 - Utenti in `users`, identità (`google`, `github`) in `user_identities`; la sessione contiene `userId` (le
-  sessioni vecchie con solo l'email vengono convertite alla prima richiesta). Chi entra lo decide solo
-  `isAllowed` in `lib/users.ts` (oggi: un'email verificata in `ALLOWED_EMAILS`).
+  sessioni vecchie con solo l'email vengono convertite alla prima richiesta) e l'organizzazione attiva (`currentOrganizationId`). Chi entra lo decide
+  `admitLogin` (login, Google e GitHub) e `canEnter` (sessioni e token, cache di 60 s) in `lib/org/membership.ts`; `ALLOWED_EMAILS` è solo semina degli amministratori della piattaforma e chiave d'emergenza.
 - Alternativa al cookie: token personale `cas_…` con ambiti `api:read`/`api:write` (vedi "Token personali su `/api`").
 - Login con GitHub (facoltativo) tramite la GitHub App "Casello": `/api/auth/github/login`,
   `/api/auth/github/link` (da loggati), un'unica callback `/api/auth/github/callback` (anche per il ritorno
@@ -1633,11 +1730,13 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   massima 90 giorni (come ogni token personale). In console: Account → «Token personali», casella «Agente di Botcave (segreto di servizio)», che spegne e disattiva le altre.
 - Il token OAuth `cao_…` con ambito `embed` (pannello incorporabile) vale invece su `/api` come `api:read` + `api:write`, con le eccezioni descritte in
   "Botcave incorporabile (app ospiti)".
+- Organizzazione: ogni token è legato all'organizzazione attiva alla creazione (`api_tokens.organization_id`) e ne vede solo i dati, con il ruolo che l'utente ha lì; l'ambito `runs` vuole anche
+  un'App (`app_id`): avvia run solo sui suoi agenti e legge solo le run che ha avviato; il token `agent` sui cataloghi propone come un membro (vedi "Organizzazioni di Botcave").
 - Regola unica in `requireAuth` (`lib/auth.ts`): con l'header `Authorization` presente conta solo il token, mai il
-  cookie (nemmeno con `AUTH_DISABLED`); header non `Bearer cas_…`, token sconosciuto/revocato/scaduto o utente non più
-  in `ALLOWED_EMAILS` → 401 «token non valido o scaduto». Senza header vale la sessione. Ambito per metodo (GET/HEAD →
+  cookie (nemmeno con `AUTH_DISABLED`); header non `Bearer cas_…`, token sconosciuto/revocato/scaduto, senza organizzazione o con l'utente non più
+  membro della sua organizzazione → 401 «token non valido o scaduto». Senza header vale la sessione. Ambito per metodo (GET/HEAD →
   `api:read` o `api:write`; POST/PUT/PATCH/DELETE → `api:write`), altrimenti 403 «il token non ha l'ambito per questa
-  operazione». Messaggi in `TOKEN_MESSAGES`. `req.auth` = `{kind:"session"}` | `{kind:"token", tokenId, scopes}`.
+  operazione». Messaggi in `TOKEN_MESSAGES`. `req.auth` = `{kind:"session", organizationId, role}` | `{kind:"token", tokenId, scopes, organizationId, role, appId?}` | `{kind:"platform"}`.
 - Solo con il login (`sessionOnly`; con un token 403 «operazione disponibile solo con il login»): `GET|POST
   /account/tokens`, `DELETE /account/tokens/:id`; `POST /ai/accounts`, `PATCH|DELETE /ai/accounts/:id`,
   `POST /ai/accounts/:id/verify|default|models`, `PATCH /ai/models/:id` (chiavi, indirizzi, prezzi, tetti);
@@ -1655,7 +1754,7 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
 - Casello come app di sé stesso (App 4, spec `docs/superpowers/specs/2026-11-09-botcave-responsabile-di-se-stesso-design.md`): `internal_base_url` `http://localhost:3000`
   (l'API chiama sé stessa), autenticazione di servizio header `Authorization` + scheme `Bearer`, tool con identità `service`, segreto di servizio = token personale con
   ambito `agent`; catalogo dei tool in `docs/botcave-self/catalogo-tool.json`.
-- In sviluppo con `AUTH_DISABLED=true` i token funzionano solo se `ALLOWED_EMAILS` include `dev@localhost`.
+- In sviluppo con `AUTH_DISABLED=true` l'utente `dev@localhost` è admin dell'organizzazione iniziale (creata «Sviluppo» se manca): i suoi token valgono lì.
 
 ## Connettore OAuth (app Claude)
 
@@ -1683,7 +1782,7 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   `S256`, `state` ≤ 500 caratteri altrimenti `invalid_request`, `scope` lista separata da spazi che contiene `mcp` (valori sconosciuti ignorati, una lista senza `mcp` → `invalid_scope`), `resource` uguale a
   `<PUBLIC_APP_URL>/mcp` (un `/` finale si ignora, anche sul token endpoint). Client
   sconosciuto o `redirect_uri` non ammesso: pagina d'errore, mai un redirect; altri errori: redirect con `error` e `state`. Senza sessione
-  redirect a `/api/auth/login?returnTo=…` (utente fuori da `ALLOWED_EMAILS` respinto dal login). Con sessione: pagina di consenso HTML servita
+  redirect a `/api/auth/login?returnTo=…` (utente non abilitato respinto dal login). Con sessione: pagina di consenso HTML servita
   dall'API (nome del client E host del ritorno, account, «Consenti»/«Annulla»; CSP restrittiva, `X-Frame-Options: DENY`, testo escapato).
   La richiesta in attesa sta nella sessione (`oauthPending` con token CSRF); `POST /oauth/authorize` (form) con CSRF e `decision`
   `allow|deny`. Richiesta scaduta o CSRF sbagliato, o due consensi concorrenti per lo stesso client e utente (violazione dell'indice unico) → pagina «Richiesta scaduta:
@@ -1698,7 +1797,7 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   Perso l'UPDATE condizionato si rilegge la riga: scaduto e mai usato, o usato dentro la finestra → nessuna revoca.
   Errori RFC 6749 con `error_description` fissa in italiano (`errors.ts`); `oauthErrorHandler` montato su `/oauth` trasforma le eccezioni in
   JSON OAuth (`invalid_request`, `server_error`). Di codici e token si salva solo l'hash SHA-256.
-- **Uso su `/mcp`** (`lib/mcp/auth.ts`): `cao_…` valido se non scaduto, collegamento non revocato e utente ancora ammesso (`isAllowed`); dà
+- **Uso su `/mcp`** (`lib/mcp/auth.ts`): `cao_…` valido se non scaduto, collegamento non revocato e utente ancora membro dell'organizzazione fissata al consenso (`oauth_grants.organization_id`); dà
   `mcpScopes = ["mcp", "api:write"]` (tutti gli strumenti, `approva` e `rifiuta` compresi: scelta dell'utente), `last_used_at` aggiornato al
   massimo una volta al minuto. Su `/api` `cao_…`/`car_…` sono sconosciuti (401). Le descrizioni di `approva`/`rifiuta` dicono al modello di
   ripetere numero e sintesi e chiedere conferma.
@@ -1881,7 +1980,7 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   elenco e scheda di Agenti, Skill, Modelli di squadra; nessuno in Modelli AI e Account. Oggetto eliminato: la conversazione resta
   leggibile col titolo salvato, nuovi messaggi → 409 «argomento eliminato». Strumenti di Alfred: `squadre_stato`, `squadra_dettaglio`,
   `bollettino`, `coda_da_confermare`, `scrivi_al_capo` (limite condiviso `consumeTeamMessage`), `leggi_run` (una run appartiene a chi
-  possiede l'account AI del suo modello; modello eliminato = «run non trovata»; niente input né passi), `proponi_decisione`, `passa_a`,
+  possiede l'account AI del suo modello, nell'organizzazione della conversazione; modello eliminato = «run non trovata»; niente input né passi), `proponi_decisione`, `passa_a`,
   memoria (`alfred`); niente doppio passo: in chat decide il clic. Strumenti di Lucius per argomento: `leggi_agente`,
   `leggi_strumenti_app` (parametri `x-sensitive` oscurati da `maskSchema`), `leggi_skill`, `leggi_versione_skill`, `leggi_modello`,
   `proponi_*`, `elenca_*`, `passa_a`, memoria (`lucius`). Risultati `ok: false` con messaggio fisso, mai segreti né indirizzi delle app.
@@ -2196,7 +2295,7 @@ TradeFlow). Botcave non conosce le organizzazioni delle app: le sceglie con gli 
   `EMBED_*` (`NGINX_ENVSUBST_FILTER` in `docker/web.Dockerfile`). Il job di test della CI esegue anche i test della console. Prova in CI (`.github/workflows/deploy.yml`, prima
   del push dell'immagine web, con la build caricata): con l'origine ammessa `/embed`
   ha `frame-ancestors https://hubup.fantamister.cloud`, `/` ha `'none'`, `/embed/v1/botcave.js` risponde 200; con la variabile vuota `/embed` ha `'none'`.
-- Errori (messaggi fissi): token scaduto e non rinnovabile o collegamento revocato → «Collega con Botcave»; utente fuori da `ALLOWED_EMAILS` → «Account non abilitato a Botcave».
+- Errori (messaggi fissi): token scaduto e non rinnovabile o collegamento revocato → «Collega con Botcave»; utente non membro dell'organizzazione dell'App ospite → «Account non abilitato a Botcave».
   Log: mai token, codici, `code_verifier` né Authorization.
 - **Identità e visitatori** (vedi "Segnalazione dei bug dal plugin"): attributo `data-identity-url` (solo percorso relativo che comincia con `/`, altrimenti ignorato con un avviso; chiamato con `credentials: "same-origin"`, 200 `{token}` o 204) e messaggi `identity {token | null}` (pagina → iframe) e `identity_request` (iframe → pagina, solo su 401 e una volta per richiesta); scheda nuova `bugs` in `open`. L'iframe senza collegamento Botcave (il visitatore) mostra
   un pannello ridotto con la sola scheda «Segnala un problema» e il link «Sei l'amministratore? Collega con Botcave»; con il collegamento le quattro schede di oggi più «Segnalazioni». `GET /api/embed/config` aggiunge `bugs: {enabled, identity}`.
@@ -2723,7 +2822,8 @@ modello del centralino: `GET|PUT /api/account/centralino-model`, solo login).
   `NODE_ENV=production`); `PUBLIC_APP_URL`
   (origine della UI, `https://casello.fantamister.cloud`: usata dal login e dal CORS, che in produzione
   accetta solo quella e in dev qualsiasi `localhost`); per il login `GOOGLE_CLIENT_ID`,
-  `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `ALLOWED_EMAILS` (separati da virgola); `OIDC_ISSUER` solo per i test.
+  `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `ALLOWED_EMAILS` (separati da virgola: solo semina degli amministratori della piattaforma all'avvio e chiave d'emergenza, non decide più
+  chi entra e non toglie mai nessuno; può restare vuota); `OIDC_ISSUER` solo per i test.
   GitHub (tutte facoltative: se ne manca una GitHub è disattivato e nei log compaiono i nomi mancanti):
   `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`,
   `GITHUB_APP_PRIVATE_KEY` (PEM, a capo veri o `\n`); `GITHUB_API_BASE`/`GITHUB_WEB_BASE` solo per i test.
@@ -2781,6 +2881,10 @@ modello del centralino: `GET|PUT /api/account/centralino-model`, solo login).
   applicato a mano su Neon (`psql -v ON_ERROR_STOP=1 -f`) DOPO il deploy. `MIGRATIONS_DIR` (default `/app/migrations` in produzione, `docs/migrations` altrove) e `MIGRATIONS_DISABLED=true` (solo sviluppo, ignorata in produzione). MAI `drizzle-kit push`
   in produzione: cancellerebbe dati (es. la vecchia tabella `tools` convertita dalla migrazione). Ogni modifica a `lib/db/src/schema/` va riportata in `docs/schema-casello.sql` (usato anche dai test) e in un file di `docs/migrations/`, e va segnalata nella PR.
 
+- Organizzazioni (vedi "Organizzazioni di Botcave"): `docs/migrations/2026-12-22-organizzazioni.sql` la applica il deploy; **dopo** il deploy, verificato che nessuna riga sia senza
+  organizzazione, si applica a mano su Neon `docs/migrations/2026-12-22-organizzazioni-post.sql` (SQL completo in chat). Fino ad allora una riga senza organizzazione è invisibile e lo stesso nome di
+  modello di squadra in due organizzazioni dà 409. Dopo il primo deploy: controllare che le email di `ALLOWED_EMAILS` siano admin dell'organizzazione iniziale «Fantamister» e amministratori della piattaforma.
+
 ## Flusso di lavoro
 
 1. Ogni lavoro parte da una GitHub Issue; branch `feat/<slug-issue>`.
@@ -2792,6 +2896,8 @@ modello del centralino: `GET|PUT /api/account/centralino-model`, solo login).
 
 - Migrazioni: un file nuovo di `docs/migrations/` parte da solo con il deploy, quindi deve essere idempotente e non distruttivo; i file esistenti non si modificano né si rinominano (il merge automatico rifiuta la PR); il distruttivo va in `…-post.sql`.
 - Dopo ogni modifica a `openapi.yaml` rieseguire il codegen e committare anche i file generati.
+- Organizzazioni: una route nuova con un parametro nel percorso monta `guarded(tipo, azione)` o ha un'eccezione motivata in `ROUTE_GUARDS` (`lib/org/route-guards.ts`), altrimenti `test/org-route-coverage.test.ts` è rosso; un elenco nuovo filtra con
+  `orgScope`, una riga nuova di una tabella con `organization_id` lo scrive alla creazione, un lavoro in background gira con l'`OrgContext` della sua riga; nei test ogni utente che passa da `requireAuth` deve essere membro (`test/org-fixtures.ts`).
 - Non aggiungere `artifacts/casello` ai `references` del `tsconfig.json` di root (leaf package).
 - `pnpm-workspace.yaml` ha `minimumReleaseAge`: una versione npm uscita da meno di un giorno non si installa.
 - `vite.config.ts` del frontend pretende `PORT` e `BASE_PATH` anche solo per buildare.

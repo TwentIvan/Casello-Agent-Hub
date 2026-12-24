@@ -10,6 +10,7 @@ import { commitFiles, createBranch, createDraftPull, getCommitTree, type RepoRef
 import { watchCodeTasksOnce } from "../code-writer/watcher";
 import { closeWorkIfDone } from "./works";
 import { pendingActionsTable } from "@workspace/db";
+import { createOrg } from "../../../test/org-fixtures";
 
 // Chiusura del lavoro: un solo «Lavoro finito», branch di prova riscritto, voce «Porta in produzione» (PGlite + finto GitHub)
 
@@ -97,7 +98,7 @@ beforeEach(async () => {
   await db.insert(githubInstallationsTable).values({ userId: u!.id, installationId: 7, accountLogin: "ivan", accountType: "User", repositorySelection: "selected" });
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example", sourceType: "github", sourceRepo: REPO, sourceInstallationId: 7 })
+    .values({ organizationId: await createOrg(), name: "Mister", slug: "mister", baseUrl: "https://mister.example", sourceType: "github", sourceRepo: REPO, sourceInstallationId: 7 })
     .returning();
   const [inst] = await db
     .insert(teamInstancesTable)

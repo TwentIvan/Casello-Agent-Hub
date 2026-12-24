@@ -7,6 +7,7 @@ import { startFakeMcp, type FakeMcp } from "../../../test/fake-mcp";
 import { allowTestLoopback } from "../../../test/fake-provider";
 import { approveAction, failInterruptedActions, rejectAction, sensitiveValues } from "./decide";
 import { enqueueAction } from "./queue";
+import { createOrg } from "../../../test/org-fixtures";
 
 const SCHEMA = {
   type: "object",
@@ -34,7 +35,7 @@ async function seedApp(mcpUrl: string | null) {
   userB = b!.id;
   const [app] = await db
     .insert(appsTable)
-    .values({
+    .values({ organizationId: await createOrg(),
       name: "Mister",
       slug: "mister",
       baseUrl: "http://mister.example",

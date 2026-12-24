@@ -23,6 +23,7 @@ import type { CatalogTool } from "../src/lib/tools/types";
 import { allowTestLoopback } from "./fake-provider";
 import { startFakeMcp, type FakeMcp } from "./fake-mcp";
 import { resetCanEnterCache } from "../src/lib/org/enter-cache";
+import { devOrganizationId } from "./org-fixtures";
 
 // Flusso completo del connettore OAuth sull'app vera: metadati, registrazione, consenso, scambio del codice,
 // uso del cao_ su /mcp (anche approva), rinnovo; poi i casi in cui il token smette di valere.
@@ -79,7 +80,7 @@ beforeEach(async () => {
   userId = u!.id;
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example", mcpUrl: mcpApp.url, serviceAuth: { header: "X-Key", scheme: null }, serviceSecretEnc: encryptSecret("seg") })
+    .values({ organizationId: await devOrganizationId(), name: "Mister", slug: "mister", baseUrl: "http://mister.example", mcpUrl: mcpApp.url, serviceAuth: { header: "X-Key", scheme: null }, serviceSecretEnc: encryptSecret("seg") })
     .returning();
   appId = app!.id;
   const [row] = await db

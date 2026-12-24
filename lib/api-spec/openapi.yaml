@@ -7489,8 +7489,9 @@ paths:
       tags: [pending-actions]
       summary: Azioni in coda dell'utente corrente
       description: >-
-        Le azioni L2 messe in coda dagli agenti (più recenti prima, massimo 200). Senza filtro solo quelle
-        in attesa di conferma.
+        Le azioni L2 messe in coda dagli agenti (più recenti prima, massimo 200), dell'organizzazione attiva. Senza filtro solo
+        quelle in attesa di conferma. Con `all=true` l'admin vede le voci di tutti i membri dell'organizzazione (le decide solo
+        il destinatario); per un membro `all` non cambia nulla.
       parameters:
         - name: status
           in: query
@@ -7499,6 +7500,13 @@ paths:
             type: string
             enum: [pending, executing, done, failed, rejected, all]
             default: pending
+        - name: all
+          in: query
+          required: false
+          description: "`true` = voci di tutti i membri (solo per l'admin); default solo le proprie"
+          schema:
+            type: string
+            enum: ["true", "false"]
       responses:
         "200":
           description: Elenco delle azioni
@@ -7516,6 +7524,7 @@ paths:
       summary: Dettaglio di un'azione in coda
       parameters:
         - $ref: "#/components/parameters/ActionNumberParam"
+        - $ref: "#/components/parameters/ActionOwnerParam"
       responses:
         "200":
           description: Azione
@@ -7542,6 +7551,7 @@ paths:
         la risposta è 200 con lo stato di ogni passo.
       parameters:
         - $ref: "#/components/parameters/ActionNumberParam"
+        - $ref: "#/components/parameters/ActionOwnerParam"
       requestBody:
         required: false
         content:
@@ -7571,6 +7581,7 @@ paths:
       summary: Rifiuta un'azione in coda
       parameters:
         - $ref: "#/components/parameters/ActionNumberParam"
+        - $ref: "#/components/parameters/ActionOwnerParam"
       requestBody:
         required: false
         content:
@@ -7728,6 +7739,17 @@ components:
       description: Numero progressivo dell'azione per utente
       schema:
         type: integer
+
+    ActionOwnerParam:
+      name: user
+      in: query
+      required: false
+      description: >-
+        Destinatario della voce (il numero è progressivo per utente); default l'utente corrente. Un admin legge così le voci
+        degli altri membri, ma le decide solo il destinatario (403).
+      schema:
+        type: integer
+        minimum: 1
 
     SkillCodeParam:
       name: code
@@ -10834,6 +10856,9 @@ components:
       properties:
         number:
           type: integer
+        ownerUserId:
+          type: integer
+          description: Destinatario della voce (l'unico che la decide); con `all=true` l'admin vede anche le voci degli altri
         status:
           type: string
           enum: [pending, executing, done, failed, rejected]

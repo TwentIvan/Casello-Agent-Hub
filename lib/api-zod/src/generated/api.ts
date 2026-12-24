@@ -10652,18 +10652,20 @@ export const DeleteMemoryHistoryEntryResponse = zod.void()
 
 
 /**
- * Le azioni L2 messe in coda dagli agenti (più recenti prima, massimo 200). Senza filtro solo quelle in attesa di conferma.
+ * Le azioni L2 messe in coda dagli agenti (più recenti prima, massimo 200), dell'organizzazione attiva. Senza filtro solo quelle in attesa di conferma. Con `all=true` l'admin vede le voci di tutti i membri dell'organizzazione (le decide solo il destinatario); per un membro `all` non cambia nulla.
  * @summary Azioni in coda dell'utente corrente
  */
 export const listPendingActionsQueryStatusDefault = `pending`;
 
 export const ListPendingActionsQueryParams = zod.object({
-  "status": zod.enum(['pending', 'executing', 'done', 'failed', 'rejected', 'all']).default(listPendingActionsQueryStatusDefault)
+  "status": zod.enum(['pending', 'executing', 'done', 'failed', 'rejected', 'all']).default(listPendingActionsQueryStatusDefault),
+  "all": zod.enum(['true', 'false']).optional().describe('`true` = voci di tutti i membri (solo per l\'admin); default solo le proprie')
 })
 
 export const ListPendingActionsResponse = zod.object({
   "actions": zod.array(zod.object({
   "number": zod.number(),
+  "ownerUserId": zod.number().optional().describe('Destinatario della voce (l\'unico che la decide); con `all=true` l\'admin vede anche le voci degli altri'),
   "status": zod.enum(['pending', 'executing', 'done', 'failed', 'rejected']),
   "kind": zod.enum(['action', 'plan', 'plan_change', 'proposal', 'merge', 'bug', 'release', 'app_bootstrap', 'catalog_change']).describe('Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell\'App, oppure proposta di un membro di modificare un catalogo (catalog_change)'),
   "proposal": zod.union([zod.object({
@@ -10733,8 +10735,16 @@ export const GetPendingActionParams = zod.object({
   "number": zod.coerce.number().describe('Numero progressivo dell\'azione per utente')
 })
 
+
+
+
+export const GetPendingActionQueryParams = zod.object({
+  "user": zod.coerce.number().min(1).optional().describe('Destinatario della voce (il numero è progressivo per utente); default l\'utente corrente. Un admin legge così le voci degli altri membri, ma le decide solo il destinatario (403).')
+})
+
 export const GetPendingActionResponse = zod.object({
   "number": zod.number(),
+  "ownerUserId": zod.number().optional().describe('Destinatario della voce (l\'unico che la decide); con `all=true` l\'admin vede anche le voci degli altri'),
   "status": zod.enum(['pending', 'executing', 'done', 'failed', 'rejected']),
   "kind": zod.enum(['action', 'plan', 'plan_change', 'proposal', 'merge', 'bug', 'release', 'app_bootstrap', 'catalog_change']).describe('Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell\'App, oppure proposta di un membro di modificare un catalogo (catalog_change)'),
   "proposal": zod.union([zod.object({
@@ -10804,6 +10814,13 @@ export const ApprovePendingActionParams = zod.object({
   "number": zod.coerce.number().describe('Numero progressivo dell\'azione per utente')
 })
 
+
+
+
+export const ApprovePendingActionQueryParams = zod.object({
+  "user": zod.coerce.number().min(1).optional().describe('Destinatario della voce (il numero è progressivo per utente); default l\'utente corrente. Un admin legge così le voci degli altri membri, ma le decide solo il destinatario (403).')
+})
+
 export const approvePendingActionBodyUserTokenMax = 4096;
 
 export const approvePendingActionBodyEscludiItemMax = 10;
@@ -10819,6 +10836,7 @@ export const ApprovePendingActionBody = zod.object({
 
 export const ApprovePendingActionResponse = zod.object({
   "number": zod.number(),
+  "ownerUserId": zod.number().optional().describe('Destinatario della voce (l\'unico che la decide); con `all=true` l\'admin vede anche le voci degli altri'),
   "status": zod.enum(['pending', 'executing', 'done', 'failed', 'rejected']),
   "kind": zod.enum(['action', 'plan', 'plan_change', 'proposal', 'merge', 'bug', 'release', 'app_bootstrap', 'catalog_change']).describe('Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell\'App, oppure proposta di un membro di modificare un catalogo (catalog_change)'),
   "proposal": zod.union([zod.object({
@@ -10887,6 +10905,13 @@ export const RejectPendingActionParams = zod.object({
   "number": zod.coerce.number().describe('Numero progressivo dell\'azione per utente')
 })
 
+
+
+
+export const RejectPendingActionQueryParams = zod.object({
+  "user": zod.coerce.number().min(1).optional().describe('Destinatario della voce (il numero è progressivo per utente); default l\'utente corrente. Un admin legge così le voci degli altri membri, ma le decide solo il destinatario (403).')
+})
+
 export const rejectPendingActionBodyNoteMax = 500;
 
 
@@ -10897,6 +10922,7 @@ export const RejectPendingActionBody = zod.object({
 
 export const RejectPendingActionResponse = zod.object({
   "number": zod.number(),
+  "ownerUserId": zod.number().optional().describe('Destinatario della voce (l\'unico che la decide); con `all=true` l\'admin vede anche le voci degli altri'),
   "status": zod.enum(['pending', 'executing', 'done', 'failed', 'rejected']),
   "kind": zod.enum(['action', 'plan', 'plan_change', 'proposal', 'merge', 'bug', 'release', 'app_bootstrap', 'catalog_change']).describe('Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell\'App, oppure proposta di un membro di modificare un catalogo (catalog_change)'),
   "proposal": zod.union([zod.object({

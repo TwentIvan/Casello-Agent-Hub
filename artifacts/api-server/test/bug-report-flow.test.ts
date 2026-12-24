@@ -33,6 +33,7 @@ import { upsertCodeTask } from "../src/lib/code-writer/code-tasks";
 import { watchCodeTasksOnce } from "../src/lib/code-writer/watcher";
 import { writePlanVersion } from "../src/lib/teams/plan";
 import { resetBugLimits } from "../src/middlewares/rate-limit";
+import { createOrg } from "./org-fixtures";
 
 // Prova di flusso della segnalazione dei bug: app HTTP vera, coda delle run vera, finto provider (vaglio del Responsabile),
 // finto GitHub (issue e PR), PGlite. Il capo si guida a mano: legge il turno `request` e scrive il compito con la issue.
@@ -174,7 +175,7 @@ describe("flusso: segnalazione di un bug dal plugin", () => {
     secret = generateIdentitySecret();
     const [app] = await db
       .insert(appsTable)
-      .values({
+      .values({ organizationId: await createOrg(),
         name: "The Hub Up",
         slug: SLUG,
         baseUrl: ORIGIN,

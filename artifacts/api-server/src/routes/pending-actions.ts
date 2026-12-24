@@ -1,8 +1,11 @@
-import { Router, type IRouter, type Response } from "express";
+import { Router, type IRouter, type Request, type Response } from "express";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import {
   ApprovePendingActionBody,
   ApprovePendingActionParams,
+  ApprovePendingActionQueryParams,
+  GetPendingActionQueryParams,
+  RejectPendingActionQueryParams,
   ApprovePendingActionResponse,
   GetPendingActionParams,
   GetPendingActionResponse,
@@ -20,9 +23,12 @@ import { currentUserId } from "../lib/auth";
 import { releaseTestsForActions, type ReleaseTestBrief } from "../lib/collaudo/view";
 import { actionDecideRateLimit } from "../middlewares/rate-limit";
 import { parseRequest } from "../middlewares/error-handler";
+import { orgScope } from "../lib/org/scope";
+import { guarded as orgGuard } from "../lib/org/route-guards";
 
-// Coda delle azioni L2: elenco, dettaglio, approvazione (esegue la chiamata memorizzata) e rifiuto.
-// Le voci sono sempre dell'utente corrente: quelle di altri risultano inesistenti (404).
+// Coda delle azioni L2: elenco, dettaglio, approvazione (esegue la chiamata memorizzata) e rifiuto. Per organizzazione
+// (spec organizzazioni §6.2): un membro vede solo le sue voci; l'admin vede quelle di tutti (elenco con `all=true`,
+// dettaglio con `?user=`) ma decide solo le sue (403). Il numero è progressivo per destinatario: `user` sceglie di chi.
 
 const MAX_LIST = 200;
 
@@ -68,6 +74,7 @@ function toQueuedAction(
   const test = data.releaseTests.get(action.id);
   return {
     number: action.number,
+    ownerUserId: action.userId,
     status: action.status,
     kind: action.kind,
     proposal: toProposalView(action, data.steps.get(action.id) ?? [], data.toolNames),
@@ -94,24 +101,48 @@ function toQueuedAction(
   };
 }
 
-async function loadQueued(userId: number, number: number) {
-  const [row] = await selectQueued()
-    .where(and(eq(pendingActionsTable.userId, userId), eq(pendingActionsTable.number, number)))
-    .limit(1);
+async function loadQueued(id: number) {
+  const [row] = await selectQueued().where(eq(pendingActionsTable.id, id)).limit(1);
   return row;
+}
+
+/** Destinatario indicato dalla richiesta (`?user=`), altrimenti l'utente corrente. */
+function ownerOf(req: Request): number {
+  const { user } = parseRequest(GetPendingActionQueryParams, req.query);
+  return user ?? currentUserId(req);
+}
+
+/**
+ * id della voce dal numero del percorso e dal destinatario (`?user=`, default l'utente corrente): null (404) se non c'è.
+ * Organizzazione e permesso li controlla poi `guarded`.
+ */
+async function actionIdOf(req: Request): Promise<number | null> {
+  const number = Number(req.params["number"]);
+  if (!Number.isSafeInteger(number) || number < 1 || number > 2_147_483_647) return null;
+  const owner = ownerOf(req);
+  if (!Number.isSafeInteger(owner) || owner > 2_147_483_647) return null;
+  const [row] = await db
+    .select({ id: pendingActionsTable.id })
+    .from(pendingActionsTable)
+    .where(and(eq(pendingActionsTable.userId, owner), eq(pendingActionsTable.number, number)))
+    .limit(1);
+  return row?.id ?? null;
 }
 
 export function createPendingActionsRouter(): IRouter {
   const router: IRouter = Router();
 
   router.get("/pending-actions", async (req, res) => {
-    const { status } = parseRequest(ListPendingActionsQueryParams, req.query);
+    const { status, all } = parseRequest(ListPendingActionsQueryParams, req.query);
     const userId = currentUserId(req);
+    // Le voci visibili all'attore nella sua organizzazione (membro: le sue; admin: tutte); senza `all` solo le proprie
     const rows = await selectQueued()
       .where(
-        status === "all"
-          ? eq(pendingActionsTable.userId, userId)
-          : and(eq(pendingActionsTable.userId, userId), eq(pendingActionsTable.status, status)),
+        and(
+          orgScope(req, "pending_action"),
+          all === "true" ? undefined : eq(pendingActionsTable.userId, userId),
+          status === "all" ? undefined : eq(pendingActionsTable.status, status),
+        ),
       )
       .orderBy(desc(pendingActionsTable.number))
       .limit(MAX_LIST);
@@ -119,9 +150,9 @@ export function createPendingActionsRouter(): IRouter {
     res.json(ListPendingActionsResponse.parse({ actions: rows.map((r) => toQueuedAction(r, data)) }));
   });
 
-  router.get("/pending-actions/:number", async (req, res) => {
-    const { number } = parseRequest(GetPendingActionParams, req.params);
-    const row = await loadQueued(currentUserId(req), number);
+  router.get("/pending-actions/:number", orgGuard("pending_action", "view", { resolve: actionIdOf }), async (req, res) => {
+    parseRequest(GetPendingActionParams, req.params);
+    const row = await loadQueued(res.locals.orgObject!.id);
     if (!row) {
       res.status(404).json({ error: ACTION_MESSAGES.notFound });
       return;
@@ -130,12 +161,12 @@ export function createPendingActionsRouter(): IRouter {
   });
 
   // Dopo la decisione la risposta è la voce completa; `decided.ok = false` porta lo stato HTTP dell'errore
-  async function respond(res: Response, userId: number, decided: DecideResult, parse: (v: unknown) => unknown) {
+  async function respond(res: Response, decided: DecideResult, parse: (v: unknown) => unknown) {
     if (!decided.ok) {
       res.status(decided.status).json({ error: decided.message });
       return;
     }
-    const row = await loadQueued(userId, decided.action.number);
+    const row = await loadQueued(decided.action.id);
     if (!row) {
       res.status(404).json({ error: ACTION_MESSAGES.notFound });
       return;
@@ -143,8 +174,10 @@ export function createPendingActionsRouter(): IRouter {
     res.json(parse(toQueuedAction(row, await loadProposalData([row]))));
   }
 
-  router.post("/pending-actions/:number/approve", actionDecideRateLimit, async (req, res) => {
+  // Decide solo il destinatario: `guarded` con `decide` risponde 403 all'admin su una voce altrui
+  router.post("/pending-actions/:number/approve", actionDecideRateLimit, orgGuard("pending_action", "decide", { resolve: actionIdOf }), async (req, res) => {
     const { number } = parseRequest(ApprovePendingActionParams, req.params);
+    parseRequest(ApprovePendingActionQueryParams, req.query);
     const body = parseRequest(ApprovePendingActionBody, req.body ?? {});
     const userId = currentUserId(req);
     const decided = await approveAction(userId, number, {
@@ -152,15 +185,16 @@ export function createPendingActionsRouter(): IRouter {
       ...(body.escludi !== undefined ? { exclude: body.escludi } : {}),
       channel: req.auth?.kind === "session" ? "session" : req.auth?.kind === "token" && req.auth.via === "embed" ? "embed" : "token",
     });
-    await respond(res, userId, decided, (v) => ApprovePendingActionResponse.parse(v));
+    await respond(res, decided, (v) => ApprovePendingActionResponse.parse(v));
   });
 
-  router.post("/pending-actions/:number/reject", actionDecideRateLimit, async (req, res) => {
+  router.post("/pending-actions/:number/reject", actionDecideRateLimit, orgGuard("pending_action", "decide", { resolve: actionIdOf }), async (req, res) => {
     const { number } = parseRequest(RejectPendingActionParams, req.params);
+    parseRequest(RejectPendingActionQueryParams, req.query);
     const body = parseRequest(RejectPendingActionBody, req.body ?? {});
     const userId = currentUserId(req);
     const decided = await rejectAction(userId, number, body.note ?? null);
-    await respond(res, userId, decided, (v) => RejectPendingActionResponse.parse(v));
+    await respond(res, decided, (v) => RejectPendingActionResponse.parse(v));
   });
 
   return router;

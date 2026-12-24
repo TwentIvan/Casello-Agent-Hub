@@ -25,6 +25,7 @@ import { NODE_TURN_MESSAGES } from "./node-turns/messages";
 import { claimTurn, reportTurn, type TurnPackage } from "./node-turns/protocol";
 import { turnEntry } from "./node-turns/registry";
 import { cancelRun, startRun } from "./run-executor";
+import { createOrg } from "../../test/org-fixtures";
 
 // Run degli agenti delegate al nodo (spec §5 «Run degli agenti», §6): il test fa da nodo finto, prende il turno con
 // claimTurn, chiama gli strumenti come /mcp/turn (voce del registro) e riferisce con reportTurn.
@@ -127,7 +128,7 @@ const POST_ITEM: Partial<InsertAppTool> = {
 async function seedRun(tools: Partial<InsertAppTool>[], agent: Partial<typeof agentsTable.$inferInsert> = {}): Promise<number> {
   const [a] = await db
     .insert(appsTable)
-    .values({
+    .values({ organizationId: await createOrg(),
       name: "Mister",
       slug: "mister",
       baseUrl: "http://mister.example",

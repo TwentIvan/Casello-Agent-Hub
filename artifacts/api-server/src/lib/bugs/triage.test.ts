@@ -28,6 +28,7 @@ import { LEAD_INPUT_MARKER } from "../product-leads";
 import { BUG_TRIAGE_INPUT_MARKER, TRIAGE_CONFIDENTIALITY, finalizeTriage, startTriage, triageRunInput } from "./triage";
 import { ELENCA_SEGNALAZIONI, ESITO_VAGLIO, TRIAGE_MESSAGES } from "./triage-tools";
 import { resetBugSweeperMemory, sweepBugsOnce } from "./sweeper";
+import { createOrg } from "../../../test/org-fixtures";
 
 // Vaglio delle segnalazioni con il Responsabile dell'App. Il finto provider risponde con le risposte in coda
 // (`replies`), poi con un testo: ogni run di vaglio finisce da sola; dopo ogni test si aspetta che non resti nulla.
@@ -147,7 +148,7 @@ async function seed(opts: { leadModel?: boolean } = {}) {
   const [model] = await db.insert(aiModelsTable).values({ accountId: account!.id, modelId: "m", displayName: "M" }).returning();
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "The Hub Up", slug: "thu", baseUrl: "https://thu.example", userAuth: { header: "authorization", scheme: "Bearer" } })
+    .values({ organizationId: await createOrg(), name: "The Hub Up", slug: "thu", baseUrl: "https://thu.example", userAuth: { header: "authorization", scheme: "Bearer" } })
     .returning();
   const [lead] = await db
     .insert(agentsTable)
@@ -275,7 +276,7 @@ describe("vaglio delle segnalazioni", () => {
     });
     const [other] = await db
       .insert(appsTable)
-      .values({ name: "Altra", slug: "altra", baseUrl: "https://altra.example", userAuth: { header: "authorization", scheme: "Bearer" } })
+      .values({ organizationId: await createOrg(), name: "Altra", slug: "altra", baseUrl: "https://altra.example", userAuth: { header: "authorization", scheme: "Bearer" } })
       .returning();
     await db.insert(appArchitectureTable).values({ appId: other!.id, sha: "abcdef1234567", summary: "Sintesi riservata dell'altra app" });
 
@@ -466,7 +467,7 @@ describe("sweeper delle segnalazioni", () => {
     const { app: withApprover } = await seed();
     const [orphanApp] = await db
       .insert(appsTable)
-      .values({ name: "Senza", slug: "senza", baseUrl: "https://senza.example", userAuth: { header: "authorization", scheme: "Bearer" } })
+      .values({ organizationId: await createOrg(), name: "Senza", slug: "senza", baseUrl: "https://senza.example", userAuth: { header: "authorization", scheme: "Bearer" } })
       .returning();
     const old = new Date(Date.now() - 3_600_000);
     await db

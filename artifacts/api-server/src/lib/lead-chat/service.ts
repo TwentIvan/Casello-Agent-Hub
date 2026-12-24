@@ -309,7 +309,7 @@ export async function sendLeadMessage(
       .orderBy(desc(leadMessagesTable.id))
       .limit(1);
     if (lastNow?.status && OPEN_STATUSES.has(lastNow.status)) throw new LeadChatError(409, msgs.busy);
-    const created = await createQueuedRun({ agent, input: runInput, tx });
+    const created = await createQueuedRun({ agent, input: runInput, startedByUserId: userId, tx });
     if (!created.ok) return null;
     const [message] = await tx
       .insert(leadMessagesTable)

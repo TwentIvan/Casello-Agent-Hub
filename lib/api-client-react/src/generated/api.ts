@@ -75,6 +75,7 @@ import type {
   AppToolUpdate,
   AppUpdate,
   ApproveActionRequest,
+  ApprovePendingActionParams,
   AuditEventPage,
   AuthProviders,
   BadGatewayResponse,
@@ -163,6 +164,7 @@ import type {
   GetEmbedStatusParams,
   GetLeadChatParams,
   GetLeadConversationParams,
+  GetPendingActionParams,
   GetTeamInstanceUpdates200,
   GithubInstallations,
   GithubRepo,
@@ -259,6 +261,7 @@ import type {
   QueuedActionList,
   RefreshAppArchitecture202,
   RejectActionRequest,
+  RejectPendingActionParams,
   ReleaseTest,
   ReleaseTestDetail,
   Run,
@@ -22777,7 +22780,7 @@ export const getListPendingActionsUrl = (params?: ListPendingActionsParams,) => 
 }
 
 /**
- * Le azioni L2 messe in coda dagli agenti (più recenti prima, massimo 200). Senza filtro solo quelle in attesa di conferma.
+ * Le azioni L2 messe in coda dagli agenti (più recenti prima, massimo 200), dell'organizzazione attiva. Senza filtro solo quelle in attesa di conferma. Con `all=true` l'admin vede le voci di tutti i membri dell'organizzazione (le decide solo il destinatario); per un membro `all` non cambia nulla.
  * @summary Azioni in coda dell'utente corrente
  */
 export const listPendingActions = async (params?: ListPendingActionsParams, options?: RequestInit): Promise<QueuedActionList> => {
@@ -22846,20 +22849,29 @@ export function useListPendingActions<TData = Awaited<ReturnType<typeof listPend
 
 
 
-export const getGetPendingActionUrl = (number: number,) => {
+export const getGetPendingActionUrl = (number: number,
+    params?: GetPendingActionParams,) => {
+  const normalizedParams = new URLSearchParams();
 
+  Object.entries(params || {}).forEach(([key, value]) => {
 
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
 
+  const stringifiedParams = normalizedParams.toString();
 
-  return `/api/pending-actions/${number}`
+  return stringifiedParams.length > 0 ? `/api/pending-actions/${number}?${stringifiedParams}` : `/api/pending-actions/${number}`
 }
 
 /**
  * @summary Dettaglio di un'azione in coda
  */
-export const getPendingAction = async (number: number, options?: RequestInit): Promise<QueuedAction> => {
+export const getPendingAction = async (number: number,
+    params?: GetPendingActionParams, options?: RequestInit): Promise<QueuedAction> => {
 
-  return customFetch<QueuedAction>(getGetPendingActionUrl(number),
+  return customFetch<QueuedAction>(getGetPendingActionUrl(number,params),
   {
     ...options,
     method: 'GET'
@@ -22872,23 +22884,25 @@ export const getPendingAction = async (number: number, options?: RequestInit): P
 
 
 
-export const getGetPendingActionQueryKey = (number: number,) => {
+export const getGetPendingActionQueryKey = (number: number,
+    params?: GetPendingActionParams,) => {
     return [
-    `/api/pending-actions/${number}`
+    `/api/pending-actions/${number}`, ...(params ? [params] : [])
     ] as const;
     }
 
 
-export const getGetPendingActionQueryOptions = <TData = Awaited<ReturnType<typeof getPendingAction>>, TError = ErrorType<BadRequestResponse | NotFoundResponse>>(number: number, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getPendingAction>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+export const getGetPendingActionQueryOptions = <TData = Awaited<ReturnType<typeof getPendingAction>>, TError = ErrorType<BadRequestResponse | NotFoundResponse>>(number: number,
+    params?: GetPendingActionParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getPendingAction>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
 
-  const queryKey =  queryOptions?.queryKey ?? getGetPendingActionQueryKey(number);
+  const queryKey =  queryOptions?.queryKey ?? getGetPendingActionQueryKey(number,params);
 
 
 
-    const queryFn: QueryFunction<Awaited<ReturnType<typeof getPendingAction>>> = ({ signal }) => getPendingAction(number, { signal, ...requestOptions });
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getPendingAction>>> = ({ signal }) => getPendingAction(number,params, { signal, ...requestOptions });
 
 
 
@@ -22906,11 +22920,12 @@ export type GetPendingActionQueryError = ErrorType<BadRequestResponse | NotFound
  */
 
 export function useGetPendingAction<TData = Awaited<ReturnType<typeof getPendingAction>>, TError = ErrorType<BadRequestResponse | NotFoundResponse>>(
- number: number, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getPendingAction>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+ number: number,
+    params?: GetPendingActionParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getPendingAction>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
 
  ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
 
-  const queryOptions = getGetPendingActionQueryOptions(number,options)
+  const queryOptions = getGetPendingActionQueryOptions(number,params,options)
 
   const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
 
@@ -22923,12 +22938,20 @@ export function useGetPendingAction<TData = Awaited<ReturnType<typeof getPending
 
 
 
-export const getApprovePendingActionUrl = (number: number,) => {
+export const getApprovePendingActionUrl = (number: number,
+    params?: ApprovePendingActionParams,) => {
+  const normalizedParams = new URLSearchParams();
 
+  Object.entries(params || {}).forEach(([key, value]) => {
 
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
 
+  const stringifiedParams = normalizedParams.toString();
 
-  return `/api/pending-actions/${number}/approve`
+  return stringifiedParams.length > 0 ? `/api/pending-actions/${number}/approve?${stringifiedParams}` : `/api/pending-actions/${number}/approve`
 }
 
 /**
@@ -22936,9 +22959,10 @@ export const getApprovePendingActionUrl = (number: number,) => {
  * @summary Approva ed esegue un'azione in coda
  */
 export const approvePendingAction = async (number: number,
-    approveActionRequest?: ApproveActionRequest, options?: RequestInit): Promise<QueuedAction> => {
+    approveActionRequest?: ApproveActionRequest,
+    params?: ApprovePendingActionParams, options?: RequestInit): Promise<QueuedAction> => {
 
-  return customFetch<QueuedAction>(getApprovePendingActionUrl(number),
+  return customFetch<QueuedAction>(getApprovePendingActionUrl(number,params),
   {
     ...options,
     method: 'POST',
@@ -22951,8 +22975,8 @@ export const approvePendingAction = async (number: number,
 
 
 export const getApprovePendingActionMutationOptions = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse | TooManyRequestsResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof approvePendingAction>>, TError,{number: number;data?: BodyType<ApproveActionRequest>}, TContext>, request?: SecondParameter<typeof customFetch>}
-): UseMutationOptions<Awaited<ReturnType<typeof approvePendingAction>>, TError,{number: number;data?: BodyType<ApproveActionRequest>}, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof approvePendingAction>>, TError,{number: number;data?: BodyType<ApproveActionRequest>;params?: ApprovePendingActionParams}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof approvePendingAction>>, TError,{number: number;data?: BodyType<ApproveActionRequest>;params?: ApprovePendingActionParams}, TContext> => {
 
 const mutationKey = ['approvePendingAction'];
 const {mutation: mutationOptions, request: requestOptions} = options ?
@@ -22964,10 +22988,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof approvePendingAction>>, {number: number;data?: BodyType<ApproveActionRequest>}> = (props) => {
-          const {number,data} = props ?? {};
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof approvePendingAction>>, {number: number;data?: BodyType<ApproveActionRequest>;params?: ApprovePendingActionParams}> = (props) => {
+          const {number,data,params} = props ?? {};
 
-          return  approvePendingAction(number,data,requestOptions)
+          return  approvePendingAction(number,data,params,requestOptions)
         }
 
 
@@ -22985,31 +23009,40 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
  * @summary Approva ed esegue un'azione in coda
  */
 export const useApprovePendingAction = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse | TooManyRequestsResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof approvePendingAction>>, TError,{number: number;data?: BodyType<ApproveActionRequest>}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof approvePendingAction>>, TError,{number: number;data?: BodyType<ApproveActionRequest>;params?: ApprovePendingActionParams}, TContext>, request?: SecondParameter<typeof customFetch>}
  ): UseMutationResult<
         Awaited<ReturnType<typeof approvePendingAction>>,
         TError,
-        {number: number;data?: BodyType<ApproveActionRequest>},
+        {number: number;data?: BodyType<ApproveActionRequest>;params?: ApprovePendingActionParams},
         TContext
       > => {
       return useMutation(getApprovePendingActionMutationOptions(options));
     }
 
-export const getRejectPendingActionUrl = (number: number,) => {
+export const getRejectPendingActionUrl = (number: number,
+    params?: RejectPendingActionParams,) => {
+  const normalizedParams = new URLSearchParams();
 
+  Object.entries(params || {}).forEach(([key, value]) => {
 
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
 
+  const stringifiedParams = normalizedParams.toString();
 
-  return `/api/pending-actions/${number}/reject`
+  return stringifiedParams.length > 0 ? `/api/pending-actions/${number}/reject?${stringifiedParams}` : `/api/pending-actions/${number}/reject`
 }
 
 /**
  * @summary Rifiuta un'azione in coda
  */
 export const rejectPendingAction = async (number: number,
-    rejectActionRequest?: RejectActionRequest, options?: RequestInit): Promise<QueuedAction> => {
+    rejectActionRequest?: RejectActionRequest,
+    params?: RejectPendingActionParams, options?: RequestInit): Promise<QueuedAction> => {
 
-  return customFetch<QueuedAction>(getRejectPendingActionUrl(number),
+  return customFetch<QueuedAction>(getRejectPendingActionUrl(number,params),
   {
     ...options,
     method: 'POST',
@@ -23022,8 +23055,8 @@ export const rejectPendingAction = async (number: number,
 
 
 export const getRejectPendingActionMutationOptions = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse | TooManyRequestsResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof rejectPendingAction>>, TError,{number: number;data?: BodyType<RejectActionRequest>}, TContext>, request?: SecondParameter<typeof customFetch>}
-): UseMutationOptions<Awaited<ReturnType<typeof rejectPendingAction>>, TError,{number: number;data?: BodyType<RejectActionRequest>}, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof rejectPendingAction>>, TError,{number: number;data?: BodyType<RejectActionRequest>;params?: RejectPendingActionParams}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof rejectPendingAction>>, TError,{number: number;data?: BodyType<RejectActionRequest>;params?: RejectPendingActionParams}, TContext> => {
 
 const mutationKey = ['rejectPendingAction'];
 const {mutation: mutationOptions, request: requestOptions} = options ?
@@ -23035,10 +23068,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof rejectPendingAction>>, {number: number;data?: BodyType<RejectActionRequest>}> = (props) => {
-          const {number,data} = props ?? {};
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof rejectPendingAction>>, {number: number;data?: BodyType<RejectActionRequest>;params?: RejectPendingActionParams}> = (props) => {
+          const {number,data,params} = props ?? {};
 
-          return  rejectPendingAction(number,data,requestOptions)
+          return  rejectPendingAction(number,data,params,requestOptions)
         }
 
 
@@ -23056,11 +23089,11 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
  * @summary Rifiuta un'azione in coda
  */
 export const useRejectPendingAction = <TError = ErrorType<BadRequestResponse | NotFoundResponse | ConflictResponse | TooManyRequestsResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof rejectPendingAction>>, TError,{number: number;data?: BodyType<RejectActionRequest>}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof rejectPendingAction>>, TError,{number: number;data?: BodyType<RejectActionRequest>;params?: RejectPendingActionParams}, TContext>, request?: SecondParameter<typeof customFetch>}
  ): UseMutationResult<
         Awaited<ReturnType<typeof rejectPendingAction>>,
         TError,
-        {number: number;data?: BodyType<RejectActionRequest>},
+        {number: number;data?: BodyType<RejectActionRequest>;params?: RejectPendingActionParams},
         TContext
       > => {
       return useMutation(getRejectPendingActionMutationOptions(options));

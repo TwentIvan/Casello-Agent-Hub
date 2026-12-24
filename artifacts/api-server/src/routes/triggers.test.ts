@@ -19,7 +19,7 @@ import { encryptSecret } from "../lib/secrets";
 import { TRIGGER_MESSAGES } from "../lib/triggers/messages";
 import { allowTestLoopback } from "../../test/fake-provider";
 import type { TokenScope } from "../lib/api-tokens";
-import { asMember, devOrganizationId } from "../../test/org-fixtures";
+import { asMember, devOrganizationId, addMember } from "../../test/org-fixtures";
 
 // API degli inneschi (spec §7) sull'app completa (porta 0) con AUTH_DISABLED=true: senza header la richiesta
 // passa come sessione dell'utente di sviluppo, con un token personale conta solo il token. La finta app HTTP
@@ -155,7 +155,10 @@ const pollInput = (toolId: number, extra: Record<string, unknown> = {}) => ({
 });
 
 async function tokenWith(userId: number, scopes: TokenScope[]): Promise<string> {
-  return (await createApiToken(await asMember(userId), "Script", 30, scopes)).token;
+  // Admin dell'organizzazione dell'utente di sviluppo, dove stanno App e agenti di prova
+  const organizationId = await devOrganizationId();
+  await addMember(organizationId, userId, "admin");
+  return (await createApiToken(userId, "Script", 30, scopes, { organizationId })).token;
 }
 
 async function seenKeys(triggerId: number): Promise<string[]> {
@@ -430,7 +433,7 @@ describe("modifica, pausa e ripresa", () => {
   it("DELETE elimina l'innesco: le sue run restano senza innesco", async () => {
     const { agentId } = await seed();
     const created = await api("POST", `/agents/${agentId}/triggers`, { body: { kind: "webhook", name: "W" } });
-    const [run] = await db.insert(runsTable).values({ agentId, status: "pending", triggerId: created.json.id }).returning();
+    const [run] = await db.insert(runsTable).values({ agentId, status: "pending", triggerId: created.json.id, organizationId: await devOrganizationId() }).returning();
     expect((await api("DELETE", `/triggers/${created.json.id}`)).status).toBe(204);
     expect((await api("GET", `/triggers/${created.json.id}`)).status).toBe(404);
     const [after] = await db.select().from(runsTable).where(eq(runsTable.id, run!.id));
@@ -574,8 +577,8 @@ describe("ambiti, tool, dashboard e run", () => {
   it("run d'innesco: triggerId e triggerName nel dettaglio, nell'elenco e nelle run dell'innesco", async () => {
     const { agentId } = await seed();
     const created = await api("POST", `/agents/${agentId}/triggers`, { body: { kind: "webhook", name: "GitHub" } });
-    const [run] = await db.insert(runsTable).values({ agentId, status: "pending", triggerId: created.json.id }).returning();
-    const [manual] = await db.insert(runsTable).values({ agentId, status: "pending" }).returning();
+    const [run] = await db.insert(runsTable).values({ agentId, status: "pending", triggerId: created.json.id, organizationId: await devOrganizationId() }).returning();
+    const [manual] = await db.insert(runsTable).values({ agentId, status: "pending", organizationId: await devOrganizationId() }).returning();
     const detail = await api("GET", `/runs/${run!.id}`);
     expect(detail.json).toMatchObject({ triggerId: created.json.id, triggerName: "GitHub" });
     const plain = await api("GET", `/runs/${manual!.id}`);

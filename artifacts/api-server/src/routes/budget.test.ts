@@ -20,6 +20,7 @@ import {
 import { allowTestLoopback, startFakeProvider, type FakeProvider } from "../../test/fake-provider";
 import { encryptSecret } from "../lib/secrets";
 import { monthLabel, monthStart, runBudgetBlock } from "../lib/budget";
+import { devOrganizationId } from "../../test/org-fixtures";
 
 // Tetti di spesa sull'app completa senza login (AUTH_DISABLED=true: l'utente corrente è dev@localhost).
 // Run, analisi e conversazioni con un costo si inseriscono a mano; le run avviate davvero falliscono subito
@@ -118,7 +119,7 @@ async function addRun(
 ) {
   const [run] = await db
     .insert(runsTable)
-    .values({ agentId, aiModelId, status: "succeeded", costUsd, promptTokens: 100, completionTokens: 10, ...extra })
+    .values({ organizationId: await devOrganizationId(), agentId, aiModelId, status: "succeeded", costUsd, promptTokens: 100, completionTokens: 10, ...extra })
     .returning();
   return run!.id;
 }

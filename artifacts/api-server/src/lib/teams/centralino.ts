@@ -207,7 +207,8 @@ export async function messageToLead(actor: OrgActor, id: number, text: string): 
 
 /**
  * Voci in attesa dell'utente nell'organizzazione dell'attore: niente voci di un'altra organizzazione né di squadre di un'altra
- * organizzazione. Le voci senza organizzazione (accodate prima che le code la registrino) restano visibili al loro destinatario.
+ * organizzazione. Ogni voce nuova porta l'organizzazione (lib/actions/queue.ts) e la migrazione l'ha scritta sulle vecchie: una
+ * voce senza organizzazione non la vede nessuno.
  */
 export async function pendingQueue(actor: OrgActor) {
   const userId = actor.userId;
@@ -226,7 +227,7 @@ export async function pendingQueue(actor: OrgActor) {
       and(
         eq(pendingActionsTable.userId, userId),
         eq(pendingActionsTable.status, "pending"),
-        or(isNull(pendingActionsTable.organizationId), eq(pendingActionsTable.organizationId, org)),
+        eq(pendingActionsTable.organizationId, org),
         or(isNull(pendingActionsTable.teamInstanceId), eq(teamInstancesTable.organizationId, org)),
       ),
     )

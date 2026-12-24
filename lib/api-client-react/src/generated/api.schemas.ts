@@ -2710,6 +2710,8 @@ export interface QueuedReleaseTest {
 
 export interface QueuedAction {
   number: number;
+  /** Destinatario della voce (l'unico che la decide); con `all=true` l'admin vede anche le voci degli altri */
+  ownerUserId?: number;
   status: QueuedActionStatus;
   /** Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell'App, oppure proposta di un membro di modificare un catalogo (catalog_change) */
   kind: QueuedActionKind;
@@ -6636,6 +6638,11 @@ export type CharacterQueryParameter = MemoryCharacter;
  */
 export type LeadAppParamParameter = string;
 
+/**
+ * Destinatario della voce (il numero è progressivo per utente); default l'utente corrente. Un admin legge così le voci degli altri membri, ma le decide solo il destinatario (403).
+ */
+export type ActionOwnerParamParameter = number;
+
 export type GetEmbedConfigParams = {
 origin?: string;
 /**
@@ -7098,6 +7105,10 @@ character: CharacterQueryParameter;
 
 export type ListPendingActionsParams = {
 status?: ListPendingActionsStatus;
+/**
+ * `true` = voci di tutti i membri (solo per l'admin); default solo le proprie
+ */
+all?: ListPendingActionsAll;
 };
 
 export type ListPendingActionsStatus = typeof ListPendingActionsStatus[keyof typeof ListPendingActionsStatus];
@@ -7111,4 +7122,36 @@ export const ListPendingActionsStatus = {
   rejected: 'rejected',
   all: 'all',
 } as const;
+
+export type ListPendingActionsAll = typeof ListPendingActionsAll[keyof typeof ListPendingActionsAll];
+
+
+export const ListPendingActionsAll = {
+  true: 'true',
+  false: 'false',
+} as const;
+
+export type GetPendingActionParams = {
+/**
+ * Destinatario della voce (il numero è progressivo per utente); default l'utente corrente. Un admin legge così le voci degli altri membri, ma le decide solo il destinatario (403).
+ * @minimum 1
+ */
+user?: ActionOwnerParamParameter;
+};
+
+export type ApprovePendingActionParams = {
+/**
+ * Destinatario della voce (il numero è progressivo per utente); default l'utente corrente. Un admin legge così le voci degli altri membri, ma le decide solo il destinatario (403).
+ * @minimum 1
+ */
+user?: ActionOwnerParamParameter;
+};
+
+export type RejectPendingActionParams = {
+/**
+ * Destinatario della voce (il numero è progressivo per utente); default l'utente corrente. Un admin legge così le voci degli altri membri, ma le decide solo il destinatario (403).
+ * @minimum 1
+ */
+user?: ActionOwnerParamParameter;
+};
 

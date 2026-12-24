@@ -120,7 +120,7 @@ describe("filo di Alfred", () => {
     const team = await makeTeam("Alfa", userId);
     await makeTeam("Beta", userId);
     await makeTeam("Altrui", otherId);
-    await db.insert(pendingActionsTable).values({ userId, number: 1, kind: "plan", teamInstanceId: team.id, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "Piano" });
+    await db.insert(pendingActionsTable).values({ userId, number: 1, kind: "plan", organizationId: orgId, teamInstanceId: team.id, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "Piano" });
     const [text] = await handler().context(userId, null, { page: "team", id: String(team.id) });
     expect(text).toContain("Squadre attive: 2.");
     expect(text).toContain(`#${team.id} Alfa`);
@@ -186,7 +186,7 @@ describe("filo di Alfred", () => {
   });
 
   it("chiedi_al_responsabile: senza app usa quella della pagina ospite; app troppo lunga → argomenti non validi", async () => {
-    const [hub] = await db.insert(appsTable).values({ name: "Hub", slug: "hubup", baseUrl: "http://hub.example" }).returning();
+    const [hub] = await db.insert(appsTable).values({ name: "Hub", slug: "hubup", baseUrl: "http://hub.example", organizationId: orgId }).returning();
     const [lead] = await db.insert(agentsTable).values({ appId: hub!.id, name: "Resp", role: "general", status: "active", aiModelId: modelId }).returning();
     const ctx = await newCtx(userId, { page: "host", host: { app: "hubup", page: "x" } });
     const out = await call(ctx, "chiedi_al_responsabile", { richiesta: "Fai il punto" });
@@ -197,7 +197,7 @@ describe("filo di Alfred", () => {
   });
 
   it("elenca_app: App con Responsabile dell'utente", async () => {
-    const [hub] = await db.insert(appsTable).values({ name: "Hub", slug: "hubup", baseUrl: "http://hub.example" }).returning();
+    const [hub] = await db.insert(appsTable).values({ name: "Hub", slug: "hubup", baseUrl: "http://hub.example", organizationId: orgId }).returning();
     await db.insert(agentsTable).values({ appId: hub!.id, name: "Resp", role: "general", status: "active", aiModelId: modelId });
     const out = await call(await newCtx(), "elenca_app", {});
     expect(out.result.map((a: { app: string }) => a.app)).toEqual(["hubup"]);
@@ -207,7 +207,7 @@ describe("filo di Alfred", () => {
 describe("proponi_decisione", () => {
   it("proponi_decisione_records_card: scheda con sintesi, payload e hash", async () => {
     const team = await makeTeam("Alfa", userId);
-    await db.insert(pendingActionsTable).values({ userId, number: 7, kind: "plan", teamInstanceId: team.id, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "Piano da approvare" });
+    await db.insert(pendingActionsTable).values({ userId, number: 7, kind: "plan", organizationId: orgId, teamInstanceId: team.id, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "Piano da approvare" });
     const ctx = await newCtx();
     const out = await call(ctx, "proponi_decisione", { numero: 7, decisione: "rifiuta", nota: "Troppo vago" });
     expect(out.ok).toBe(true);
@@ -245,7 +245,7 @@ describe("proponi_decisione", () => {
 
   it("nota_only_with_reject: nota con approva → errore, nessuna scheda", async () => {
     const team = await makeTeam("Alfa", userId);
-    await db.insert(pendingActionsTable).values({ userId, number: 1, kind: "plan", teamInstanceId: team.id, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "S" });
+    await db.insert(pendingActionsTable).values({ userId, number: 1, kind: "plan", organizationId: orgId, teamInstanceId: team.id, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "S" });
     const ctx = await newCtx();
     const out = await call(ctx, "proponi_decisione", { numero: 1, decisione: "approva", nota: "x" });
     expect(out).toEqual({ ok: false, error: "la nota si usa solo con il rifiuto" });
@@ -306,7 +306,7 @@ describe("proposte multiple nella chat", () => {
     expect(await call(ctx2, "proponi_decisione", { numero: n, decisione: "rifiuta", escludi: ["p2"] })).toEqual({ ok: false, error: "i passi da escludere valgono solo con approva" });
     expect(await call(ctx2, "proponi_decisione", { numero: n, decisione: "approva", escludi: ["p7"] })).toEqual({ ok: false, error: "passi da escludere non validi" });
     expect(await call(ctx2, "proponi_decisione", { numero: n, decisione: "approva", escludi: ["p1", "p2"] })).toEqual({ ok: false, error: "nessun passo da eseguire: rifiuta la proposta" });
-    const [plan] = await db.insert(pendingActionsTable).values({ userId, number: 50, kind: "plan", argsEnc: "x", argsPublic: {}, recipient: "r", summary: "Piano" }).returning();
+    const [plan] = await db.insert(pendingActionsTable).values({ userId, number: 50, kind: "plan", organizationId: orgId, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "Piano" }).returning();
     expect(await call(ctx2, "proponi_decisione", { numero: plan!.number, decisione: "approva", escludi: [1] })).toEqual({ ok: false, error: "passi da escludere non validi" });
     expect(await db.select().from(characterProposalsTable).where(eq(characterProposalsTable.messageId, ctx2.messageId))).toHaveLength(0);
   });

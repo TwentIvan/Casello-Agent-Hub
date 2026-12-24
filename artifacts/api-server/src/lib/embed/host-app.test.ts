@@ -33,7 +33,7 @@ beforeEach(async () => {
 });
 afterAll(cleanup);
 
-const session = { auth: { kind: "session" } } as unknown as Request;
+const session = (organizationId = org) => ({ auth: { kind: "session", organizationId, role: "admin" } }) as unknown as Request;
 const embed = (origin: string, organizationId = org) =>
   ({
     auth: { kind: "token", tokenId: null, grantId: 1, scopes: ["api:read", "api:write"], via: "embed", embedOrigin: origin, organizationId, role: "member" },
@@ -65,11 +65,13 @@ describe("embedHostApp", () => {
 
 describe("requireHostApp", () => {
   it("sessione: App per slug, senza slug casello", async () => {
-    expect((await requireHostApp(session, "thu")).slug).toBe("thu");
-    expect((await requireHostApp(session, undefined)).slug).toBe("casello");
+    expect((await requireHostApp(session(), "thu")).slug).toBe("thu");
+    expect((await requireHostApp(session(), undefined)).slug).toBe("casello");
   });
-  it("sessione con un'App inesistente: 404", async () => {
-    await notFound(requireHostApp(session, "nessuna"));
+  it("sessione con un'App inesistente o di un'altra organizzazione: 404", async () => {
+    await notFound(requireHostApp(session(), "nessuna"));
+    await notFound(requireHostApp(session(), "altrui"));
+    await notFound(requireHostApp(session(other), "thu"));
   });
   it("embed: App ospite senza slug o con lo slug giusto, 404 per le altre", async () => {
     expect((await requireHostApp(embed(HUB), undefined)).slug).toBe("thu");

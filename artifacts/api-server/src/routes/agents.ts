@@ -37,7 +37,7 @@ import { AGENT_WITHOUT_MODEL } from "../lib/run-executor";
 import { RUN_QUEUE_MESSAGES, createQueuedRun } from "../lib/run-queue";
 import { AgentError, createAreaAgent, setAgentTools, updateAgent } from "../lib/agents";
 import { budgetColumn, runBudgetBlock } from "../lib/budget";
-import { currentUserId } from "../lib/auth";
+import { currentUserId, runsTokenRestriction } from "../lib/auth";
 import { ORG_MESSAGES } from "../lib/org/messages";
 import { orgScope } from "../lib/org/scope";
 import { guarded as orgGuard, guardedOrg } from "../lib/org/route-guards";
@@ -298,6 +298,13 @@ router.post("/agents/:id/runs", orgGuard("agent", "run"), runTriggerRateLimit, a
     res.status(404).json({ error: "Agente non trovato" });
     return;
   }
+  // Token `runs`: solo sugli agenti della sua App (un vecchio token senza App: qualunque App della sua organizzazione,
+  // già controllata da `guarded`)
+  const restricted = runsTokenRestriction(req);
+  if (restricted !== null && restricted.appId !== null && agent.appId !== restricted.appId) {
+    res.status(403).json({ error: ORG_MESSAGES.runsTokenOtherApp });
+    return;
+  }
   // Niente più ripiego sul gateway: senza modello la run non parte (nessuna run creata)
   if (agent.aiModelId === null) {
     res.status(409).json({ error: AGENT_WITHOUT_MODEL });
@@ -313,7 +320,15 @@ router.post("/agents/:id/runs", orgGuard("agent", "run"), runTriggerRateLimit, a
   // Il modello si fissa sulla run: la spesa resta di chi pagava alla partenza anche se l'agente cambia modello.
   // La run va in coda: la avvia lo scheduler (run-queue.ts) quando c'è posto, e la UI ne segue lo stato con
   // GET /runs/:id. Tetti e modello si ricontrollano alla partenza.
-  const queued = await createQueuedRun({ agent, input: body.input ?? null, userToken, clientTools: body.clientTools ?? false });
+  const auth = req.auth;
+  const queued = await createQueuedRun({
+    agent,
+    input: body.input ?? null,
+    userToken,
+    clientTools: body.clientTools ?? false,
+    startedByUserId: currentUserId(req),
+    startedByTokenId: auth?.kind === "token" ? auth.tokenId : null,
+  });
   if (!queued.ok) {
     res.status(429).json({ error: RUN_QUEUE_MESSAGES.queueFull });
     return;

@@ -1,6 +1,7 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
 import { db, pool, teamWorksTable } from "@workspace/db";
 import { ensureUser, nodeRole, seedNodeTeam } from "../../test/team-node-fixture";
 
@@ -58,9 +59,11 @@ describe("lavori della squadra", () => {
   });
 
   it("voce «Porta in produzione» nell'elenco di «Da confermare»", async () => {
-    const { pendingActionsTable, usersTable } = await import("@workspace/db");
+    const { pendingActionsTable, teamInstancesTable, usersTable } = await import("@workspace/db");
     const [u] = await db.select().from(usersTable);
-    await db.insert(pendingActionsTable).values({ userId: u!.id, number: 1, kind: "release", recipient: "o/r", summary: "Porta in produzione il lavoro 1", argsEnc: "x", argsPublic: { number: 1 }, teamInstanceId: instanceId } as never);
+    // La voce porta l'organizzazione della squadra (una voce senza non la vede nessuno)
+    const [team] = await db.select({ organizationId: teamInstancesTable.organizationId }).from(teamInstancesTable).where(eq(teamInstancesTable.id, instanceId));
+    await db.insert(pendingActionsTable).values({ userId: u!.id, number: 1, kind: "release", recipient: "o/r", summary: "Porta in produzione il lavoro 1", argsEnc: "x", argsPublic: { number: 1 }, teamInstanceId: instanceId, organizationId: team!.organizationId } as never);
     const res = await fetch(`${base}/api/pending-actions`);
     expect(res.status).toBe(200);
     const rows = await json(res);

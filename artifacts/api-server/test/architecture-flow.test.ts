@@ -26,6 +26,7 @@ import { SUMMARY_HEADINGS } from "../src/lib/architecture/prompts";
 import { requestArchitectureRefresh, runArchitectureRound, waitArchitectureIdleForTests } from "../src/lib/architecture/scheduler";
 import { createQueuedRun } from "../src/lib/run-queue";
 import { startRun } from "../src/lib/run-executor";
+import { createOrg } from "./org-fixtures";
 
 // Prova di flusso della sintesi dell'architettura: due App con GitHub, primo giro, aggiornamento incrementale,
 // lettura da parte di Barbara con `leggi_architettura`, rigenerazione su richiesta con SHA nuovo.
@@ -126,7 +127,7 @@ beforeEach(async () => {
   const mk = async (name: string, slug: string, repo: string) => {
     const [a] = await db
       .insert(appsTable)
-      .values({ name, slug, baseUrl: "http://localhost:1", sourceType: "github", sourceRepo: repo, sourceBranch: "main", sourceInstallationId: 11, functionalDescription: `Descrizione di ${name}.` })
+      .values({ organizationId: await createOrg(), name, slug, baseUrl: "http://localhost:1", sourceType: "github", sourceRepo: repo, sourceBranch: "main", sourceInstallationId: 11, functionalDescription: `Descrizione di ${name}.` })
       .returning();
     const [lead] = await db.insert(agentsTable).values({ appId: a!.id, name: "Responsabile", role: "general", status: "active", aiModelId: modelId }).returning();
     return { app: a!, leadId: lead!.id };

@@ -10,6 +10,7 @@ import { approveAction, rejectAction } from "../actions/decide";
 import type { InstanceRole } from "./manifest";
 import { closeInstance, createInstance } from "./instances";
 import { getApprovedPlan, getPlan, patchPlan, setPlanStatus, writePlanVersion, type Plan, type PlanTask } from "./plan";
+import { createOrg } from "../../../test/org-fixtures";
 
 // Piani e modifiche del piano nella coda delle conferme (PGlite del global setup, route sull'app completa)
 
@@ -78,7 +79,7 @@ beforeEach(async () => {
     .returning();
   const [model] = await db.insert(aiModelsTable).values({ accountId: account!.id, modelId: "m1", displayName: "M1" }).returning();
   modelId = model!.id;
-  const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "https://a.example.com" }).returning();
+  const [app] = await db.insert(appsTable).values({ organizationId: await createOrg(), name: "The Hub Up", slug: "hub-up", baseUrl: "https://a.example.com" }).returning();
   appId = app!.id;
   instanceId = (await createInstance(userId, { name: "Squadra", ref: { appId, type: "wi", id: "1" }, roles: [irole()] })).id;
 });

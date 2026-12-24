@@ -83,9 +83,13 @@ async function api(method: string, path: string, opts: { token?: string; auth?: 
 }
 
 /** Token dell'utente nella sua organizzazione; con l'ambito runs legato a un'App nuova di quell'organizzazione. */
-async function tokenWith(scopes: TokenScope[], days = 30): Promise<string> {
+async function tokenWith(scopes: TokenScope[], days = 30, forAgent?: number): Promise<string> {
   let appId: number | null = null;
-  if (scopes.includes("runs")) {
+  if (scopes.includes("runs") && forAgent !== undefined) {
+    // Il token runs avvia run solo sugli agenti della sua App
+    const [agent] = await db.select({ appId: agentsTable.appId }).from(agentsTable).where(eq(agentsTable.id, forAgent));
+    appId = agent!.appId;
+  } else if (scopes.includes("runs")) {
     const [app] = await db
       .insert(appsTable)
       .values({ name: "Ospite", slug: `ospite-${Math.random().toString(36).slice(2, 8)}`, baseUrl: "http://ospite.example.com", organizationId })
@@ -156,8 +160,8 @@ async function runnableAgent(): Promise<number> {
 
 describe("ambito runs e limite delle run per token", () => {
   it("solo runs: POST /agents/:id/runs 202, GET /runs/:id 200, GET /runs/:id/steps 200", async () => {
-    const token = await tokenWith(["runs"]);
     const agentId = await runnableAgent();
+    const token = await tokenWith(["runs"], 30, agentId);
     const post = await api("POST", `/agents/${agentId}/runs`, { token, body: { input: "ciao" } });
     expect(post.status, post.text).toBe(202);
     expect((await api("GET", `/runs/${post.json.id}`, { token })).status).toBe(200);
@@ -165,8 +169,8 @@ describe("ambito runs e limite delle run per token", () => {
   });
 
   it("solo runs: protocollo dei tool ui (clientTools, clientAction, POST /runs/:id/client-result)", async () => {
-    const token = await tokenWith(["runs"]);
     const agentId = await runnableAgent();
+    const token = await tokenWith(["runs"], 30, agentId);
     const post = await api("POST", `/agents/${agentId}/runs`, { token, body: { input: "ciao", clientTools: true } });
     expect(post.status, post.text).toBe(202);
     expect(post.json).toMatchObject({ clientTools: true, clientAction: null });
@@ -218,8 +222,8 @@ describe("ambito runs e limite delle run per token", () => {
 
   it("61ª run nel minuto con lo stesso token → 429, un altro token no; con la sessione vale ancora 10/min per IP", async () => {
     const agentId = await runnableAgent();
-    const first = await tokenWith(["runs"]);
-    const second = await tokenWith(["runs"]);
+    const first = await tokenWith(["runs"], 30, agentId);
+    const second = await tokenWith(["runs"], 30, agentId);
     for (let i = 0; i < 60; i++) {
       const res = await api("POST", `/agents/${agentId}/runs`, { token: first, body: { input: "x" } });
       expect(res.status, `run ${i + 1}: ${res.text}`).toBe(202);

@@ -31,6 +31,7 @@ import { pauseFleet, resumeFleet, saveFleetLimits } from "./fleet/policy";
 import { logger } from "./logger";
 import { encryptSecret } from "./secrets";
 import { allowTestLoopback } from "../../test/fake-provider";
+import { createOrg } from "../../test/org-fixtures";
 
 // Finto provider compatibile OpenAI: ogni richiesta resta in attesa finché il test non la rilascia,
 // così le run restano `running` quanto serve.
@@ -141,7 +142,7 @@ async function seedAgents(count: number): Promise<Agent[]> {
   const modelId = await seedModel();
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example" })
+    .values({ organizationId: await createOrg(), name: "Mister", slug: "mister", baseUrl: "http://mister.example" })
     .returning();
   const agents: Agent[] = [];
   for (let i = 0; i < count; i++) {

@@ -2,10 +2,15 @@
 // `GET /api/agent-activity`. Il flusso dice solo QUALE run è cambiata (id della run e dell'agente): la console
 // ricarica con le route di sempre, così permessi e forma dei dati restano quelli delle GET.
 import { Router, type IRouter, type Request, type Response } from "express";
+import { and, inArray } from "drizzle-orm";
+import { db, runsTable } from "@workspace/db";
 import { ListAgentActivityResponse } from "@workspace/api-zod";
-import { currentUserId, sessionOnly } from "../lib/auth";
+import { currentUserId, orgActor, sessionOnly } from "../lib/auth";
 import { listAgentActivity } from "../lib/live/activity";
-import { createRunChangeBatcher, subscribeRunChanges } from "../lib/live/events";
+import { createRunChangeBatcher, subscribeRunChanges, type RunChange } from "../lib/live/events";
+import { logger } from "../lib/logger";
+import { scopeFor } from "../lib/org/scope";
+import type { OrgActor } from "../lib/org/types";
 
 /** Avvisi raccolti in un solo messaggio per finestra. */
 export const LIVE_BATCH_MS = 300;
@@ -27,8 +32,29 @@ export function liveStreamCount(userId: number): number {
   return openStreams.get(userId) ?? 0;
 }
 
+/**
+ * Avvisi delle sole run che l'attore vede (spec organizzazioni §6.2: un membro le sue e quelle dei suoi inneschi, l'admin
+ * quelle della sua organizzazione): una lettura per gruppo di avvisi. Un errore del DB non manda nulla (la console ha il
+ * polling di riserva).
+ */
+async function visibleChanges(actor: OrgActor, changes: RunChange[]): Promise<RunChange[]> {
+  if (changes.length === 0) return [];
+  try {
+    const rows = await db
+      .select({ id: runsTable.id })
+      .from(runsTable)
+      .where(and(inArray(runsTable.id, changes.map((c) => c.runId)), scopeFor(actor, "run")));
+    const visible = new Set(rows.map((r) => r.id));
+    return changes.filter((c) => visible.has(c.runId));
+  } catch (err) {
+    logger.error({ errName: err instanceof Error ? err.name : typeof err }, "Filtro degli avvisi in tempo reale non riuscito");
+    return [];
+  }
+}
+
 function handleLive(req: Request, res: Response): void {
   const userId = currentUserId(req);
+  const actor = orgActor(req);
   const open = openStreams.get(userId) ?? 0;
   if (open >= LIVE_MAX_STREAMS_PER_USER) {
     res.status(429).json({ error: LIVE_MESSAGES.tooManyStreams });
@@ -46,13 +72,16 @@ function handleLive(req: Request, res: Response): void {
   res.write(`retry: ${RETRY_MS}\n`);
   res.write(`event: ready\ndata: {}\n\n`);
 
+  let closed = false;
   const batcher = createRunChangeBatcher((changes) => {
-    res.write(`event: runs\ndata: ${JSON.stringify({ runs: changes })}\n\n`);
+    void visibleChanges(actor, changes).then((visible) => {
+      if (closed || visible.length === 0) return;
+      res.write(`event: runs\ndata: ${JSON.stringify({ runs: visible })}\n\n`);
+    });
   }, LIVE_BATCH_MS);
   const unsubscribe = subscribeRunChanges((change) => batcher.push(change));
   const heartbeat = setInterval(() => res.write(`: ping\n\n`), LIVE_HEARTBEAT_MS);
 
-  let closed = false;
   const close = () => {
     if (closed) return;
     closed = true;
@@ -75,7 +104,7 @@ export function createLiveRouter(): IRouter {
   router.get("/live", sessionOnly, handleLive);
 
   router.get("/agent-activity", async (req, res) => {
-    const activity = await listAgentActivity(currentUserId(req));
+    const activity = await listAgentActivity(orgActor(req));
     res.json(ListAgentActivityResponse.parse(activity));
   });
 

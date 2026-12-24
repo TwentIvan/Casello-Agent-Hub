@@ -5,8 +5,13 @@
  * Casello — hub per agentificare applicazioni
  * OpenAPI spec version: 0.1.0
  */
+import type { ListPendingActionsAll } from './listPendingActionsAll';
 import type { ListPendingActionsStatus } from './listPendingActionsStatus';
 
 export type ListPendingActionsParams = {
 status?: ListPendingActionsStatus;
+/**
+ * `true` = voci di tutti i membri (solo per l'admin); default solo le proprie
+ */
+all?: ListPendingActionsAll;
 };

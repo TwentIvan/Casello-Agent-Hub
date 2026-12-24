@@ -29,6 +29,7 @@ import { enqueueTurnReason, setOnTurnQueued } from "./turn-queue";
 import { NUDGE_REASON_MESSAGE, RETRY_REASON_MESSAGE, pumpTurnInBackground, sendToLead, settleTurnExecutions } from "./turn-runner";
 import { MODEL_CALL_ERROR_PREFIX } from "./turn-retry";
 import { STALL_AFTER_MS, checkTeam, startTeamStallWatcher, watchTeamsOnce } from "./stalled";
+import { createOrg } from "../../../test/org-fixtures";
 
 // Controllo periodico delle squadre con il DB in memoria e un finto provider che recita il capo: ritento dei turni
 // falliti per un errore temporaneo (I9a) e sollecito alle squadre ferme (I9b).
@@ -162,7 +163,7 @@ beforeEach(async () => {
     .values({ accountId: account!.id, modelId: "fake-model", displayName: "Fake", priceInputPerMtok: "1000", priceOutputPerMtok: "2000" })
     .returning();
   modelId = model!.id;
-  const [app] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "hub-up", baseUrl: "https://hub.example" }).returning();
+  const [app] = await db.insert(appsTable).values({ organizationId: await createOrg(), name: "The Hub Up", slug: "hub-up", baseUrl: "https://hub.example" }).returning();
   appId = app!.id;
 });
 

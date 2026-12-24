@@ -21,6 +21,10 @@ export const ORG_MESSAGES = {
   tokenAppOnlyRuns: "l'App si sceglie solo per un token con l'ambito runs",
   tokenAppNotFound: "App non trovata nell'organizzazione",
   secretsSessionOnly: "i segreti si modificano solo dalla console",
+  // Run, coda e flotta (Task 8)
+  runsTokenOtherApp: "il token avvia run solo sugli agenti della sua App",
+  queueNoOrganization: "voce senza organizzazione: non si mette in coda",
+  fleetAdminOnly: "pausa e limiti della flotta li cambia solo un admin",
   forbidden: "operazione non permessa per il tuo ruolo in questa organizzazione",
   // Proposte dei membri sui cataloghi (lib/org/catalog-proposals.ts)
   proposalPathNotAllowed: "si propongono solo le modifiche dei cataloghi (App, agenti, tool, skill, modelli di squadra)",

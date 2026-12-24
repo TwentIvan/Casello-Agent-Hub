@@ -4,6 +4,7 @@ import { db, pool, appsTable, appToolsTable, pendingActionsTable, usersTable, ty
 import { decryptSecret, encryptSecret } from "../secrets";
 import type { CatalogTool } from "../tools/types";
 import { MAX_PENDING_PER_USER, enqueueAction, enqueueBugItem, enqueuePlanItem, recordQueueDrop } from "./queue";
+import { createOrg } from "../../../test/org-fixtures";
 
 const saved = process.env["CASELLO_SECRET_KEY"];
 
@@ -27,7 +28,7 @@ beforeEach(async () => {
   userB = b!.id;
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example" })
+    .values({ organizationId: await createOrg(), name: "Mister", slug: "mister", baseUrl: "http://mister.example" })
     .returning();
   appId = app!.id;
   const [row] = await db

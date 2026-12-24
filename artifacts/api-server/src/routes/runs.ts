@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Router, type IRouter } from "express";
+import { Router, type IRouter, type RequestHandler } from "express";
 import { eq, and, lt, asc, desc } from "drizzle-orm";
 import { db, runsTable, runStepsTable } from "@workspace/db";
 import {
@@ -25,6 +25,10 @@ import { CLIENT_ACTION_MESSAGES, CLIENT_RESULT_MAX_CHARS, submitClientResult } f
 import { readRunActivity } from "../lib/live/run-activity";
 import { toPublicRun, toPublicRuns, triggerNamesFor } from "./serializers";
 import { parseRequest } from "../middlewares/error-handler";
+import { runsTokenRestriction } from "../lib/auth";
+import { ORG_MESSAGES } from "../lib/org/messages";
+import { orgScope } from "../lib/org/scope";
+import { guarded as orgGuard } from "../lib/org/route-guards";
 
 // Il codegen non emette .int() per i parametri integer: cursore e limite si restringono qui.
 const ListRunsQuery = ListRunsQueryParams.extend({
@@ -34,9 +38,33 @@ const ListRunsQuery = ListRunsQueryParams.extend({
 
 const router: IRouter = Router();
 
+// Visibilità delle run (spec organizzazioni §6.2): `guarded` controlla organizzazione e `can()` (chi l'ha avviata, chi ha
+// creato l'innesco che l'ha avviata, l'admin). Un token d'ambito `runs` legge e guida in più solo le run che ha avviato
+// (spec §6.5): le altre per lui non esistono (404).
+const ownRunOfRunsToken: RequestHandler = async (req, res, next) => {
+  try {
+    const restricted = runsTokenRestriction(req);
+    if (restricted === null) {
+      next();
+      return;
+    }
+    const runId = res.locals.orgObject?.id;
+    const [run] =
+      runId === undefined ? [] : await db.select({ tokenId: runsTable.startedByTokenId }).from(runsTable).where(eq(runsTable.id, runId)).limit(1);
+    if (!run || run.tokenId !== restricted.tokenId) {
+      res.status(404).json({ error: ORG_MESSAGES.notFound.run });
+      return;
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+};
+
 router.get("/runs", async (req, res) => {
   const { agentId, status, limit, before } = parseRequest(ListRunsQuery, req.query);
   const conditions = [
+    orgScope(req, "run"),
     ...(agentId !== undefined ? [eq(runsTable.agentId, agentId)] : []),
     ...(status !== undefined ? [eq(runsTable.status, status)] : []),
     ...(before !== undefined ? [lt(runsTable.id, before)] : []),
@@ -44,13 +72,13 @@ router.get("/runs", async (req, res) => {
   const runs = await db
     .select()
     .from(runsTable)
-    .where(conditions.length ? and(...conditions) : undefined)
+    .where(and(...conditions))
     .orderBy(desc(runsTable.id))
     .limit(limit);
   res.json(ListRunsResponse.parse(await toPublicRuns(runs)));
 });
 
-router.get("/runs/:id", async (req, res) => {
+router.get("/runs/:id", orgGuard("run", "view"), ownRunOfRunsToken, async (req, res) => {
   const { id } = parseRequest(GetRunParams, req.params);
   const [run] = await db.select().from(runsTable).where(eq(runsTable.id, id)).limit(1);
   if (!run) {
@@ -60,7 +88,7 @@ router.get("/runs/:id", async (req, res) => {
   const children = await db
     .select({ id: runsTable.id })
     .from(runsTable)
-    .where(eq(runsTable.parentRunId, id))
+    .where(and(eq(runsTable.parentRunId, id), orgScope(req, "run")))
     .orderBy(asc(runsTable.id));
   const names = await triggerNamesFor([run]);
   const triggerName = run.triggerId !== null ? (names.get(run.triggerId) ?? null) : null;
@@ -71,7 +99,7 @@ router.get("/runs/:id", async (req, res) => {
   );
 });
 
-router.get("/runs/:id/steps", async (req, res) => {
+router.get("/runs/:id/steps", orgGuard("run", "view"), ownRunOfRunsToken, async (req, res) => {
   const { id } = parseRequest(ListRunStepsParams, req.params);
   const [run] = await db.select({ id: runsTable.id }).from(runsTable).where(eq(runsTable.id, id)).limit(1);
   if (!run) {
@@ -88,7 +116,7 @@ router.get("/runs/:id/steps", async (req, res) => {
 
 // Annullamento: UPDATE condizionato (pending/running → cancelled) e poi interruzione
 // delle chiamate in volo. Una run già conclusa risponde 409.
-router.post("/runs/:id/cancel", cancelRateLimit, async (req, res) => {
+router.post("/runs/:id/cancel", cancelRateLimit, orgGuard("run", "close"), async (req, res) => {
   const { id } = parseRequest(CancelRunParams, req.params);
   const result = await cancelRun(id);
   if (result.kind === "not_found") {
@@ -104,7 +132,7 @@ router.post("/runs/:id/cancel", cancelRateLimit, async (req, res) => {
 });
 
 // Istruzioni a una run in corso (issue #119): il ciclo dell'agente le legge tra un passo e l'altro.
-router.get("/runs/:id/messages", async (req, res) => {
+router.get("/runs/:id/messages", orgGuard("run", "view"), async (req, res) => {
   const { id } = parseRequest(ListRunMessagesParams, req.params);
   const [run] = await db.select({ id: runsTable.id }).from(runsTable).where(eq(runsTable.id, id)).limit(1);
   if (!run) {
@@ -117,7 +145,7 @@ router.get("/runs/:id/messages", async (req, res) => {
 // La lunghezza la controlla il servizio dopo la pulizia del testo, con il suo messaggio
 const RunMessageBody = z.object({ content: z.string().max(10_000) });
 
-router.post("/runs/:id/messages", runMessageRateLimit, async (req, res) => {
+router.post("/runs/:id/messages", runMessageRateLimit, orgGuard("run", "guide"), async (req, res) => {
   const { id } = parseRequest(CreateRunMessageParams, req.params);
   const { content } = parseRequest(RunMessageBody, req.body);
   const result = await createRunMessage(id, req.userId ?? null, content);
@@ -143,7 +171,7 @@ const ClientResultBody = SubmitRunClientResultBody.extend({
   result: z.string().max(CLIENT_RESULT_MAX_CHARS).nullish(),
 });
 
-router.post("/runs/:id/client-result", async (req, res) => {
+router.post("/runs/:id/client-result", orgGuard("run", "guide"), ownRunOfRunsToken, async (req, res) => {
   const { id } = parseRequest(SubmitRunClientResultParams, req.params);
   const body = parseRequest(ClientResultBody, req.body);
   const outcome = await submitClientResult(id, body);

@@ -1,4 +1,4 @@
-import { db, runsTable, type Agent, type Run } from "@workspace/db";
+import { appsTable, db, runsTable, type Agent, type Run } from "@workspace/db";
 import { and, eq, sql } from "drizzle-orm";
 import { logger } from "./logger";
 import type { DbTransaction } from "./tools/types";
@@ -26,7 +26,7 @@ export const RUN_QUEUE_MESSAGES = {
   userTokenLost: USER_TOKEN_LOST,
 } as const;
 
-export type CreateQueuedRunResult = { ok: true; run: Run } | { ok: false; reason: "queue_full" };
+export type CreateQueuedRunResult = { ok: true; run: Run } | { ok: false; reason: "queue_full" | "no_organization" };
 
 /**
  * Crea una run `pending` dell'agente con il suo modello (chi paga resta chi pagava alla creazione) e la
@@ -43,10 +43,25 @@ export async function createQueuedRun(input: {
   triggerId?: number | null;
   /** Il chiamante esegue i tool `ui` dell'app (lib/client-actions.ts) */
   clientTools?: boolean;
+  /**
+   * Chi avvia la run (spec organizzazioni §6.2): la vede e la guida. Null per le run di un innesco (le vede chi ha creato
+   * l'innesco) e per quelle di Botcave senza un utente (vaglio dei bug: solo l'admin).
+   */
+  startedByUserId?: number | null;
+  /** Token personale che ha avviato la run: un token `runs` legge solo le run che ha avviato. */
+  startedByTokenId?: number | null;
   tx?: DbTransaction;
 }): Promise<CreateQueuedRunResult> {
   const { agent, userToken } = input;
   const conn = input.tx ?? db;
+  // L'organizzazione è quella dell'App dell'agente, scritta alla creazione: una run senza organizzazione non la vedrebbe
+  // nessuno, quindi non si crea
+  const [app] = await conn.select({ organizationId: appsTable.organizationId }).from(appsTable).where(eq(appsTable.id, agent.appId)).limit(1);
+  const organizationId = app?.organizationId ?? null;
+  if (organizationId === null) {
+    logger.warn({ agentId: agent.id }, "Run non creata: l'App dell'agente non ha un'organizzazione");
+    return { ok: false, reason: "no_organization" };
+  }
   const [row] = await conn
     .select({ count: sql<number>`count(*)::int` })
     .from(runsTable)
@@ -64,6 +79,9 @@ export async function createQueuedRun(input: {
       triggerId: input.triggerId ?? null,
       hasUserToken: Boolean(userToken),
       clientTools: input.clientTools ?? false,
+      organizationId,
+      startedByUserId: input.startedByUserId ?? null,
+      startedByTokenId: input.startedByTokenId ?? null,
     })
     .returning();
   if (userToken) setUserToken(run!.id, userToken);

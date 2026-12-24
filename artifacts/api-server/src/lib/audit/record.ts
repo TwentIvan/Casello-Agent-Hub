@@ -1,5 +1,5 @@
 import type { Request, RequestHandler } from "express";
-import { and, desc, eq, lt } from "drizzle-orm";
+import { and, desc, eq, isNull, lt, or } from "drizzle-orm";
 import { auditEventsTable, db, type AuditEvent } from "@workspace/db";
 import { logger } from "../logger";
 import { looksLikeCredential } from "../memory/credentials";
@@ -75,12 +75,13 @@ export async function recordAudit(input: AuditInput): Promise<void> {
   }
 }
 
-/** Canale, token e IP della richiesta (dopo requireAuth). */
-export function auditContext(req: Request): { via: AuditVia; tokenId: number | null; ip: string | null } {
+/** Canale, token, IP e organizzazione della richiesta (dopo requireAuth; null per le sessioni della piattaforma). */
+export function auditContext(req: Request): { via: AuditVia; tokenId: number | null; ip: string | null; organizationId: number | null } {
   const auth = req.auth;
   const ip = req.ip ?? null;
-  if (auth?.kind === "token") return { via: auth.via === "embed" ? "embed" : "token", tokenId: auth.tokenId, ip };
-  return { via: "session", tokenId: null, ip };
+  const organizationId = auth && auth.kind !== "platform" ? auth.organizationId : null;
+  if (auth?.kind === "token") return { via: auth.via === "embed" ? "embed" : "token", tokenId: auth.tokenId, ip, organizationId };
+  return { via: "session", tokenId: null, ip, organizationId };
 }
 
 /**
@@ -105,6 +106,7 @@ export function auditRoutes(): RequestHandler {
       if (userId === undefined || res.statusCode < 200 || res.statusCode >= 300) return;
       const event = auditEventFor(match, req.body, payload);
       payload = undefined;
+      // Con l'organizzazione della richiesta (spec organizzazioni §10)
       void recordAudit({ userId, ...event, ...auditContext(req) });
     });
     next();
@@ -137,16 +139,24 @@ function toView(row: AuditEvent): AuditEventView {
   };
 }
 
-/** Eventi dell'utente, i più recenti per primi; `before` = id dell'ultimo evento della pagina precedente. */
-export async function listAuditEvents(userId: number, opts: { limit?: number; before?: number } = {}) {
+/**
+ * Eventi dell'utente, i più recenti per primi; `before` = id dell'ultimo evento della pagina precedente. Con
+ * `organizationId` solo quelli di quell'organizzazione più quelli senza organizzazione (accesso, piattaforma): ognuno vede
+ * i propri eventi dell'organizzazione attiva (l'admin non vede quelli degli altri in questa tappa).
+ */
+export async function listAuditEvents(userId: number, opts: { limit?: number; before?: number; organizationId?: number } = {}) {
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), AUDIT_PAGE_MAX);
   const rows = await db
     .select()
     .from(auditEventsTable)
     .where(
-      opts.before !== undefined
-        ? and(eq(auditEventsTable.userId, userId), lt(auditEventsTable.id, opts.before))
-        : eq(auditEventsTable.userId, userId),
+      and(
+        eq(auditEventsTable.userId, userId),
+        opts.before !== undefined ? lt(auditEventsTable.id, opts.before) : undefined,
+        opts.organizationId !== undefined
+          ? or(isNull(auditEventsTable.organizationId), eq(auditEventsTable.organizationId, opts.organizationId))
+          : undefined,
+      ),
     )
     .orderBy(desc(auditEventsTable.id))
     .limit(limit + 1);

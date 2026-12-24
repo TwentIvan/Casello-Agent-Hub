@@ -25,6 +25,7 @@ import { MAX_PENDING_PER_AGENT } from "../run-queue";
 import { encryptSecret } from "../secrets";
 import { allowTestLoopback } from "../../../test/fake-provider";
 import { startFakeMcp, type FakeMcp } from "../../../test/fake-mcp";
+import { createOrg } from "../../../test/org-fixtures";
 
 // Tetto di spesa: di norma quello vero; un test può sostituirlo per eseguire qualcosa a metà giro.
 const budgetHook = vi.hoisted(() => ({ fn: null as null | (() => Promise<string | null>) }));
@@ -115,7 +116,7 @@ async function seed(opts: Seed = {}): Promise<{ trigger: AgentTrigger; agentId: 
     .returning();
   const [app] = await db
     .insert(appsTable)
-    .values({
+    .values({ organizationId: await createOrg(),
       name: "Mister",
       slug: "mister",
       baseUrl: "http://mister.example",

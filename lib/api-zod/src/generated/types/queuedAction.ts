@@ -15,6 +15,8 @@ import type { QueuedReleaseTest } from './queuedReleaseTest';
 
 export interface QueuedAction {
   number: number;
+  /** Destinatario della voce (l'unico che la decide); con `all=true` l'admin vede anche le voci degli altri */
+  ownerUserId?: number;
   status: QueuedActionStatus;
   /** Azione di uno strumento, piano o modifica del piano proposti dal capo di una squadra, oppure proposta con più passi di un agente, oppure merge di una PR di una squadra (migrazioni da applicare prima), oppure segnalazione di un bug da affidare alla squadra per i bug dell'App, oppure proposta di un membro di modificare un catalogo (catalog_change) */
   kind: QueuedActionKind;

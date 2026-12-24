@@ -16,6 +16,7 @@ import {
 } from "@workspace/db";
 import { encryptSecret } from "../secrets";
 import { PAGE_SEEN_MAX, PAGE_SEEN_WRITE_MS, embedStatus, recordPageSeen, resetPageSeen } from "./status";
+import { createOrg } from "../../../test/org-fixtures";
 
 // Stato del pannello: contatori, azioni del tipo di pagina, Responsabile al lavoro; elenco dei tipi di pagina visti.
 
@@ -76,9 +77,11 @@ describe("embedStatus", () => {
   it("azioni del tipo di pagina, nomi dei bot, segnalazioni da vagliare e voci dell'utente", async () => {
     const me = await seedUser();
     const other = await seedUser();
+    const organizationId = await createOrg();
     const [app] = await db
       .insert(appsTable)
       .values({
+        organizationId,
         name: "Hub",
         slug: "hub",
         baseUrl: "https://hub.example",
@@ -97,9 +100,12 @@ describe("embedStatus", () => {
       { ...base, number: 3, status: "in_progress" },
       { ...base, number: 4, status: "fixed" },
     ]);
-    const item = { kind: "plan" as const, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "s" };
+    const item = { kind: "plan" as const, argsEnc: "x", argsPublic: {}, recipient: "r", summary: "s", organizationId };
+    const otherOrg = await createOrg();
     await db.insert(pendingActionsTable).values([
       { ...item, userId: me.userId, number: 1 },
+      // Voce dell'utente in un'altra organizzazione: non conta nel pannello di questa App
+      { ...item, userId: me.userId, number: 3, organizationId: otherOrg },
       { ...item, userId: me.userId, number: 2, status: "rejected" as const },
       { ...item, userId: other.userId, number: 1 },
     ]);

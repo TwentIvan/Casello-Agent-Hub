@@ -319,7 +319,8 @@ export { TOKEN_MESSAGES };
 
 /**
  * Route di /api aperte all'ambito `runs` (avvio e lettura delle run per le app ospiti), come metodo + percorso rispetto al
- * punto di montaggio di `requireAuth` (`req.path`, senza il prefisso /api). L'ambito è chiuso a queste tre route.
+ * punto di montaggio di `requireAuth` (`req.path`, senza il prefisso /api). L'ambito è chiuso a queste route; dentro, il token
+ * avvia run solo sugli agenti della sua App e legge solo le run che ha avviato (`runsTokenRestriction`, applicata dalle route).
  */
 export const RUNS_SCOPE_ROUTES: ReadonlyArray<{ method: "GET" | "POST"; path: RegExp }> = [
   { method: "POST", path: /^\/agents\/\d+\/runs$/ },
@@ -414,6 +415,28 @@ export const AGENT_ALLOWED_WRITES: ReadonlyArray<{ method: "POST" | "PUT" | "PAT
   // Proposte sui cataloghi (spec organizzazioni §6.5): le scritture dirette sui cataloghi rispondono 403 al token agent
   { method: "POST", path: agentRoute("/catalog-proposals"), tools: ["propose_catalog_change"] },
 ];
+
+/** Token `runs` senza App (creati prima delle organizzazioni) già segnalati nel log da questo processo. */
+const legacyRunsTokensWarned = new Set<number>();
+
+/**
+ * Restrizione del token d'ambito `runs` (spec organizzazioni §6.5) per la richiesta: vale quando la richiesta passa solo grazie
+ * a `runs` (il token non ha `api:read`/`api:write` per il metodo). Il token avvia run solo sugli agenti della sua App (`appId`)
+ * e legge solo le run che ha avviato. I vecchi token `runs` senza App (`appId` null) valgono in tutta la loro organizzazione,
+ * sempre solo sulle run che hanno avviato, con un avviso nel log al primo uso per processo. Null = nessuna restrizione.
+ */
+export function runsTokenRestriction(req: Request): { tokenId: number; appId: number | null } | null {
+  const auth = req.auth;
+  if (auth?.kind !== "token" || auth.tokenId === null || !auth.scopes.includes("runs")) return null;
+  const read = req.method === "GET" || req.method === "HEAD";
+  if (auth.scopes.includes("api:write") || (read && auth.scopes.includes("api:read"))) return null;
+  const appId = auth.appId ?? null;
+  if (appId === null && !legacyRunsTokensWarned.has(auth.tokenId)) {
+    legacyRunsTokensWarned.add(auth.tokenId);
+    logger.warn({ tokenId: auth.tokenId }, "Token runs senza App: vale nella sua organizzazione, rigeneralo legandolo a un'App");
+  }
+  return { tokenId: auth.tokenId, appId };
+}
 
 /**
  * GET e HEAD leggono (api:read o api:write); gli altri metodi scrivono (solo api:write); `agent` legge tutto (le route

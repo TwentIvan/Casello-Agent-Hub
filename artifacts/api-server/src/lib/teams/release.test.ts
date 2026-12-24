@@ -97,7 +97,7 @@ beforeEach(async () => {
   await db.insert(githubInstallationsTable).values({ userId: u!.id, installationId: 7, accountLogin: "ivan", accountType: "User", repositorySelection: "selected" });
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "Mister", slug: "mister", baseUrl: "https://mister.example", sourceType: "github", sourceRepo: REPO, sourceInstallationId: 7 })
+    .values({ organizationId: await createOrg(), name: "Mister", slug: "mister", baseUrl: "https://mister.example", sourceType: "github", sourceRepo: REPO, sourceInstallationId: 7 })
     .returning();
   const [inst] = await db
     .insert(teamInstancesTable)
@@ -124,6 +124,7 @@ beforeEach(async () => {
 import { approveAction, failInterruptedActions, rejectAction } from "../actions/decide";
 import { RELEASE_MESSAGES, watchReleasesOnce } from "./release";
 import { teamTurnsTable } from "@workspace/db";
+import { createOrg } from "../../../test/org-fixtures";
 
 let userIdOf: number;
 

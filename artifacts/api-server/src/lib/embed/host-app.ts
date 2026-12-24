@@ -4,7 +4,7 @@
 
 import type { Request } from "express";
 import { db, appsTable, type App } from "@workspace/db";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { HttpError } from "../ai/node-account";
 
 export const HOST_APP_NOT_FOUND = "App non trovata";
@@ -47,7 +47,8 @@ export async function anyAppWithOrigin(origin: string): Promise<App | null> {
 /**
  * App su cui lavora la richiesta. Con il pannello incorporato è sempre l'App ospite del client nell'organizzazione del
  * collegamento (uno `slug` diverso → 404);
- * altrimenti l'App con quello `slug`, senza `slug` l'App `casello`. `HttpError` 404 «App non trovata» se non esiste.
+ * altrimenti l'App con quello `slug`, senza `slug` l'App `casello`, solo nell'organizzazione della richiesta (spec
+ * organizzazioni §6.2). `HttpError` 404 «App non trovata» se non esiste o è di un'altra organizzazione.
  */
 export async function requireHostApp(req: Request, slug: string | undefined): Promise<App> {
   const auth = req.auth;
@@ -56,10 +57,12 @@ export async function requireHostApp(req: Request, slug: string | undefined): Pr
     if (!app || (slug !== undefined && slug !== app.slug)) throw new HttpError(404, HOST_APP_NOT_FOUND);
     return app;
   }
+  // Sessione della piattaforma (senza organizzazione) o nessuna autenticazione: nessuna App
+  if (!auth || auth.kind === "platform") throw new HttpError(404, HOST_APP_NOT_FOUND);
   const [app] = await db
     .select()
     .from(appsTable)
-    .where(eq(appsTable.slug, slug ?? DEFAULT_HOST_APP_SLUG))
+    .where(and(eq(appsTable.slug, slug ?? DEFAULT_HOST_APP_SLUG), eq(appsTable.organizationId, auth.organizationId)))
     .limit(1);
   if (!app) throw new HttpError(404, HOST_APP_NOT_FOUND);
   return app;

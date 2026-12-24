@@ -157,7 +157,8 @@ describe("chat con il Responsabile", () => {
 
   it("corpo e parametri non validi: 400", async () => {
     const conv = await api("POST", "/lead-conversations");
-    expect((await api("GET", "/lead-conversations/abc")).status).toBe(400);
+    // Un id non numerico non è una conversazione: il controllo dell'organizzazione risponde 404 (come per /apps/abc)
+    expect((await api("GET", "/lead-conversations/abc")).status).toBe(404);
     expect((await api("POST", `/lead-conversations/${conv.json.id}/messages`, { content: "x", pageContext: { page: "admin" } })).status).toBe(400);
     expect((await api("POST", `/lead-conversations/${conv.json.id}/messages`, {})).status).toBe(400);
     const long = await api("POST", `/lead-conversations/${conv.json.id}/messages`, { content: "x".repeat(4001) });

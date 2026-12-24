@@ -13,7 +13,7 @@ import {
   runsTable,
   usersTable,
 } from "@workspace/db";
-import { asMember } from "../../test/org-fixtures";
+import { asMember, devOrganizationId } from "../../test/org-fixtures";
 
 // Flotta degli agenti su un'app Express vera (porta 0), senza login (AUTH_DISABLED=true: utente di sviluppo).
 
@@ -66,7 +66,9 @@ beforeEach(async () => {
 });
 
 async function seed() {
-  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example" }).returning();
+  // Organizzazione dell'utente di sviluppo (admin): vede tutte le run e gli inneschi dell'organizzazione
+  const organizationId = await devOrganizationId();
+  const [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example", organizationId }).returning();
   const values = (name: string, status: "active" | "inactive") => ({ appId: app!.id, name, role: "area" as const, status });
   const [sano, rotto, spento, innesco] = await db
     .insert(agentsTable)
@@ -75,6 +77,7 @@ async function seed() {
   const now = new Date();
   const run = (agentId: number, status: "succeeded" | "failed" | "cancelled" | "pending", error: string | null = null, costUsd: string | null = null) => ({
     agentId,
+    organizationId,
     status,
     errorMessage: error,
     costUsd,
@@ -91,7 +94,7 @@ async function seed() {
     // Fuori dalla finestra delle 24 ore
     { ...run(rotto!.id, "failed", "vecchio"), finishedAt: new Date(now.getTime() - 48 * 3_600_000) },
   ]);
-  await db.insert(agentTriggersTable).values({ agentId: innesco!.id, kind: "webhook", name: "hook", secretHash: "h", status: "error" });
+  await db.insert(agentTriggersTable).values({ agentId: innesco!.id, kind: "webhook", name: "hook", secretHash: "h", status: "error", organizationId });
   return { sano: sano!, rotto: rotto!, spento: spento!, innesco: innesco! };
 }
 

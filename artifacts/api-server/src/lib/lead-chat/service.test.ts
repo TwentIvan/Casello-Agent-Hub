@@ -25,6 +25,7 @@ import {
   resolveLeadChat,
   sendLeadMessage,
 } from "./service";
+import { createOrg } from "../../../test/org-fixtures";
 
 // Chat con il Responsabile di Botcave sopra le run: la coda delle run non parte (le run restano `pending`), gli stati
 // delle run si scrivono a mano. Il limite di 10 messaggi/min è in memoria: ogni test usa utenti nuovi.
@@ -54,7 +55,7 @@ let botcaveId = 0;
 async function seedBotcave(modelId: number | null, opts: { appStatus?: "active" | "inactive"; leadStatus?: "active" | "draft" } = {}) {
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "Botcave", slug: "casello", baseUrl: "http://casello.example", status: opts.appStatus ?? "active" })
+    .values({ organizationId: await createOrg(), name: "Botcave", slug: "casello", baseUrl: "http://casello.example", status: opts.appStatus ?? "active" })
     .returning();
   const [lead] = await db
     .insert(agentsTable)
@@ -122,7 +123,7 @@ describe("resolveLeadChat", () => {
     const me = await seedUser();
     const { app } = await seedBotcave(me.modelId, { appStatus: "inactive" });
     expect(await resolveLeadChat(me.userId, app.id)).toEqual({ available: false, reason: LEAD_CHAT_MESSAGES.noApp, agentId: null, ...casello });
-    const [thu] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "thu", baseUrl: "https://hubup.example", status: "inactive" }).returning();
+    const [thu] = await db.insert(appsTable).values({ organizationId: await createOrg(), name: "The Hub Up", slug: "thu", baseUrl: "https://hubup.example", status: "inactive" }).returning();
     expect(await resolveLeadChat(me.userId, thu!.id)).toEqual({
       available: false,
       reason: LEAD_CHAT_MESSAGES.appNotFound,
@@ -134,7 +135,7 @@ describe("resolveLeadChat", () => {
 
   it("un'altra App: testi neutri col suo nome, anche se si chiama Barbara", async () => {
     const me = await seedUser();
-    const [thu] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "thu", baseUrl: "https://hubup.example", leadName: "Barbara" }).returning();
+    const [thu] = await db.insert(appsTable).values({ organizationId: await createOrg(), name: "The Hub Up", slug: "thu", baseUrl: "https://hubup.example", leadName: "Barbara" }).returning();
     await db.insert(agentsTable).values({ appId: thu!.id, name: "Resp", role: "general", status: "active", aiModelId: null });
     expect(await resolveLeadChat(me.userId, thu!.id)).toMatchObject({
       available: false,
@@ -151,7 +152,7 @@ describe("conversazioni per App", () => {
   it("ogni App vede le sue; casello anche quelle senza App", async () => {
     const me = await seedUser();
     const { lead } = await seedBotcave(me.modelId);
-    const [thu] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "thu", baseUrl: "https://hubup.example" }).returning();
+    const [thu] = await db.insert(appsTable).values({ organizationId: await createOrg(), name: "The Hub Up", slug: "thu", baseUrl: "https://hubup.example" }).returning();
     await db.insert(agentsTable).values({ appId: thu!.id, name: "Resp", role: "general", status: "active", aiModelId: me.modelId });
     const legacy = await db.insert(leadConversationsTable).values({ userId: me.userId, agentId: lead.id, title: "vecchia" }).returning();
     const mine = await createLeadConversation(me.userId, botcaveId);
@@ -165,7 +166,7 @@ describe("conversazioni per App", () => {
   it("il tetto di conversazioni vale per App", async () => {
     const me = await seedUser();
     const { lead } = await seedBotcave(me.modelId);
-    const [thu] = await db.insert(appsTable).values({ name: "The Hub Up", slug: "thu", baseUrl: "https://hubup.example" }).returning();
+    const [thu] = await db.insert(appsTable).values({ organizationId: await createOrg(), name: "The Hub Up", slug: "thu", baseUrl: "https://hubup.example" }).returning();
     await db.insert(agentsTable).values({ appId: thu!.id, name: "Resp", role: "general", status: "active", aiModelId: me.modelId });
     // 99 su casello (una senza App) e una su thu: casello non è pieno, thu non è influenzata
     await db.insert(leadConversationsTable).values(Array.from({ length: 98 }, () => ({ userId: me.userId, agentId: lead.id, appId: botcaveId })));
@@ -179,7 +180,7 @@ describe("conversazioni per App", () => {
     const me = await seedUser();
     const [thu] = await db
       .insert(appsTable)
-      .values({
+      .values({ organizationId: await createOrg(),
         name: "The Hub Up",
         slug: "thu",
         baseUrl: "https://hubup.example",

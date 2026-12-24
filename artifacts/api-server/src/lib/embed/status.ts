@@ -11,7 +11,7 @@ import {
   runsTable,
   type App,
 } from "@workspace/db";
-import { and, count, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, count, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { resolveBotNames, type BotNames } from "../apps/bot-names";
 import { DEFAULT_HOST_APP_SLUG } from "./host-app";
 import { resolveLeadChat } from "../lead-chat/service";
@@ -81,7 +81,14 @@ export async function embedStatus(userId: number, app: App, page: string): Promi
   const [pendingRow] = await db
     .select({ n: count() })
     .from(pendingActionsTable)
-    .where(and(eq(pendingActionsTable.userId, userId), eq(pendingActionsTable.status, "pending")));
+    // Le voci dell'utente nell'organizzazione dell'App ospite (quella della richiesta)
+    .where(
+      and(
+        eq(pendingActionsTable.userId, userId),
+        app.organizationId === null ? sql`false` : eq(pendingActionsTable.organizationId, app.organizationId),
+        eq(pendingActionsTable.status, "pending"),
+      ),
+    );
   const [bugs, lead, leadWorking] = await Promise.all([bugsToTriage(app.id), resolveLeadChat(userId, app.id), leadIsWorking(userId, app)]);
   return {
     pending: pendingRow?.n ?? 0,

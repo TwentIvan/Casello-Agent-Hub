@@ -26,6 +26,7 @@ import {
 } from "./product-leads";
 import { encryptSecret } from "./secrets";
 import { allowTestLoopback } from "../../test/fake-provider";
+import { createOrg } from "../../test/org-fixtures";
 
 // Richieste di Alfred ai Responsabili di prodotto. Il finto provider risponde al Responsabile con le risposte
 // in coda (`replies`) o con un testo; `delayMs` ritarda la risposta.
@@ -147,7 +148,7 @@ async function seedApp(
 ) {
   const [app] = await db
     .insert(appsTable)
-    .values({ name, slug, baseUrl: `http://${slug}.example`, userAuth: { header: "authorization", scheme: "Bearer" }, ...opts.app })
+    .values({ organizationId: await createOrg(), name, slug, baseUrl: `http://${slug}.example`, userAuth: { header: "authorization", scheme: "Bearer" }, ...opts.app })
     .returning();
   const [lead] = await db
     .insert(agentsTable)

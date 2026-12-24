@@ -31,6 +31,7 @@ import {
   sweepReleaseTests,
 } from "./service";
 import { hashSecret } from "./tokens";
+import { createOrg } from "../../../test/org-fixtures";
 
 // Ciclo di vita del collaudo: lancio con limiti, annullamento, controllo periodico e correzione automatica (PGlite; lancio del
 // workflow e modello finti).
@@ -82,7 +83,7 @@ async function seedWork(slug: string, opts: { autoFix?: boolean; headSha?: strin
       ? [{ id: opts.appId }]
       : await db
           .insert(appsTable)
-          .values({ name: slug, slug, baseUrl: `https://${slug}.example.com`, sourceType: "github", sourceRepo: `ivan/${slug}`, sourceInstallationId: 7, testAutoFix: opts.autoFix ?? false })
+          .values({ organizationId: await createOrg(), name: slug, slug, baseUrl: `https://${slug}.example.com`, sourceType: "github", sourceRepo: `ivan/${slug}`, sourceInstallationId: 7, testAutoFix: opts.autoFix ?? false })
           .returning();
   const [instance] = await db
     .insert(teamInstancesTable)

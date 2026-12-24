@@ -231,7 +231,7 @@ export async function askProductLead(
   if (blocked) throw new ProductLeadError(blocked);
 
   const [user] = await db.select({ name: usersTable.name }).from(usersTable).where(eq(usersTable.id, userId)).limit(1);
-  const created = await createQueuedRun({ agent: lead, input: leadRunInput(user?.name ?? null, richiesta) });
+  const created = await createQueuedRun({ agent: lead, input: leadRunInput(user?.name ?? null, richiesta), startedByUserId: userId });
   if (!created.ok) throw new ProductLeadError(PRODUCT_LEAD_MESSAGES.queueFull(app.name));
 
   // La run esiste già: un errore nell'attesa o nella vista non deve far perdere il suo id

@@ -24,6 +24,7 @@ import { PROPOSAL_MESSAGES } from "./proposal";
 import { loadProposalSteps } from "./proposal-exec";
 import { toProposalView } from "./proposal-view";
 import { previewExclusion } from "../teams/centralino";
+import { createOrg } from "../../../test/org-fixtures";
 
 const saved = process.env["CASELLO_SECRET_KEY"];
 
@@ -66,7 +67,7 @@ beforeEach(async () => {
   await pool.query("TRUNCATE apps, users RESTART IDENTITY CASCADE");
   const [u] = await db.insert(usersTable).values({ email: "a@example.com", name: "A" }).returning();
   userId = u!.id;
-  [app] = await db.insert(appsTable).values({ name: "Mister", slug: "mister", baseUrl: "http://mister.example" }).returning();
+  [app] = await db.insert(appsTable).values({ organizationId: await createOrg(), name: "Mister", slug: "mister", baseUrl: "http://mister.example" }).returning();
   [agent] = await db.insert(agentsTable).values({ appId: app.id, name: "Resp", role: "general", status: "active" }).returning();
   [run] = await db.insert(runsTable).values({ agentId: agent.id, input: "x" }).returning();
   tools = [

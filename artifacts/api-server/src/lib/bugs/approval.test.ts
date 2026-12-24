@@ -24,6 +24,7 @@ import { encryptSecret } from "../secrets";
 import { bugIssueBody, bugTeamRequest, designatedBugTeam, ensureApprovalItem, noMentions } from "./approval";
 import { BUG_MESSAGES } from "./messages";
 import { sweepBugsOnce } from "./sweeper";
+import { createOrg } from "../../../test/org-fixtures";
 
 // Voce «Bug» in «Da confermare»: creazione, approvazione (issue, turno del capo) e rifiuto. PGlite + finto GitHub.
 
@@ -94,7 +95,7 @@ beforeEach(async () => {
   const [model] = await db.insert(aiModelsTable).values({ accountId: account!.id, modelId: "m", displayName: "M" }).returning();
   const [app] = await db
     .insert(appsTable)
-    .values({ name: "The Hub Up", slug: "thu", baseUrl: "https://thu.example", sourceType: "github", sourceRepo: REPO, sourceInstallationId: 7 })
+    .values({ organizationId: await createOrg(), name: "The Hub Up", slug: "thu", baseUrl: "https://thu.example", sourceType: "github", sourceRepo: REPO, sourceInstallationId: 7 })
     .returning();
   appId = app!.id;
   const [lead] = await db

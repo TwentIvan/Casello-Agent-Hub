@@ -16,4 +16,7 @@ export {
   GetLeadConversationParams,
   DeleteLeadConversationParams,
   SendLeadMessageParams,
+  GetPendingActionParams,
+  ApprovePendingActionParams,
+  RejectPendingActionParams,
 } from "./generated/api";

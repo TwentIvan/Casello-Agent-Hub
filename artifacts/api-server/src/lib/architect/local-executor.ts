@@ -261,6 +261,31 @@ async function lockLocal(tx: Tx, analysisId: number): Promise<Analysis | null> {
 }
 
 /**
+ * Condizione «analisi dell'organizzazione»: la copia sull'analisi e l'App analizzata sono entrambe dell'organizzazione
+ * del token (una riga senza organizzazione è invisibile a tutti, come nelle route).
+ */
+function inOrganization(organizationId: number) {
+  return and(
+    eq(analysesTable.organizationId, organizationId),
+    inArray(analysesTable.appId, db.select({ id: appsTable.id }).from(appsTable).where(eq(appsTable.organizationId, organizationId))),
+  );
+}
+
+/**
+ * Per gli strumenti dell'agente locale su /mcp: l'analisi deve essere un'analisi locale dell'organizzazione del token,
+ * altrimenti «non trovata», lo stesso messaggio dell'inesistente (mai un indizio sulle analisi delle altre). Si controlla
+ * prima di qualunque lettura delle sorgenti dell'App: l'organizzazione dell'analisi e dell'App non cambia mai.
+ */
+export async function requireLocalInOrganization(analysisId: number, organizationId: number): Promise<void> {
+  const [row] = await db
+    .select({ id: analysesTable.id })
+    .from(analysesTable)
+    .where(and(eq(analysesTable.id, analysisId), eq(analysesTable.executor, "local"), inOrganization(organizationId)))
+    .limit(1);
+  if (!row) throw new LocalAnalysisError(LOCAL_MESSAGES.notFound);
+}
+
+/**
  * Analisi con la lease valida per questo token, altrimenti l'errore per l'agente: inesistente o non
  * locale → non trovata; chiusa, token diverso o lease scaduta → lease scaduta.
  */
@@ -284,13 +309,20 @@ function currentPhase(row: Analysis): PhaseName {
 
 // --- Elenco e presa in carico -------------------------------------------------------------------
 
-/** Analisi locali in coda o in corso, con le fasi già consegnate. */
-export async function listOpenLocalAnalyses(): Promise<LocalAnalysisSummary[]> {
+/** Analisi locali in coda o in corso dell'organizzazione, con le fasi già consegnate. */
+export async function listOpenLocalAnalyses(organizationId: number): Promise<LocalAnalysisSummary[]> {
   const rows = await db
     .select({ analysis: analysesTable, appName: appsTable.name })
     .from(analysesTable)
     .innerJoin(appsTable, eq(appsTable.id, analysesTable.appId))
-    .where(and(eq(analysesTable.executor, "local"), inArray(analysesTable.status, ["queued", "running"])))
+    .where(
+      and(
+        eq(analysesTable.executor, "local"),
+        inArray(analysesTable.status, ["queued", "running"]),
+        eq(analysesTable.organizationId, organizationId),
+        eq(appsTable.organizationId, organizationId),
+      ),
+    )
     .orderBy(analysesTable.createdAt, analysesTable.id);
   if (rows.length === 0) return [];
   const delivered = await db
@@ -316,12 +348,14 @@ export async function listOpenLocalAnalyses(): Promise<LocalAnalysisSummary[]> {
  * Prende in carico un'analisi locale: atomica (riga bloccata nella transazione), riesce solo se
  * l'analisi è in coda o la lease precedente è scaduta. Riparte dalla prima fase senza esito. Dopo la
  * transazione legge (al meglio, entro 15 s) l'OpenAPI dell'app, l'elenco MCP e il commit atteso.
+ * Con `organizationId` (gli strumenti di /mcp) un'analisi o un'App di un'altra organizzazione è «non trovata».
  */
 export async function claimLocalAnalysis(
   analysisId: number,
   label: string,
   now: Date = new Date(),
   opts: LocalSourceOptions = {},
+  organizationId?: number,
 ): Promise<{ leaseToken: string; phase: PhaseName; app: LocalAppCard; expectedCommit: string | null }> {
   const cleanLabel = label.trim();
   if (cleanLabel.length === 0 || cleanLabel.length > LABEL_MAX_CHARS) throw new LocalAnalysisError(LOCAL_MESSAGES.invalidLabel);
@@ -330,11 +364,12 @@ export async function claimLocalAnalysis(
   const result = await db.transaction(async (tx) => {
     const row = await lockLocal(tx, analysisId);
     if (!row || (row.status !== "queued" && row.status !== "running")) throw new LocalAnalysisError(LOCAL_MESSAGES.notFound);
+    if (organizationId !== undefined && row.organizationId !== organizationId) throw new LocalAnalysisError(LOCAL_MESSAGES.notFound);
     if (row.status === "running" && row.leaseUntil && row.leaseUntil.getTime() > now.getTime()) {
       throw new LocalAnalysisError(`analisi già presa da ${row.leaseLabel ?? "un altro agente"} fino alle ${ROME_TIME.format(row.leaseUntil)}`);
     }
     const [app] = await tx.select().from(appsTable).where(eq(appsTable.id, row.appId)).limit(1);
-    if (!app) throw new LocalAnalysisError(LOCAL_MESSAGES.notFound);
+    if (!app || (organizationId !== undefined && app.organizationId !== organizationId)) throw new LocalAnalysisError(LOCAL_MESSAGES.notFound);
     const done = new Set((await deliveredResults(analysisId, tx)).map((d) => d.phase));
     const phase = PHASES.find((p) => !done.has(p));
     // Tutte le fasi consegnate ma analisi aperta: non dovrebbe succedere (l'ultima consegna la chiude)

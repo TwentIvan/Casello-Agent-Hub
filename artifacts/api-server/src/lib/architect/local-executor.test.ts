@@ -14,12 +14,14 @@ import {
   pingLocalAnalysis,
   releaseExpiredLeases,
   releaseLocalAnalysis,
+  requireLocalInOrganization,
   setExpectedCommit,
   submitLocalPhase,
 } from "./local-executor";
 import { failInterruptedAnalyses } from "./run-analysis";
 import { LOCAL_BEST_PRACTICE_COMPLETION, LOCAL_BEST_PRACTICE_EVOLUTION, PHASE_EXAMPLES, SYSTEM_BASE } from "./prompts";
 import { PHASES } from "./schemas";
+import { createOrg } from "../../../test/org-fixtures";
 
 // Ciclo di vita delle analisi eseguite da un agente locale: l'orologio arriva come `now`.
 
@@ -28,12 +30,14 @@ const at = (ms: number) => new Date(T0.getTime() + ms);
 
 let appId: number;
 let analysisId: number;
+let orgId: number;
 
 async function newLocalAnalysis(): Promise<number> {
   const [row] = await db
     .insert(analysesTable)
     .values({
       appId,
+      organizationId: orgId,
       model: LOCAL_MODEL,
       aiModelId: null,
       executor: "local",
@@ -60,11 +64,13 @@ async function expectLocalError(promise: Promise<unknown>, message: string | Reg
 
 beforeEach(async () => {
   await pool.query("TRUNCATE apps RESTART IDENTITY CASCADE");
+  orgId = await createOrg();
   const [app] = await db
     .insert(appsTable)
     .values({
       name: "Fanta",
       slug: "fanta-locale",
+      organizationId: orgId,
       baseUrl: "http://127.0.0.1:1",
       functionalDescription: "Gestione del fantacalcio",
       sourceType: "github",
@@ -148,7 +154,7 @@ describe("listOpenLocalAnalyses", () => {
   it("elenca solo le locali in coda o in corso, con le fasi consegnate", async () => {
     const { leaseToken } = await claimLocalAnalysis(analysisId, "Mac", T0);
     await submitLocalPhase(analysisId, leaseToken, "map", PHASE_EXAMPLES.map, undefined, at(1000));
-    const list = await listOpenLocalAnalyses();
+    const list = await listOpenLocalAnalyses(orgId);
     expect(list).toEqual([
       {
         analysisId,
@@ -162,7 +168,34 @@ describe("listOpenLocalAnalyses", () => {
       },
     ]);
     await cancelLocalAnalysis(analysisId);
-    expect(await listOpenLocalAnalyses()).toEqual([]);
+    expect(await listOpenLocalAnalyses(orgId)).toEqual([]);
+  });
+
+  it("solo le analisi dell'organizzazione: un'altra organizzazione non le vede", async () => {
+    expect((await listOpenLocalAnalyses(orgId)).map((a) => a.analysisId)).toEqual([analysisId]);
+    expect(await listOpenLocalAnalyses(await createOrg())).toEqual([]);
+  });
+});
+
+describe("organizzazione dell'analisi", () => {
+  it("claim e controllo con un'altra organizzazione: «non trovata», l'analisi resta in coda", async () => {
+    const other = await createOrg();
+    await expectLocalError(claimLocalAnalysis(analysisId, "Mac", T0, {}, other), "analisi non trovata o non tua");
+    await expectLocalError(requireLocalInOrganization(analysisId, other), "analisi non trovata o non tua");
+    expect((await loadAnalysis()).status).toBe("queued");
+    await requireLocalInOrganization(analysisId, orgId);
+    const { leaseToken } = await claimLocalAnalysis(analysisId, "Mac", T0, {}, orgId);
+    expect(leaseToken).toBeTruthy();
+    // Presa da un agente dell'organizzazione: per l'altra resta «non trovata», senza il nome della postazione
+    await expectLocalError(claimLocalAnalysis(analysisId, "Mac", at(1000), {}, other), "analisi non trovata o non tua");
+  });
+
+  it("App di un'altra organizzazione (copia sull'analisi che non torna): «non trovata»", async () => {
+    const other = await createOrg();
+    await db.update(appsTable).set({ organizationId: other }).where(eq(appsTable.id, appId));
+    await expectLocalError(requireLocalInOrganization(analysisId, orgId), "analisi non trovata o non tua");
+    await expectLocalError(claimLocalAnalysis(analysisId, "Mac", T0, {}, orgId), "analisi non trovata o non tua");
+    expect(await listOpenLocalAnalyses(orgId)).toEqual([]);
   });
 });
 

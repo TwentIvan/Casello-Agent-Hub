@@ -27,6 +27,7 @@ import {
   localOpenApi,
   localPhaseInstructions,
   pingLocalAnalysis,
+  requireLocalInOrganization,
   submitLocalPhase,
   type LocalSourceOptions,
 } from "../architect/local-executor";
@@ -112,6 +113,11 @@ export function createMcpServer(
   org?: { organizationId: number; role: OrgRole },
 ): McpServer {
   const server = new McpServer(SERVER_INFO);
+  // Gli strumenti dell'agente locale lavorano solo sulle analisi dell'organizzazione del token (cas_: quella della
+  // creazione; cao_: quella del collegamento). Senza organizzazione (non dovrebbe accadere) nessuna analisi è visibile.
+  const organizationId = org?.organizationId ?? 0;
+  /** Analisi di un'altra organizzazione → «non trovata», prima di toccare lease e sorgenti dell'App. */
+  const inOrg = (id: number) => requireLocalInOrganization(id, organizationId);
 
   server.registerTool(
     "list_analyses",
@@ -122,7 +128,7 @@ export function createMcpServer(
     },
     () =>
       run("list_analyses", async () => ({
-        analyses: (await listOpenLocalAnalyses()).map((a) => ({
+        analyses: (await listOpenLocalAnalyses(organizationId)).map((a) => ({
           ...a,
           leaseUntil: a.leaseUntil ? a.leaseUntil.toISOString() : null,
         })),
@@ -140,7 +146,7 @@ export function createMcpServer(
     },
     ({ analysisId: id, label }) =>
       run("claim_analysis", async () => {
-        const claim = await claimLocalAnalysis(id, label, new Date(), sources);
+        const claim = await claimLocalAnalysis(id, label, new Date(), sources, organizationId);
         return {
           analysisId: id,
           leaseToken: claim.leaseToken,
@@ -158,7 +164,11 @@ export function createMcpServer(
         "Istruzioni della fase corrente: `system` e `user` sono il prompt da seguire, con l'esempio JSON dell'esito e gli appunti delle fasi precedenti. Esegui la fase sul clone locale e consegna con submit_phase.",
       inputSchema: { analysisId, leaseToken },
     },
-    ({ analysisId: id, leaseToken: lease }) => run("get_phase_instructions", () => localPhaseInstructions(id, lease, new Date(), sources, userId)),
+    ({ analysisId: id, leaseToken: lease }) =>
+      run("get_phase_instructions", async () => {
+        await inOrg(id);
+        return localPhaseInstructions(id, lease, new Date(), sources, userId);
+      }),
   );
 
   server.registerTool(
@@ -177,6 +187,7 @@ export function createMcpServer(
     },
     ({ analysisId: id, leaseToken: lease, prefix, offset, method, path }) =>
       run("read_openapi", async () => {
+        await inOrg(id);
         const doc = await localOpenApi(id, lease, new Date(), sources);
         if (!doc) return { hasOpenApi: false, content: "L'app non espone un contratto OpenAPI raggiungibile." };
         const content =
@@ -202,6 +213,7 @@ export function createMcpServer(
     },
     ({ analysisId: id, leaseToken: lease, prefix, offset, name }) =>
       run("read_mcp_tools", async () => {
+        await inOrg(id);
         const tools = await localMcpTools(id, lease);
         if (!tools) return { hasMcp: false, content: "L'app non ha un server MCP raggiungibile." };
         const content = name
@@ -226,6 +238,7 @@ export function createMcpServer(
     },
     ({ analysisId: id, leaseToken: lease, phase, result, sourceCommit }) =>
       run("submit_phase", async () => {
+        await inOrg(id);
         const outcome = await submitLocalPhase(id, lease, phase, decodeResult(result), sourceCommit);
         if (!outcome.ok) return { ok: false, error: "esito non valido", issues: outcome.issues };
         return outcome;
@@ -240,6 +253,7 @@ export function createMcpServer(
     },
     ({ analysisId: id, leaseToken: lease }) =>
       run("ping_analysis", async () => {
+        await inOrg(id);
         const { leaseUntil } = await pingLocalAnalysis(id, lease);
         return { leaseUntil: leaseUntil.toISOString() };
       }),
@@ -257,6 +271,7 @@ export function createMcpServer(
     },
     ({ analysisId: id, leaseToken: lease, reason }) =>
       run("abandon_analysis", async () => {
+        await inOrg(id);
         await abandonLocalAnalysis(id, lease, reason);
         return { ok: true };
       }),

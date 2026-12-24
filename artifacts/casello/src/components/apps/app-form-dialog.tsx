@@ -32,6 +32,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { apiErrorMessage } from "@/lib/api-errors";
+import { SECRET_RESET_MESSAGES, secretResetWarning } from "@/lib/app-secret-reset";
 
 const appFormSchema = z.object({
   name: z.string().trim().min(1, "Il nome è obbligatorio."),
@@ -245,6 +246,23 @@ export function AppFormDialog({ open, onOpenChange, app }: AppFormDialogProps) {
   const onError = (error: unknown) =>
     toast({ variant: "destructive", title: "Salvataggio non riuscito", description: apiErrorMessage(error) });
 
+  // Cambiando l'origine di un indirizzo o l'header di servizio senza un segreto nuovo il server cancella quello salvato:
+  // si avvisa prima di salvare (solo in modifica, con l'autenticazione di servizio accesa e senza «Rimuovi» già scelto)
+  const watched = form.watch();
+  const serviceResetWarning =
+    app && watched.serviceAuthEnabled && !clearSecret
+      ? secretResetWarning(
+          {
+            baseUrl: watched.baseUrl,
+            internalBaseUrl: watched.internalBaseUrl,
+            mcpUrl: watched.mcpUrl,
+            serviceAuth: { header: watched.serviceAuthHeader, scheme: watched.serviceAuthScheme || null },
+            serviceSecret: watched.serviceSecret,
+          },
+          app,
+        )
+      : null;
+
   const createApp = useCreateApp({ mutation: { onSuccess, onError } });
   const updateApp = useUpdateApp({ mutation: { onSuccess, onError } });
   const saving = createApp.isPending || updateApp.isPending;
@@ -431,6 +449,11 @@ export function AppFormDialog({ open, onOpenChange, app }: AppFormDialogProps) {
                   form.setValue("serviceSecret", "");
                   setClearSecret(false);
                 }} title="Autenticazione di servizio" hint="Credenziale propria di Botcave, per i tool con identità di servizio.">
+                {serviceResetWarning && (
+                  <p role="status" className="text-xs text-accent-text">
+                    {SECRET_RESET_MESSAGES.service}
+                  </p>
+                )}
                 <FormField
                   control={form.control}
                   name="serviceSecret"

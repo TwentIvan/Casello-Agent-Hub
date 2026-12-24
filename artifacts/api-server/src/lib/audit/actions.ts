@@ -12,6 +12,8 @@ export interface AuditExtractInput {
   body: unknown;
   /** Risposta JSON della route (solo per leggere l'id creato; non si salva mai) */
   payload: unknown;
+  /** Fatti lasciati dalla route (`CatalogResult.audit`, in `res.locals.auditFacts`): si leggono solo campi noti */
+  facts?: unknown;
 }
 
 export interface AuditExtract {
@@ -173,10 +175,13 @@ export const AUDIT_ROUTES: AuditRoute[] = [
     pattern: re(`/apps/${n}`),
     action: "app.update",
     objectType: "app",
-    extract: ({ body }) => ({
+    extract: ({ body, facts }) => ({
       detail: {
         serviceSecretChanged: field(body, "serviceSecret") !== undefined,
         sourceTokenChanged: field(body, "sourceToken") !== undefined,
+        // Segreto o token cancellati dal servizio al cambio d'indirizzo, di header o di repository (spec §6.4)
+        ...(field(facts, "serviceSecretCleared") === true ? { serviceSecretCleared: true } : {}),
+        ...(field(facts, "sourceTokenCleared") === true ? { sourceTokenCleared: true } : {}),
         // Correzione automatica dei problemi del collaudo: acceso o spento (solo il valore, mai altro)
         ...(typeof field(body, "testAutoFix") === "boolean" ? { testAutoFix: field(body, "testAutoFix") as boolean } : {}),
       },
@@ -282,10 +287,10 @@ export function matchAuditRoute(method: string, path: string): AuditMatch | null
 }
 
 /** Evento della route: azione, oggetto e dettaglio. Un estrattore che fallisce lascia i valori predefiniti. */
-export function auditEventFor(match: AuditMatch, body: unknown, payload: unknown) {
+export function auditEventFor(match: AuditMatch, body: unknown, payload: unknown, facts?: unknown) {
   let extra: AuditExtract = {};
   try {
-    extra = match.route.extract?.({ params: match.params, body, payload }) ?? {};
+    extra = match.route.extract?.({ params: match.params, body, payload, facts }) ?? {};
   } catch {
     extra = {};
   }

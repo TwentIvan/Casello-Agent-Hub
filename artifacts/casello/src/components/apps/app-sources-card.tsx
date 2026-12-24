@@ -23,6 +23,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { apiErrorMessage } from "@/lib/api-errors";
+import { SECRET_RESET_MESSAGES, secretResetWarning } from "@/lib/app-secret-reset";
 
 const MAX_DESCRIPTION = 20_000;
 
@@ -135,6 +136,13 @@ export function AppSourcesCard({ app }: { app: App }) {
       },
     });
   };
+
+  // Cambiando repository senza un token nuovo il server cancella il token manuale salvato: si avvisa prima di salvare
+  const repoToSave = githubMode === "installation" ? (parseRepoValue(selectedRepo)?.fullName ?? null) : repo;
+  const tokenResetWarning =
+    sourceType === "github" && !clearToken
+      ? secretResetWarning({ sourceRepo: repoToSave, sourceToken: githubMode === "manual" ? token : "" }, app)
+      : null;
 
   // Un branch di prova nuovo o cambiato chiede la conferma che Botcave lo riscriverà
   const stagingChanged = stagingBranch.trim() !== "" && stagingBranch.trim() !== (app.stagingBranch ?? "");
@@ -275,8 +283,10 @@ export function AppSourcesCard({ app }: { app: App }) {
               )}
             </div>
             <div className="space-y-1 text-xs text-muted-foreground sm:col-span-2">
-              {app.sourceTokenSet && (
-                <p>Il token manuale salvato non viene usato finché è scelta un'installazione.</p>
+              {tokenResetWarning ? (
+                <p role="status" className="text-accent-text">{SECRET_RESET_MESSAGES.sourceInstallation}</p>
+              ) : (
+                app.sourceTokenSet && <p>Il token manuale salvato non viene usato finché è scelta un'installazione.</p>
               )}
               <p>
                 <button type="button" className="underline" onClick={() => setMode("manual")}>
@@ -309,6 +319,11 @@ export function AppSourcesCard({ app }: { app: App }) {
               />
             </div>
             <div className="space-y-2 sm:col-span-2">
+              {tokenResetWarning && (
+                <p role="status" className="text-xs text-accent-text">
+                  {SECRET_RESET_MESSAGES.source}
+                </p>
+              )}
               <Label htmlFor="source-token">Token GitHub (sola lettura)</Label>
               <div className="flex items-center gap-2">
                 <Input

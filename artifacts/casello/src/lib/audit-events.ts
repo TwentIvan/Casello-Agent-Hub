@@ -123,6 +123,8 @@ const DETAIL_LABELS: Record<string, (v: unknown) => string | null> = {
   keyChanged: (v) => (v === true ? "chiave cambiata" : null),
   serviceSecretChanged: (v) => (v === true ? "segreto di servizio cambiato" : null),
   sourceTokenChanged: (v) => (v === true ? "token del codice cambiato" : null),
+  serviceSecretCleared: (v) => (v === true ? "segreto di servizio cancellato" : null),
+  sourceTokenCleared: (v) => (v === true ? "token del codice cancellato" : null),
   set: (v) => (v === true ? "impostato" : v === false ? "tolto" : null),
   replace: (v) => (v === true ? "al posto di un nodo esistente" : null),
   maxRunningRuns: (v) => (typeof v === "number" ? `${v} run in corso in tutto` : null),

@@ -375,6 +375,54 @@ export function appSecretChanges(body: unknown, current: AppRow): string[] {
   return changed;
 }
 
+/**
+ * Origine di un indirizzo (schema, host in minuscolo, porta effettiva) o null se assente; un indirizzo non leggibile vale
+ * come sé stesso (lo rifiuta poi la validazione).
+ */
+function addressOrigin(value: unknown): string | null {
+  if (typeof value !== "string" || value.trim() === "") return null;
+  try {
+    // URL normalizza già host e porta predefinita (https://h:443 → https://h)
+    return new URL(value.trim()).origin.toLowerCase();
+  } catch {
+    return value.trim();
+  }
+}
+
+const ADDRESS_FIELDS = ["baseUrl", "internalBaseUrl", "mcpUrl"] as const;
+
+/**
+ * Il segreto di servizio salvato va cancellato (spec organizzazioni §6.4): un indirizzo cambia origine (anche da null a un
+ * valore o viceversa) o cambia l'header di servizio (senza maiuscole; togliere l'autenticazione conta come cambio), e il
+ * corpo non porta un segreto (nuovo o null). Così il segreto non parte verso un host che non è quello per cui era stato dato.
+ */
+export function serviceSecretResetNeeded(body: unknown, current: AppRow): boolean {
+  if (body === null || typeof body !== "object") return false;
+  const b = body as Record<string, unknown>;
+  if (b["serviceSecret"] !== undefined) return false;
+  for (const field of ADDRESS_FIELDS) {
+    if (b[field] === undefined) continue;
+    if (addressOrigin(b[field]) !== addressOrigin(current[field])) return true;
+  }
+  if (b["serviceAuth"] !== undefined) {
+    const next = (b["serviceAuth"] as AuthConfig | null)?.header?.toLowerCase() ?? null;
+    const saved = current.serviceAuth?.header?.toLowerCase() ?? null;
+    if (next !== saved) return true;
+  }
+  return false;
+}
+
+/** Il token GitHub manuale va cancellato: cambia il repository e il corpo non porta un token non vuoto. */
+export function sourceTokenResetNeeded(body: unknown, current: AppRow): boolean {
+  if (body === null || typeof body !== "object") return false;
+  const b = body as Record<string, unknown>;
+  if (b["sourceRepo"] === undefined) return false;
+  const token = b["sourceToken"];
+  if (typeof token === "string" && token.trim() !== "") return false;
+  const next = typeof b["sourceRepo"] === "string" ? (blankToNull(b["sourceRepo"]) ?? null) : null;
+  return next !== current.sourceRepo;
+}
+
 /** PATCH /apps/:id: dati dell'App. I campi segreti cambiati vogliono `edit_secrets` (admin dalla console). */
 export async function updateAppService(ctx: CatalogCtx): Promise<CatalogResult> {
   const { id } = parseRequest(UpdateAppParams, ctx.params);
@@ -410,13 +458,22 @@ export async function updateAppService(ctx: CatalogCtx): Promise<CatalogResult> 
       ? {}
       : { serviceSecretEnc: serviceSecret === null ? null : encryptSecret(serviceSecret) };
   const tokenChange = sourceTokenChange(sourceToken);
+  // Indirizzo, header di servizio o repository cambiati senza un segreto nuovo: quello salvato si cancella nella stessa UPDATE
+  const resetSecret = serviceSecretResetNeeded({ ...body, serviceSecret }, current);
+  const resetToken = sourceTokenResetNeeded({ ...body, sourceToken }, current);
+  const resets = { ...(resetSecret ? { serviceSecretEnc: null } : {}), ...(resetToken ? { sourceTokenEnc: null } : {}) };
   const [app] = await db
     .update(appsTable)
-    .set({ ...body, sourceInstallationId: installationId, ...secretChange, ...tokenChange, updatedAt: new Date() })
+    .set({ ...body, sourceInstallationId: installationId, ...secretChange, ...tokenChange, ...resets, updatedAt: new Date() })
     .where(eq(appsTable.id, id))
     .returning();
   if (!app) return failed(404, ORG_MESSAGES.notFound.app);
-  return done(UpdateAppResponse.parse(toPublicApp(app)));
+  // Nel registro solo i booleani, e solo se c'era davvero qualcosa da cancellare
+  const audit = {
+    ...(resetSecret && current.serviceSecretEnc !== null ? { serviceSecretCleared: true } : {}),
+    ...(resetToken && current.sourceTokenEnc !== null ? { sourceTokenCleared: true } : {}),
+  };
+  return { ...done(UpdateAppResponse.parse(toPublicApp(app))), ...(Object.keys(audit).length > 0 ? { audit } : {}) };
 }
 
 router.patch("/apps/:id", orgGuard("app", "edit"), serve(updateAppService));

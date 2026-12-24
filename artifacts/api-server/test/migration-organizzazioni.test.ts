@@ -158,21 +158,80 @@ it("migrazione 2026-12-22-organizzazioni: organizzazione iniziale, appartenenze,
   await db.close();
 });
 
-it("script -post: si ferma se resta una riga senza organizzazione, poi mette NOT NULL e libera il nome dei modelli", async () => {
+// Righe senza organizzazione scritte dopo la migrazione (container vecchio durante il deploy), più quelle che restano senza per scelta
+async function writeRowsWithoutOrganization(db: PGlite): Promise<void> {
+  await db.exec("INSERT INTO users (email) VALUES ('a@example.com')");
+  await db.exec("INSERT INTO skills (code, name, kind) VALUES ('orfana', 'S', 'casello')");
+  await db.exec("INSERT INTO nodes (user_id, name) VALUES ((SELECT min(id) FROM users), 'Mac')");
+  await insertDummy(db, "api_tokens", { user_id: "(SELECT min(id) FROM users)", token_hash: "'personale'" });
+  await insertDummy(db, "api_tokens", {
+    user_id: "(SELECT min(id) FROM users)",
+    token_hash: "'nodo'",
+    node_id: "(SELECT min(id) FROM nodes)",
+    scopes: "'{node}'",
+  });
+  await insertDummy(db, "audit_events", { user_id: "(SELECT min(id) FROM users)", action: "'auth.login'" });
+}
+
+it("script -post con una sola organizzazione: riallinea le righe, lascia senza i token dei nodi e gli eventi, mette NOT NULL", async () => {
   const db = new PGlite();
   await db.exec(schemaBeforeOrganizations());
   await db.exec(read(MIGRATION));
-  // Dati senza organizzazione, scritti dopo la migrazione: lo script deve rifiutarsi
-  await db.exec("INSERT INTO skills (code, name, kind) VALUES ('orfana', 'S', 'casello')");
-  await expect(db.exec(read(POST))).rejects.toThrow(/senza organizzazione/);
-  await db.exec("UPDATE skills SET organization_id = (SELECT min(id) FROM organizations)");
+  await writeRowsWithoutOrganization(db);
   await db.exec(read(POST));
-  const nullable = await db.query<{ is_nullable: string }>(
-    "SELECT is_nullable FROM information_schema.columns WHERE table_name = 'apps' AND column_name = 'organization_id'",
+  const orgId = (await db.query<{ id: number }>("SELECT id FROM organizations")).rows[0]!.id;
+
+  const skill = await db.query<{ organization_id: number | null }>("SELECT organization_id FROM skills WHERE code = 'orfana'");
+  expect(skill.rows[0]!.organization_id).toBe(orgId);
+  const tokens = await db.query<{ token_hash: string; organization_id: number | null }>("SELECT token_hash, organization_id FROM api_tokens ORDER BY token_hash");
+  expect(tokens.rows).toEqual([
+    { token_hash: "nodo", organization_id: null },
+    { token_hash: "personale", organization_id: orgId },
+  ]);
+  const events = await db.query<{ organization_id: number | null }>("SELECT organization_id FROM audit_events");
+  expect(events.rows[0]!.organization_id).toBeNull();
+
+  const nullable = await db.query<{ table_name: string; is_nullable: string }>(
+    "SELECT table_name, is_nullable FROM information_schema.columns WHERE column_name = 'organization_id' AND table_name IN ('apps', 'bug_reports', 'api_tokens', 'audit_events') ORDER BY table_name",
   );
-  expect(nullable.rows[0]!.is_nullable).toBe("NO");
+  expect(nullable.rows).toEqual([
+    { table_name: "api_tokens", is_nullable: "YES" },
+    { table_name: "apps", is_nullable: "NO" },
+    { table_name: "audit_events", is_nullable: "YES" },
+    { table_name: "bug_reports", is_nullable: "NO" },
+  ]);
+  // Un token personale senza organizzazione non si scrive più, uno di nodo sì
+  await expect(
+    insertDummy(db, "api_tokens", { user_id: "(SELECT min(id) FROM users)", token_hash: "'personale-2'" }),
+  ).rejects.toThrow(/api_tokens_owner_check/);
+  await insertDummy(db, "api_tokens", {
+    user_id: "(SELECT min(id) FROM users)",
+    token_hash: "'nodo-2'",
+    node_id: "(SELECT min(id) FROM nodes)",
+  });
   // Stesso nome di modello in due organizzazioni, dopo lo script
   await db.exec("INSERT INTO organizations (name, slug) VALUES ('Altra', 'altra')");
-  await db.exec("INSERT INTO team_templates (name, organization_id) VALUES ('M', 1), ('M', 2)");
+  await db.exec(`INSERT INTO team_templates (name, organization_id) VALUES ('M', ${orgId}), ('M', (SELECT id FROM organizations WHERE slug = 'altra'))`);
+  // Applicato due volte non si rompe
+  await db.exec(read(POST));
+  await db.close();
+});
+
+it("script -post con più organizzazioni: non indovina e si ferma sulle righe senza organizzazione", async () => {
+  const db = new PGlite();
+  await db.exec(schemaBeforeOrganizations());
+  await db.exec(read(MIGRATION));
+  await db.exec("INSERT INTO organizations (name, slug) VALUES ('Altra', 'altra')");
+  await writeRowsWithoutOrganization(db);
+  await expect(db.exec(read(POST))).rejects.toThrow(/skills ha 1 righe senza organizzazione/);
+  await db.exec("UPDATE skills SET organization_id = (SELECT min(id) FROM organizations)");
+  await expect(db.exec(read(POST))).rejects.toThrow(/api_tokens ha 1 token personali senza organizzazione/);
+  await db.exec("UPDATE api_tokens SET organization_id = (SELECT min(id) FROM organizations) WHERE node_id IS NULL");
+  // Gli eventi senza organizzazione e il token del nodo non lo fermano
+  await db.exec(read(POST));
+  const nullable = await db.query<{ is_nullable: string }>(
+    "SELECT is_nullable FROM information_schema.columns WHERE table_name = 'skills' AND column_name = 'organization_id'",
+  );
+  expect(nullable.rows[0]!.is_nullable).toBe("NO");
   await db.close();
 });

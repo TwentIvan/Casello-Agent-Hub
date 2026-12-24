@@ -82,6 +82,12 @@ export function can(actor: OrgActor, action: OrgAction, object: OrgObject): OrgD
       return "hidden";
     }
 
+    case "character_conversation": {
+      // Solo il suo proprietario, membro dell'organizzazione: l'admin non legge le conversazioni altrui dei personaggi
+      if (object.userId !== me) return "hidden";
+      return allow(["view", "use", "edit", "close", "decide"], action);
+    }
+
     case "bug_report": {
       if (admin) return allow(["view", "edit", "close"], action);
       if (object.teamGuideId != null && object.teamGuideId === me) return allow(["view"], action);

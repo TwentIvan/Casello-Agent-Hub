@@ -45,6 +45,11 @@ export type OrgObject =
     }
   | { type: "organization"; organizationId: number }
   | { type: "pending_action"; organizationId: number; userId: number }
-  | { type: "bug_report"; organizationId: number; teamGuideId: number | null };
+  | { type: "bug_report"; organizationId: number; teamGuideId: number | null }
+  /**
+   * Conversazione di Alfred o Lucius: personale (`userId`) dentro un'organizzazione. Il filo di Alfred segue l'utente: si
+   * carica con l'organizzazione dell'attore (lib/org/load.ts).
+   */
+  | { type: "character_conversation"; organizationId: number; userId: number };
 
 export type OrgDecision = "allow" | "hidden" | "forbidden";

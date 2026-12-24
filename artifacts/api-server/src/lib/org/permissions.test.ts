@@ -241,3 +241,16 @@ describe("can: organizzazione, cessione, run su agente", () => {
     expect(can(member, "run", { type: "agent", organizationId: 2 })).toBe("hidden");
   });
 });
+
+describe("can: conversazioni dei personaggi", () => {
+  const conv = (userId: number, organizationId = ORG): OrgObject => ({ type: "character_conversation", organizationId, userId });
+  it("solo il proprietario la vede e la usa; l'admin non legge quelle altrui", () => {
+    for (const action of ["view", "use", "edit", "close", "decide"] as const) expect(can(member, action, conv(member.userId))).toBe("allow");
+    expect(can(member, "manage_members", conv(member.userId))).toBe("forbidden");
+    expect(can(admin, "view", conv(member.userId))).toBe("hidden");
+    expect(can(member, "view", conv(other))).toBe("hidden");
+  });
+  it("di un'altra organizzazione: hidden anche per il proprietario", () => {
+    expect(can(member, "view", conv(member.userId, 2))).toBe("hidden");
+  });
+});

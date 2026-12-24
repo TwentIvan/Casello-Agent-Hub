@@ -36,6 +36,7 @@ export async function forbiddenMessage(actor: OrgActor, object: LoadedOrgObject,
       return action === "manage_members" ? ORG_MESSAGES.membersAdminOnly : ORG_MESSAGES.forbidden;
     case "run":
     case "bug_report":
+    case "character_conversation":
       return ORG_MESSAGES.forbidden;
   }
 }

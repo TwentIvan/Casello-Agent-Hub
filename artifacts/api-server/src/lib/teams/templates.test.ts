@@ -17,6 +17,7 @@ import { createOrgWithMember } from "../../../test/org-fixtures";
 import type { InstanceRole, TemplateRole } from "./manifest";
 import { TeamRuleError, TEAM_MESSAGES } from "./rules";
 import {
+  TEMPLATE_MESSAGES,
   TemplateError,
   createTemplate,
   deleteTemplate,
@@ -163,11 +164,21 @@ describe("modelli di squadra", () => {
 
   it("describeRoles legge anche i ruoli di un'istanza (versione e skill specializzate)", async () => {
     const inst: InstanceRole = { ...role({ tools: [toolId] }), skills: [{ code: "sap.review", version: 1 }], localSkills: ["mia-skill"] };
-    const [view] = await describeRoles([inst], new Map([["mia-skill", { name: "Mia skill", kind: "node" as const }]]));
+    const [view] = await describeRoles([inst], new Map([["mia-skill", { name: "Mia skill", kind: "node" as const }]]), orgId);
     expect(view!.skills).toEqual([
       { code: "sap.review", version: 1, name: "Review SAP", kind: "casello", deprecated: false },
       { code: "mia-skill", name: "Mia skill", kind: "node", deprecated: false, local: true },
     ]);
+  });
+
+  it("describeRoles legge strumenti e skill solo nell'organizzazione data: quelli di un'altra compaiono come eliminati", async () => {
+    const other = await createOrgWithMember("admin");
+    const inst: InstanceRole = { ...role({ tools: [toolId] }), skills: [{ code: "sap.review", version: 1 }], localSkills: [] };
+    const [view] = await describeRoles([inst], new Map(), other.organizationId);
+    expect(view!.tools).toEqual([{ id: toolId, name: TEMPLATE_MESSAGES.deletedTool, available: false }]);
+    expect(view!.skills[0]).not.toMatchObject({ name: "Review SAP" });
+    const [none] = await describeRoles([inst], new Map(), null);
+    expect(none!.tools[0]).toMatchObject({ available: false, name: TEMPLATE_MESSAGES.deletedTool });
   });
 
   it("accetta un esecutore esplicito come ultimo parametro", async () => {
@@ -176,7 +187,7 @@ describe("modelli di squadra", () => {
   });
 
   it("modello assente o di nodo: model null", async () => {
-    const [view] = await describeRoles([role({ runsOn: "node", aiModelId: null })]);
+    const [view] = await describeRoles([role({ runsOn: "node", aiModelId: null })], new Map(), orgId);
     expect(view!.model).toBeNull();
   });
 })

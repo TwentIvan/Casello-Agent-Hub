@@ -11,10 +11,9 @@ import {
   runsTable,
   type App,
 } from "@workspace/db";
-import { and, count, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { resolveBotNames, type BotNames } from "../apps/bot-names";
-import { DEFAULT_HOST_APP_SLUG } from "./host-app";
-import { resolveLeadChat } from "../lead-chat/service";
+import { appCondition as leadConversationsOfApp, resolveLeadChat } from "../lead-chat/service";
 import { scopeFor } from "../org/scope-for";
 import type { OrgActor } from "../org/types";
 
@@ -69,10 +68,8 @@ async function bugsToTriage(actor: OrgActor, appId: number): Promise<number> {
 
 /** C'è una run del Responsabile `pending` o `running` legata a un messaggio di una conversazione dell'utente su quell'App. */
 async function leadIsWorking(userId: number, app: App): Promise<boolean> {
-  const onApp =
-    app.slug === DEFAULT_HOST_APP_SLUG
-      ? or(eq(leadConversationsTable.appId, app.id), isNull(leadConversationsTable.appId))
-      : eq(leadConversationsTable.appId, app.id);
+  // Anche le conversazioni senza App (nate prima della colonna) del Responsabile di questa App, mai uno slug di tutto Botcave
+  const onApp = leadConversationsOfApp(app.id);
   const [row] = await db
     .select({ n: count() })
     .from(leadMessagesTable)

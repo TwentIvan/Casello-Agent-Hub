@@ -62,5 +62,6 @@ export const ORG_MESSAGES = {
     pending_action: "azione non trovata",
     bug_report: "segnalazione non trovata",
     organization: "organizzazione non trovata",
+    character_conversation: "conversazione non trovata",
   },
 } as const;

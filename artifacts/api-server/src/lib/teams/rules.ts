@@ -59,10 +59,11 @@ export interface ValidateRolesInput {
   /** Solo istanze: skill specializzate dell'istanza, per codice, con il loro tipo. */
   localSkillCodes?: Map<string, SkillKind>;
   /**
-   * Organizzazione del modello o della squadra: skill (codice unico per organizzazione) e strumenti si cercano solo lì, così
-   * uno strumento o una skill di un'altra organizzazione vale come inesistente. Senza, la ricerca è su tutto il catalogo.
+   * Organizzazione del modello o della squadra (obbligatoria): skill (codice unico per organizzazione) e strumenti si
+   * cercano solo lì, così uno strumento o una skill di un'altra organizzazione vale come inesistente. Una squadra o un
+   * modello senza organizzazione passa 0 (`teamOrganization`): non trova nulla.
    */
-  organizationId?: number;
+  organizationId: number;
   /**
    * Solo salvataggi della stessa squadra (`saveInstance`, aggiornamenti proposti applicati alla squadra): un modello AI già nello
    * stesso ruolo della versione salvata (`previous`) resta ammesso anche se non è degli account di chi salva (dopo una cessione è
@@ -162,7 +163,7 @@ export async function validateRoles(input: ValidateRolesInput): Promise<void> {
       ? await db
           .select()
           .from(skillsTable)
-          .where(and(inArray(skillsTable.code, codes), organizationId !== undefined ? eq(skillsTable.organizationId, organizationId) : undefined))
+          .where(and(inArray(skillsTable.code, codes), eq(skillsTable.organizationId, organizationId)))
       : [];
   const skillByCode = new Map(skills.map((s) => [s.code, s]));
 
@@ -215,7 +216,7 @@ export async function validateRoles(input: ValidateRolesInput): Promise<void> {
           .select({ tool: appToolsTable })
           .from(appToolsTable)
           .innerJoin(appsTable, eq(appsTable.id, appToolsTable.appId))
-          .where(and(inArray(appToolsTable.id, toolIds), organizationId !== undefined ? eq(appsTable.organizationId, organizationId) : undefined))
+          .where(and(inArray(appToolsTable.id, toolIds), eq(appsTable.organizationId, organizationId)))
           .then((rows) => rows.map((r) => r.tool))
       : [];
   const toolById = new Map(tools.map((t) => [t.id, t]));

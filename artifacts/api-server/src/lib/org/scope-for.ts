@@ -6,6 +6,7 @@ import {
   appToolsTable,
   appsTable,
   bugReportsTable,
+  characterConversationsTable,
   db,
   organizationsTable,
   pendingActionsTable,
@@ -100,6 +101,9 @@ export function scopeFor(actor: OrgActor, type: OrgScopeType): SQL {
       );
     case "pending_action":
       return both(eq(pendingActionsTable.organizationId, org), admin ? undefined : eq(pendingActionsTable.userId, me));
+    case "character_conversation":
+      // Sempre solo le proprie, anche per l'admin (il filo di Alfred si legge da sé: subjects/alfred-thread.ts)
+      return and(eq(characterConversationsTable.organizationId, org), eq(characterConversationsTable.userId, me))!;
     case "bug_report":
       return both(eq(bugReportsTable.organizationId, org), admin ? undefined : inArray(bugReportsTable.appId, bugTeamAppsGuidedBy(me, org)));
   }

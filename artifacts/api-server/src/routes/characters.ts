@@ -1,5 +1,5 @@
 import { readTurnProgress } from "../lib/turn-progress/progress";
-import { Router, type IRouter, type Response } from "express";
+import { Router, type IRouter, type Request, type Response } from "express";
 import { and, asc, desc, eq, isNull, ne } from "drizzle-orm";
 import {
   db,
@@ -33,6 +33,7 @@ import {
   CancelQueuedCharacterMessageParams,
 } from "@workspace/api-zod";
 import { orgActor, currentUserId } from "../lib/auth";
+import { guarded as orgGuard } from "../lib/org/route-guards";
 import { characterBudgetBlock } from "../lib/budget";
 import { ownModel } from "../lib/ai/default-model";
 import { conversationOrg, createConversation, getConversation } from "../lib/characters/conversations";
@@ -103,6 +104,27 @@ async function detail(conv: CharacterConversation) {
   };
 }
 
+/**
+ * Conversazione della scheda del percorso (`:id` = scheda), per il controllo per organizzazione: la scheda si decide solo
+ * dalla conversazione visibile all'utente. Inesistente → null (404).
+ */
+async function proposalConversation(req: Request): Promise<number | null> {
+  const raw = req.params["id"];
+  if (typeof raw !== "string" || !/^\d{1,10}$/.test(raw) || Number(raw) > 2_147_483_647) return null;
+  const [row] = await db
+    .select({ conversationId: characterProposalsTable.conversationId })
+    .from(characterProposalsTable)
+    .where(eq(characterProposalsTable.id, Number(raw)))
+    .limit(1);
+  return row?.conversationId ?? null;
+}
+
+// Le route per id controllano la conversazione con can() (lib/org/permissions.ts, tipo character_conversation): solo il suo
+// proprietario e solo dalla sua organizzazione (da un'altra non esiste: 404); il filo di Alfred si legge da ogni
+// organizzazione dell'utente e prende quella da cui scrive solo quando scrive.
+const viewConversation = () => orgGuard("character_conversation", "view");
+const editConversation = () => orgGuard("character_conversation", "edit");
+
 /** Esegue la richiesta e traduce `CharacterError` nel suo stato HTTP. */
 async function guarded(res: Response, run: () => Promise<void>): Promise<void> {
   try {
@@ -163,7 +185,7 @@ export function createCharactersRouter(): IRouter {
     });
   });
 
-  router.get("/character-conversations/:id", async (req, res) => {
+  router.get("/character-conversations/:id", viewConversation(), async (req, res) => {
     const { id } = parseRequest(GetCharacterConversationParams, req.params);
     const userId = currentUserId(req);
     await guarded(res, async () => {
@@ -172,7 +194,7 @@ export function createCharactersRouter(): IRouter {
     });
   });
 
-  router.patch("/character-conversations/:id", async (req, res) => {
+  router.patch("/character-conversations/:id", editConversation(), async (req, res) => {
     const { id } = parseRequest(UpdateCharacterConversationParams, req.params);
     const body = parseRequest(UpdateCharacterConversationBody, req.body);
     const userId = currentUserId(req);
@@ -203,7 +225,7 @@ export function createCharactersRouter(): IRouter {
     });
   });
 
-  router.delete("/character-conversations/:id", async (req, res) => {
+  router.delete("/character-conversations/:id", editConversation(), async (req, res) => {
     const { id } = parseRequest(DeleteCharacterConversationParams, req.params);
     const userId = currentUserId(req);
     await guarded(res, async () => {
@@ -221,7 +243,7 @@ export function createCharactersRouter(): IRouter {
     });
   });
 
-  router.post("/character-conversations/:id/messages", async (req, res) => {
+  router.post("/character-conversations/:id/messages", editConversation(), async (req, res) => {
     const { id } = parseRequest(SendCharacterMessageParams, req.params);
     const body = parseRequest(SendCharacterMessageBody, req.body);
     const userId = currentUserId(req);
@@ -242,8 +264,8 @@ export function createCharactersRouter(): IRouter {
       const conv = await getConversation(userId, id);
       const organizationId = orgActor(req).organizationId;
       // Il filo di Alfred prende l'organizzazione da cui l'utente scrive quando il messaggio parte (anche dalla coda:
-      // il messaggio in coda la ricorda); una conversazione su un oggetto resta della sua organizzazione e da un'altra non esiste
-      if (conv.subjectType !== "alfred_thread" && conv.organizationId !== organizationId) throw new CharacterError(404, CHARACTER_MESSAGES.notFound);
+      // il messaggio in coda la ricorda); una conversazione su un oggetto resta della sua organizzazione e da un'altra non
+      // esiste (controllato da editConversation)
       // Le regole dell'avvio del turno valgono anche per un messaggio che va in coda
       if (content.length > CHARACTER_MESSAGE_MAX_CHARS) throw new CharacterError(400, CHARACTER_MESSAGES.tooLong);
       if (page && (page.page === "host") !== (page.host !== undefined)) throw new CharacterError(400, CHARACTER_MESSAGES.badPageContext);
@@ -285,7 +307,7 @@ export function createCharactersRouter(): IRouter {
     });
   });
 
-  router.post("/character-conversations/:id/stop", async (req, res) => {
+  router.post("/character-conversations/:id/stop", editConversation(), async (req, res) => {
     const { id } = parseRequest(StopCharacterTurnParams, req.params);
     const userId = currentUserId(req);
     await guarded(res, async () => {
@@ -299,7 +321,7 @@ export function createCharactersRouter(): IRouter {
     });
   });
 
-  router.delete("/character-conversations/:id/queued", async (req, res) => {
+  router.delete("/character-conversations/:id/queued", editConversation(), async (req, res) => {
     const { id } = parseRequest(CancelQueuedCharacterMessageParams, req.params);
     const userId = currentUserId(req);
     await guarded(res, async () => {
@@ -309,7 +331,7 @@ export function createCharactersRouter(): IRouter {
     });
   });
 
-  router.post("/character-proposals/:id/decision", async (req, res) => {
+  router.post("/character-proposals/:id/decision", orgGuard("character_conversation", "decide", { resolve: proposalConversation }), async (req, res) => {
     const { id } = parseRequest(DecideCharacterProposalParams, req.params);
     const { action } = parseRequest(DecideCharacterProposalBody, req.body);
     await guarded(res, async () => {

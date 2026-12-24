@@ -5,6 +5,7 @@ import {
   appToolsTable,
   appsTable,
   bugReportsTable,
+  characterConversationsTable,
   db,
   organizationsTable,
   pendingActionsTable,
@@ -25,7 +26,8 @@ const MAX_ID = 2_147_483_647;
 
 /**
  * Carica un oggetto con i campi che usa `can()`; null se non esiste o non ha organizzazione. `id` numerico per tutti i
- * tipi; per le skill anche il codice (unico per organizzazione), con `organizationId` obbligatorio.
+ * tipi; per le skill anche il codice (unico per organizzazione), con `organizationId` obbligatorio. `organizationId` è
+ * quella dell'attore: serve alle skill per codice e al filo di Alfred, che segue l'utente.
  */
 export async function loadOrgObject(type: OrgObjectType, id: number | string, organizationId?: number): Promise<LoadedOrgObject | null> {
   if (typeof id === "string") {
@@ -134,6 +136,21 @@ export async function loadOrgObject(type: OrgObjectType, id: number | string, or
         )
         .limit(1);
       return { type, id, organizationId: row.organizationId, teamGuideId: guide?.activatedBy ?? null };
+    }
+    case "character_conversation": {
+      const [row] = await db
+        .select({
+          organizationId: characterConversationsTable.organizationId,
+          userId: characterConversationsTable.userId,
+          subjectType: characterConversationsTable.subjectType,
+        })
+        .from(characterConversationsTable)
+        .where(eq(characterConversationsTable.id, id));
+      if (!row) return null;
+      // Il filo di Alfred è uno per utente e prende l'organizzazione da cui l'utente scrive solo quando scrive: da ogni sua
+      // organizzazione si legge (can() controlla che sia suo); le altre conversazioni restano della loro organizzazione
+      const org = row.subjectType === "alfred_thread" ? (organizationId ?? row.organizationId) : row.organizationId;
+      return org != null ? { type, id, organizationId: org, userId: row.userId } : null;
     }
     case "organization": {
       const [row] = await db.select({ id: organizationsTable.id }).from(organizationsTable).where(eq(organizationsTable.id, id));

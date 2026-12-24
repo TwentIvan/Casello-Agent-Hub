@@ -106,6 +106,30 @@ const EMBED_BUGS = "segnalazioni dal plugin: visitatore senza account, accesso p
 const BOOTSTRAP =
   "richiesta personale di una nuova app da zero: il handler la cerca per id e user_id (altrui → 404); l'App nasce nell'organizzazione della voce approvata";
 
+const INSTRUCTIONS =
+  "istruzioni personali di un personaggio: il percorso porta il personaggio (alfred|lucius) e la versione, non un oggetto; versioni lette e scritte per user_id";
+const INSTRUCTION_PROPOSAL =
+  "scheda delle istruzioni personali: dato personale dell'utente (istruzioni di sistema sue, non di un'organizzazione), cercata per id e user_id (altrui → 404)";
+const CHAT_ATTACHMENT =
+  "allegato di una chat: file personale dell'utente, cercato per id e user_id (altrui → 404); si manda solo nelle conversazioni che la route del messaggio controlla per organizzazione";
+const MEMORY = "memoria dei personaggi (appunti e storico): dato personale, cercato per id, user_id e personaggio (altrui → 404)";
+const AI_ACCOUNT =
+  "account AI personale (tappa 1: gli account sono dell'utente, spec §6.2): cercato per id e user_id (altrui → 404), solo con il login per le scritture";
+const AI_MODEL = "modello di un account AI personale: cercato per id con l'account dell'utente (user_id; altrui → 404)";
+const CATALOG = "catalogo pubblico dei modelli e dei provider: dati globali di Botcave, nessun oggetto d'organizzazione (le offerte si segnano solo sugli account dell'utente)";
+const API_TOKEN = "token personale: revocato per id e user_id (altrui → 404); l'organizzazione del token la fissa la creazione";
+const NODE_ACCOUNT = "nodo (Mac) personale: cercato per id e user_id (altrui → 404), solo con il login";
+const NODE_PAIRING =
+  "abbinamento di un nodo: il percorso porta il codice monouso dell'abbinamento (non un oggetto d'organizzazione); il nodo nasce personale (user_id), solo con il login";
+const OAUTH_GRANT = "collegamento OAuth personale (app Claude, pannello): revocato per id e user_id (altrui → 404), solo con il login";
+const ALFRED_SESSION =
+  "sessione vocale di Alfred: personale, cercata per id, user_id e stato attivo (altrui → 404); gli strumenti lavorano con l'attore della richiesta (orgActor)";
+const ORG_SELF =
+  "organizzazioni dell'utente: attiva solo un'organizzazione di cui è membro (listMemberships, altrimenti 404), solo con il login";
+const ORG_MEMBERS =
+  "membri e inviti dell'organizzazione attiva: il handler controlla can(manage_members) sull'organizzazione della richiesta (actorFor, Task 3) e cerca membro o invito solo lì";
+const PLATFORM = "piattaforma: solo amministratori della piattaforma (platformAdminOnly e sessionOnly montati su /platform, Task 3), fuori dalle organizzazioni";
+
 /**
  * Eccezioni: metodo + percorso (come registrato in Express, rispetto a /api) → motivo. Le route controllate non stanno
  * qui: montano `guarded` e il test lo verifica sullo stack.
@@ -127,6 +151,53 @@ export const ROUTE_GUARDS: Readonly<Record<string, RouteExempt>> = {
   "POST /app-bootstraps/:id/retry": exempt(BOOTSTRAP),
   "PUT /app-bootstraps/:id/checklist/:item": exempt(BOOTSTRAP),
   "POST /app-bootstraps/:id/health-check": exempt(BOOTSTRAP),
+  // Dati personali dell'utente (user_id)
+  "GET /account/character-instructions/:character": exempt(INSTRUCTIONS),
+  "GET /account/character-instructions/:character/versions": exempt(INSTRUCTIONS),
+  "GET /account/character-instructions/:character/versions/:version": exempt(INSTRUCTIONS),
+  "PUT /account/character-instructions/:character": exempt(INSTRUCTIONS),
+  "POST /account/character-instructions/:character/restore": exempt(INSTRUCTIONS),
+  "POST /character-instruction-proposals/:id/decision": exempt(INSTRUCTION_PROPOSAL),
+  "GET /chat-attachments/:id": exempt(CHAT_ATTACHMENT),
+  "DELETE /chat-attachments/:id": exempt(CHAT_ATTACHMENT),
+  "PATCH /memories/notes/:id": exempt(MEMORY),
+  "DELETE /memories/notes/:id": exempt(MEMORY),
+  "DELETE /memories/history/:id": exempt(MEMORY),
+  "PATCH /ai/accounts/:id": exempt(AI_ACCOUNT),
+  "DELETE /ai/accounts/:id": exempt(AI_ACCOUNT),
+  "POST /ai/accounts/:id/verify": exempt(AI_ACCOUNT),
+  "POST /ai/accounts/:id/default": exempt(AI_ACCOUNT),
+  "GET /ai/accounts/:id/models": exempt(AI_ACCOUNT),
+  "POST /ai/accounts/:id/models": exempt(AI_ACCOUNT),
+  "PATCH /ai/models/:id": exempt(AI_MODEL),
+  "POST /ai/models/:id/probe": exempt(AI_MODEL),
+  "GET /catalog/models/:id/offers": exempt(CATALOG),
+  "GET /catalog/providers/:slug/issue": exempt(CATALOG),
+  "DELETE /account/tokens/:id": exempt(API_TOKEN),
+  "GET /account/nodes/:id/folders": exempt(NODE_ACCOUNT),
+  "PUT /account/nodes/:id/settings": exempt(NODE_ACCOUNT),
+  "POST /account/nodes/:id/diagnostics-request": exempt(NODE_ACCOUNT),
+  "GET /account/nodes/:id/diagnostics": exempt(NODE_ACCOUNT),
+  "POST /account/nodes/:id/uninstall-request": exempt(NODE_ACCOUNT),
+  "POST /account/nodes/:id/disable": exempt(NODE_ACCOUNT),
+  "POST /account/nodes/:id/token": exempt(NODE_ACCOUNT),
+  "DELETE /account/nodes/:id": exempt(NODE_ACCOUNT),
+  "GET /account/node-pairings/:code": exempt(NODE_PAIRING),
+  "POST /account/node-pairings/:code/approve": exempt(NODE_PAIRING),
+  "POST /account/node-pairings/:code/deny": exempt(NODE_PAIRING),
+  "DELETE /account/oauth-grants/:id": exempt(OAUTH_GRANT),
+  "POST /alfred/sessions/:id/renew": exempt(ALFRED_SESSION),
+  "POST /alfred/sessions/:id/usage": exempt(ALFRED_SESSION),
+  "POST /alfred/sessions/:id/tools/:name": exempt(ALFRED_SESSION),
+  "GET /alfred/sessions/:id/notifications": exempt(ALFRED_SESSION),
+  "POST /alfred/sessions/:id/close": exempt(ALFRED_SESSION),
+  // Organizzazioni e piattaforma: controlli propri (Task 3)
+  "POST /account/organizations/:id/activate": exempt(ORG_SELF),
+  "PATCH /organizations/current/members/:userId": exempt(ORG_MEMBERS),
+  "DELETE /organizations/current/members/:userId": exempt(ORG_MEMBERS),
+  "DELETE /organizations/current/invites/:id": exempt(ORG_MEMBERS),
+  "DELETE /platform/admins/invites/:id": exempt(PLATFORM),
+  "DELETE /platform/admins/:userId": exempt(PLATFORM),
 };
 
 // --- Elenco delle route registrate in Express (per il test di copertura) ---

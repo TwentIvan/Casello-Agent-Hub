@@ -85,8 +85,11 @@ export type LocalSkillInfo = Map<string, { name: string; kind: SkillKind }>;
 export async function describeRoles(
   roles: TemplateRole[] | InstanceRole[],
   localSkills: LocalSkillInfo = new Map(),
-  /** Organizzazione delle skill (il codice è unico per organizzazione); senza, la prima skill con quel codice. */
-  organizationId?: number | null,
+  /**
+   * Organizzazione del modello o della squadra (obbligatoria): skill (codice unico per organizzazione) e strumenti si leggono
+   * solo lì; uno strumento di un'altra organizzazione compare come eliminato. Senza organizzazione (null) non si trova nulla.
+   */
+  organizationId: number | null,
 ): Promise<RoleView[]> {
   const list: Array<TemplateRole | InstanceRole> = roles;
   const toolIds = [...new Set(list.flatMap((r) => r.tools))];
@@ -99,7 +102,7 @@ export async function describeRoles(
           .select({ tool: appToolsTable, appName: appsTable.name })
           .from(appToolsTable)
           .innerJoin(appsTable, eq(appsTable.id, appToolsTable.appId))
-          .where(inArray(appToolsTable.id, toolIds))
+          .where(and(inArray(appToolsTable.id, toolIds), eq(appsTable.organizationId, organizationId ?? 0)))
       : [];
   const toolById = new Map(tools.map((t) => [t.tool.id, t]));
   const skills =
@@ -107,7 +110,7 @@ export async function describeRoles(
       ? await db
           .select()
           .from(skillsTable)
-          .where(and(inArray(skillsTable.code, codes), organizationId != null ? eq(skillsTable.organizationId, organizationId) : undefined))
+          .where(and(inArray(skillsTable.code, codes), eq(skillsTable.organizationId, organizationId ?? 0)))
       : [];
   const skillByCode = new Map(skills.map((s) => [s.code, s]));
   const models =
@@ -261,7 +264,7 @@ export async function saveTemplate(userId: number, id: number, input: TemplateIn
   const current = await getTemplateRow(id);
   if (current.archived) throw new TemplateError(409, TEMPLATE_MESSAGES.archived);
   const { roles: previous, links: previousLinks } = await readVersionWithLinks(id, current.version);
-  await validateRoles({ roles: input.roles, mode: "template", userId, previous, organizationId: current.organizationId ?? undefined });
+  await validateRoles({ roles: input.roles, mode: "template", userId, previous, organizationId: current.organizationId ?? 0 });
   const links = input.links ?? pruneLinks(input.roles, previousLinks);
   checkLinks(input.roles, links);
   await appendTemplateVersionUnchecked(id, { ...input, links }, executor);

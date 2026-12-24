@@ -1,7 +1,7 @@
 # Botcave · configurazione del Responsabile di prodotto di Botcave stesso
 
 Data: 9 novembre 2026. Spec: `docs/superpowers/specs/2026-11-09-botcave-responsabile-di-se-stesso-design.md` (§6 e §7.3).
-Catalogo: `docs/botcave-self/catalogo-tool.json` (76 tool; il passo 3 descrive i primi 67, il 68° `evaluate_agent_model` si aggiunge col passo 9, gli ultimi 8 col passo 10).
+Catalogo: `docs/botcave-self/catalogo-tool.json` (77 tool; il passo 3 descrive i primi 67, il 68° `evaluate_agent_model` si aggiunge col passo 9, 8 col passo 10, `propose_catalog_change` col passo 11).
 
 Questi passi si fanno **dopo il merge e il deploy**, uno alla volta, ognuno con la conferma di Ivan. Nessuna migrazione del DB e
 nessuna variabile nuova. Ogni chiamata si esegue nella console del browser (DevTools → Console) su una pagina di
@@ -521,3 +521,56 @@ Regole
 
 Controllo: `(await api("GET", "/api/apps/4")).functionalDescription.length` → 6988. Poi, nella scheda dell'App 4, carta «Architettura» →
 «Aggiorna ora» (e lo stesso nella scheda di The Hub Up), così la sintesi del codice è quella dell'ultimo commit.
+
+## 11. Aggiornamento del 24 dicembre 2026: organizzazioni, Barbara propone e non scrive sui cataloghi
+
+Con le organizzazioni (tappa 1, vedi "Organizzazioni di Botcave" in `CLAUDE.md`) solo l'admin dell'organizzazione modifica i cataloghi
+(App, agenti, tool, skill, modelli di squadra), e **il token `agent` di Barbara non scrive mai direttamente sui cataloghi, nemmeno se Ivan è
+admin**: quelle scritture rispondono 403 «solo l'admin modifica i cataloghi: usa Proponi una modifica». Quindi i tool di scrittura diretta
+sui cataloghi dell'App 4 non funzionano più col suo token: `create_area_agent`, `update_agent`, `set_agent_tools`, `create_app_tool`,
+`update_app_tool`, `refresh_mcp_tools`, `create_skill`, `update_skill`, `deprecate_skill`, `create_team_template`, `update_team_template`.
+Sono L2: un'azione che Ivan approva in «Da confermare» fallirebbe all'esecuzione con il 403. **Le azioni L2 di scrittura diretta sui cataloghi
+non si eseguono più col token di Barbara.**
+
+Barbara (e il Configuratore) usano invece `propose_catalog_change` (L1, già nel catalogo): la richiesta che farebbero (metodo, percorso
+rispetto a `/api`, corpo) più una sintesi; Botcave la valida come la route e crea una voce «Modifica del catalogo» in «Da confermare» per
+ogni admin dell'organizzazione, e il primo admin che approva la esegue. Per il Responsabile (conferma delle scritture sempre attiva) la
+chiamata stessa passa prima da «Da confermare» come azione: approvata quella, nasce la voce per gli admin. Indirizzi, autenticazione, segreti
+ed eliminazioni non si propongono.
+
+Dopo il deploy, con la funzione `api` del passo 0 e la sessione di Ivan (admin dell'organizzazione dell'App 4), uno alla volta e con la
+conferma di Ivan:
+
+1. crea `propose_catalog_change` se manca e lo collega al Configuratore (agente 8), al posto di `update_agent` collegato al passo 9;
+2. disattiva gli undici tool di scrittura diretta sui cataloghi (restano nel catalogo, non si offrono più ai modelli).
+
+```js
+const catalogo = await (await fetch("https://raw.githubusercontent.com/TwentIvan/Casello-Agent-Hub/main/docs/botcave-self/catalogo-tool.json")).json();
+let tools = await api("GET", "/api/apps/4/tools");
+if (!tools.some((t) => t.name === "propose_catalog_change")) {
+  const { replaces, ...voce } = catalogo.find((t) => t.name === "propose_catalog_change");
+  await api("POST", "/api/apps/4/tools", voce);
+  tools = await api("GET", "/api/apps/4/tools");
+}
+const dirette = ["create_area_agent", "update_agent", "set_agent_tools", "create_app_tool", "update_app_tool", "refresh_mcp_tools",
+  "create_skill", "update_skill", "deprecate_skill", "create_team_template", "update_team_template"];
+const configuratore = await api("GET", "/api/agents/8");
+const ids = new Set(configuratore.toolIds);
+for (const t of tools) if (dirette.includes(t.name)) ids.delete(t.id);
+ids.add(tools.find((t) => t.name === "propose_catalog_change").id);
+await api("PUT", "/api/agents/8/tools", { toolIds: [...ids] });
+for (const t of tools) if (dirette.includes(t.name) && t.status !== "disabled") await api("PATCH", `/api/apps/4/tools/${t.id}`, { status: "disabled" });
+tools = await api("GET", "/api/apps/4/tools");
+console.log(tools.filter((t) => dirette.includes(t.name) && t.status !== "disabled").length, "tool di scrittura diretta ancora attivi (atteso 0)");
+```
+
+3. Nella skill «Valutatore dei modelli» del Configuratore (passo 9) il punto 5 diventa:
+
+```text
+5. Se un suggerimento ha senso, proponi con propose_catalog_change la richiesta PATCH /agents/<id> con il solo campo aiModelId (l'id del
+   suggerimento), con nella sintesi il risparmio mensile stimato e il successo osservato. Diventa una voce per gli admin in «Da confermare»:
+   decide un admin.
+```
+
+Le voci L2 di scrittura diretta già in «Da confermare» prima del deploy si rifiutano (fallirebbero con il 403) e, se servono, si rifanno come
+proposte.

@@ -9,6 +9,10 @@ import {
   OPENAPI_PATHS,
   SourceError,
 } from "./sources";
+import { useTestLoopback } from "../../../test/allow-loopback";
+
+// I server di prova ascoltano su 127.0.0.1: deroga del loopback al filtro di rete delle App per tutto il file
+useTestLoopback();
 
 const TOKEN = "ghp_SECRET_TOKEN_123";
 

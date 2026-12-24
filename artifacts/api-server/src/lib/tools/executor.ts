@@ -4,6 +4,7 @@ import { checkHttpPath, parseDefinition, validateArgs } from "./definition";
 import { checkAuthHeaderName, extraHeadersFor } from "./headers";
 import { callMcpTool } from "./mcp-client";
 import { runComposite } from "./composite";
+import { APP_NETWORK_MESSAGES, appFetch, appNetworkCause, logAppNetworkBlock, parseAppBaseUrl } from "./app-network";
 
 export { checkAuthHeaderName };
 import type { AppConnection, AuthConfig, CatalogTool, CompositeDefinition, HttpDefinition, ToolResult } from "./types";
@@ -33,27 +34,8 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/**
- * Verifica un indirizzo dell'app (baseUrl o internalBaseUrl): http/https, niente credenziali,
- * query o frammento. Restituisce l'URL o il motivo (in italiano) per cui non è valido.
- * Usata dall'esecutore e dalle route delle app, così le regole sono le stesse al salvataggio.
- */
-export function parseAppBaseUrl(raw: string): { ok: true; url: URL } | { ok: false; error: string } {
-  let base: URL;
-  try {
-    base = new URL(raw.trim());
-  } catch {
-    return { ok: false, error: "indirizzo dell'app non valido" };
-  }
-  if (base.protocol !== "http:" && base.protocol !== "https:") {
-    return { ok: false, error: "indirizzo dell'app non valido: serve http o https" };
-  }
-  // Un "?" o "#" finali lasciano search/hash vuoti ma restano nel testo
-  if (base.search || base.hash || base.username || base.password || /[?#]/.test(raw)) {
-    return { ok: false, error: "indirizzo dell'app non valido: niente credenziali, query o frammento" };
-  }
-  return { ok: true, url: base };
-}
+// Le regole sugli indirizzi delle App stanno in app-network.ts (insieme al filtro di rete): qui si riesportano
+export { parseAppBaseUrl };
 
 /** Base dell'app, già verificata (http/https, niente credenziali, query o frammento). */
 function resolveBase(conn: AppConnection): { origin: string; path: string } {
@@ -313,7 +295,8 @@ export async function executeTool(input: {
   raw?: boolean;
 }): Promise<ToolResult> {
   const { conn, tool, userToken } = input;
-  const fetchImpl = input.fetchImpl ?? fetch;
+  // Senza un fetch esplicito (test) ogni connessione passa dal filtro di rete delle App
+  const fetchImpl = input.fetchImpl ?? appFetch;
   const timeoutMs = input.timeoutMs ?? TOOL_TIMEOUT_MS;
 
   try {
@@ -374,6 +357,8 @@ export async function executeTool(input: {
     try {
       res = await fetchImpl(url, { ...init, signal: input.signal ? AbortSignal.any([input.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) });
     } catch (err) {
+      const blocked = appNetworkCause(err);
+      if (blocked) logAppNetworkBlock(blocked, tool.appId);
       return fail(describeFetchError(err, timeoutMs));
     }
 
@@ -415,12 +400,15 @@ export async function executeTool(input: {
 }
 
 export function describeFetchError(err: unknown, timeoutMs: number): string {
+  // Indirizzo non ammesso dal filtro di rete: messaggio fisso, mai host né indirizzo risolto
+  if (appNetworkCause(err)) return APP_NETWORK_MESSAGES.notAllowed;
   const name = err instanceof Error ? err.name : "";
   if (name === "TimeoutError" || name === "AbortError") {
     return `timeout: l'app non ha risposto entro ${Math.round(timeoutMs / 100) / 10} s`;
   }
   // Solo il codice dell'errore di rete (es. ECONNREFUSED): mai header o URL completi
+  // Il codice deve avere la forma dei codici di sistema/undici: mai testo libero (host, indirizzo risolto)
   const cause = err instanceof Error ? (err.cause as { code?: unknown } | undefined) : undefined;
-  const code = cause && typeof cause.code === "string" ? ` (${cause.code})` : "";
+  const code = cause && typeof cause.code === "string" && /^[A-Z][A-Z0-9_]{1,39}$/.test(cause.code) ? ` (${cause.code})` : "";
   return `errore di rete verso l'app${code}`;
 }

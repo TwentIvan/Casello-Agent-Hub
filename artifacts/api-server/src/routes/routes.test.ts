@@ -6,6 +6,10 @@ import { db, pool, agentsTable, aiAccountsTable, aiModelsTable, runsTable, users
 import { encryptSecret } from "../lib/secrets";
 import { allowTestLoopback } from "../../test/fake-provider";
 import { devOrganizationId } from "../../test/org-fixtures";
+import { useTestLoopback } from "../../test/allow-loopback";
+
+// I server di prova ascoltano su 127.0.0.1: deroga del loopback al filtro di rete delle App per tutto il file
+useTestLoopback();
 
 // Route dell'API su un'app Express vera (porta 0), senza login (AUTH_DISABLED=true) e con
 // finto provider compatibile OpenAI (modello degli agenti) e finta app per le run. auth.ts legge l'ambiente all'import: l'app si importa
@@ -528,7 +532,7 @@ describe("errori di richiesta", () => {
   });
 
   it("errore inatteso (Postgres rifiuta il byte NUL) → 500 JSON generico", async () => {
-    const res = await api("POST", "/apps", { name: "Mis\u0000ter", baseUrl: "http://x" });
+    const res = await api("POST", "/apps", { name: "Mis\u0000ter", baseUrl: "http://x.example" });
     expect(res.status).toBe(500);
     expect(res.json).toEqual({ error: "Errore interno" });
   });

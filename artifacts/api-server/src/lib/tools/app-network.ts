@@ -2,7 +2,7 @@ import dns from "node:dns";
 import { isIP } from "node:net";
 import { Agent, buildConnector, fetch as undiciFetch } from "undici";
 import { isInternalHostname, isLoopback, isPublicIp, testLoopbackAllowed } from "../ai/providers";
-import { parseAppBaseUrl } from "./executor";
+import { logger } from "../logger";
 
 /**
  * Politica di rete per gli indirizzi delle App (spec delle organizzazioni, §6.4): mai loopback, link-local,
@@ -16,12 +16,47 @@ export const APP_NETWORK_MESSAGES = {
     "indirizzo dell'app non ammesso: rete privata, loopback o metadati (gli host interni vanno in APP_INTERNAL_HOSTS)",
 } as const;
 
-/** Connessione verso un indirizzo che la politica di rete delle App non ammette. Messaggio sempre fisso. */
+/**
+ * Motivo del rifiuto, solo per il log: IP letterale non ammesso, nome che risolve verso indirizzi non ammessi, nome
+ * senza indirizzi.
+ */
+export type AppNetworkReason = "ip_not_allowed" | "resolved_not_allowed" | "no_address";
+
+/**
+ * Connessione verso un indirizzo che la politica di rete delle App non ammette. Il messaggio è sempre fisso; host e
+ * motivo servono solo al log (`logAppNetworkBlock`), mai alle risposte né al modello. L'indirizzo risolto non c'è.
+ */
 export class AppNetworkError extends Error {
-  constructor() {
+  readonly host: string;
+  readonly reason: AppNetworkReason;
+  constructor(host: string, reason: AppNetworkReason) {
     super(APP_NETWORK_MESSAGES.notAllowed);
     this.name = "AppNetworkError";
+    this.host = host;
+    this.reason = reason;
   }
+}
+
+/**
+ * Verifica un indirizzo dell'app (baseUrl, internalBaseUrl, mcpUrl): http/https, niente credenziali, query o
+ * frammento. Restituisce l'URL o il motivo (in italiano) per cui non è valido. Usata dall'esecutore, dal controllo di
+ * rete e dalle route delle app, così le regole sono le stesse al salvataggio.
+ */
+export function parseAppBaseUrl(raw: string): { ok: true; url: URL } | { ok: false; error: string } {
+  let base: URL;
+  try {
+    base = new URL(raw.trim());
+  } catch {
+    return { ok: false, error: "indirizzo dell'app non valido" };
+  }
+  if (base.protocol !== "http:" && base.protocol !== "https:") {
+    return { ok: false, error: "indirizzo dell'app non valido: serve http o https" };
+  }
+  // Un "?" o "#" finali lasciano search/hash vuoti ma restano nel testo
+  if (base.search || base.hash || base.username || base.password || /[?#]/.test(raw)) {
+    return { ok: false, error: "indirizzo dell'app non valido: niente credenziali, query o frammento" };
+  }
+  return { ok: true, url: base };
 }
 
 /** Valore di `APP_INTERNAL_HOSTS` quando la variabile non è impostata (l'API che chiama sé stessa: App 4). */
@@ -96,6 +131,22 @@ export function checkAppAddress(raw: string): string | null {
   return null;
 }
 
+/**
+ * Filtro di rete per l'indirizzo dell'OpenAPI, che può avere una query (il formato lo controlla chi salva): si guarda
+ * solo l'origine. Null se ammesso o se l'indirizzo non si legge come http/https.
+ */
+export function checkAppOpenapiAddress(raw: string): string | null {
+  let origin: string;
+  try {
+    const url = new URL(raw.trim());
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    origin = url.origin;
+  } catch {
+    return null;
+  }
+  return checkAppAddress(origin);
+}
+
 type Resolver = (host: string, opts: dns.LookupAllOptions) => Promise<dns.LookupAddress[]>;
 type LookupCallback = (err: Error | null, address?: string | dns.LookupAddress[], family?: number) => void;
 
@@ -113,8 +164,12 @@ export function appLookup(resolve: Resolver = (h, o) => dns.promises.lookup(h, o
     const internal = options?.port !== undefined && isInternalHost(host, options.port);
     resolve(host, { all: true, family: options?.family, hints: options?.hints }).then(
       (addrs) => {
-        if (addrs.length === 0 || (!internal && !addrs.every((a) => ipAllowed(a.address)))) {
-          cb(new AppNetworkError());
+        if (addrs.length === 0) {
+          cb(new AppNetworkError(normalizeHost(host), "no_address"));
+          return;
+        }
+        if (!internal && !addrs.every((a) => ipAllowed(a.address))) {
+          cb(new AppNetworkError(normalizeHost(host), "resolved_not_allowed"));
           return;
         }
         if (options?.all) cb(null, addrs);
@@ -146,7 +201,7 @@ function appConnector(): buildConnector.connector {
     const port = options.port ? Number(options.port) : options.protocol === "https:" ? 443 : 80;
     const host = normalizeHost(options.hostname);
     if (isIP(host) && !isInternalHost(host, port) && !ipAllowed(host)) {
-      callback(new AppNetworkError(), null);
+      callback(new AppNetworkError(host, "ip_not_allowed"), null);
       return;
     }
     return connectorFor(port)(options, callback);
@@ -155,10 +210,13 @@ function appConnector(): buildConnector.connector {
 
 const appAgent = new Agent({ connect: appConnector() });
 
-/** Errore della richiesta dovuto alla politica di rete: undici lo avvolge in un TypeError «fetch failed» con `cause`. */
-function networkCause(err: unknown): AppNetworkError | null {
+/**
+ * Errore dovuto alla politica di rete, anche avvolto (undici lo mette nella `cause` di un TypeError «fetch failed»,
+ * l'SDK MCP può avvolgerlo a sua volta). Null se l'errore è di altro tipo.
+ */
+export function appNetworkCause(err: unknown): AppNetworkError | null {
   let cur: unknown = err;
-  for (let i = 0; i < 5 && cur instanceof Error; i++) {
+  for (let i = 0; i < 8 && cur instanceof Error; i++) {
     if (cur instanceof AppNetworkError) return cur;
     cur = (cur as Error & { cause?: unknown }).cause;
   }
@@ -177,6 +235,14 @@ export const appFetch: typeof fetch = async (input, init) => {
     );
     return res as unknown as Response;
   } catch (err) {
-    throw networkCause(err) ?? err;
+    throw appNetworkCause(err) ?? err;
   }
 };
+
+/** Log di un rifiuto della politica di rete: solo id dell'App (se noto), host e motivo. */
+export function logAppNetworkBlock(err: AppNetworkError, appId?: number | null): void {
+  logger.warn(
+    { ...(appId != null ? { appId } : {}), host: err.host, reason: err.reason },
+    "Chiamata a un'App bloccata dal filtro di rete",
+  );
+}

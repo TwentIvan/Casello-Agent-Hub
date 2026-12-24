@@ -17,6 +17,10 @@ import { PHASE_EXAMPLES } from "../architect/prompts";
 import { PHASES, PHASE_SCHEMAS } from "../architect/schemas";
 import { mcpRouter, type McpRouterOptions } from "./server";
 import { ensureMember } from "../../../test/org-fixtures";
+import { useTestLoopback } from "../../../test/allow-loopback";
+
+// I server di prova ascoltano su 127.0.0.1: deroga del loopback al filtro di rete delle App per tutto il file
+useTestLoopback();
 
 // Server MCP su un'app Express vera (porta 0) con il client MCP dello stesso SDK. GitHub è finto
 // (token di installazione e sha del branch); l'app analizzata espone un OpenAPI su un server locale.

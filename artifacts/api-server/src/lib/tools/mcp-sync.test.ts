@@ -8,6 +8,10 @@ import { startFakeMcp, type FakeMcp, type FakeTool } from "../../../test/fake-mc
 import { listMcpTools } from "./mcp-client";
 import { syncMcpTools } from "./mcp-sync";
 import { devOrganizationId } from "../../../test/org-fixtures";
+import { useTestLoopback } from "../../../test/allow-loopback";
+
+// I server di prova ascoltano su 127.0.0.1: deroga del loopback al filtro di rete delle App per tutto il file
+useTestLoopback();
 
 // Sincronizzazione del catalogo con il server MCP (fake-mcp) e route di aggiornamento, senza login
 // (AUTH_DISABLED=true). Le app non hanno proprietario: «altro utente» non esiste, si prova l'app inesistente.

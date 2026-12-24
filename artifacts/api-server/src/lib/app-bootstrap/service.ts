@@ -33,6 +33,7 @@ const INTERNAL = "errore interno: usa Riprova";
 import { bootstrapNames, normalizeDomain, validateSlug } from "./naming";
 import { personalizeFiles } from "./personalize";
 import { initializeRepo, inspectRepo, type RepoInspection } from "./github";
+import { checkAppAddress } from "../tools/app-network";
 
 /**
  * Nascita di un'App da zero: richiesta con la voce `app_bootstrap` in «Da confermare», decisione ed esecuzione a passi
@@ -275,6 +276,9 @@ async function modelFor(row: AppBootstrap): Promise<ModelChoice> {
 
 /** Passo `register`: App con lo slug esatto e il Responsabile, legati alla richiesta nella stessa transazione. */
 async function registerApp(row: AppBootstrap): Promise<number> {
+  // Stesso filtro di rete del salvataggio delle App (nomi interni come `.internal` o `.local` non passano)
+  const blocked = checkAppAddress(`https://${row.domain}`);
+  if (blocked) throw new StepError(blocked);
   const choice = await modelFor(row);
   // L'App nasce nell'organizzazione della voce approvata (quella in cui l'utente ha chiesto la nuova app)
   const [action] =

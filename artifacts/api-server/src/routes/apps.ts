@@ -26,7 +26,7 @@ import {
 } from "@workspace/api-zod";
 import { encryptSecret } from "../lib/secrets";
 import { validatePageActions } from "../lib/apps/page-actions";
-import { parseAppBaseUrl } from "../lib/tools/executor";
+import { checkAppAddress, checkAppOpenapiAddress, parseAppBaseUrl } from "../lib/tools/app-network";
 import { checkAuthHeaderName, checkExtraHeaders, normalizeExtraHeaders } from "../lib/tools/headers";
 import type { AuthConfig, ExtraHeader } from "../lib/tools/types";
 import { uniqueSlug, withSlugRetry } from "../lib/slug";
@@ -54,14 +54,17 @@ interface ConnectionFields {
   baseUrl?: string;
   internalBaseUrl?: string | null;
   mcpUrl?: string | null;
+  openapiUrl?: string | null;
   userAuth?: AuthConfig | null;
   serviceAuth?: AuthConfig | null;
 }
 
 /**
  * Collegamento all'app verificato al salvataggio con le stesse regole dell'esecutore: un
- * indirizzo o un header non validi farebbero fallire ogni chiamata dei tool. Controlla solo i
- * campi presenti; restituisce il primo errore ("<campo>: <motivo>") o null.
+ * indirizzo o un header non validi farebbero fallire ogni chiamata dei tool. Ogni indirizzo passa
+ * anche dal filtro di rete delle App (`checkAppAddress`: niente loopback, link-local, metadati o reti
+ * private, salvo APP_INTERNAL_HOSTS). Controlla solo i campi presenti; restituisce il primo errore
+ * ("<campo>: <motivo>") o null.
  */
 function connectionError(body: ConnectionFields): string | null {
   for (const field of ["baseUrl", "internalBaseUrl", "mcpUrl"] as const) {
@@ -69,6 +72,13 @@ function connectionError(body: ConnectionFields): string | null {
     if (value === undefined || value === null) continue;
     const parsed = parseAppBaseUrl(value);
     if (!parsed.ok) return `${field}: ${parsed.error}`;
+    const blocked = checkAppAddress(value);
+    if (blocked) return `${field}: ${blocked}`;
+  }
+  // L'OpenAPI può avere una query (il formato lo controlla sourceError): il filtro guarda solo l'origine
+  if (body.openapiUrl != null) {
+    const blocked = checkAppOpenapiAddress(body.openapiUrl);
+    if (blocked) return `openapiUrl: ${blocked}`;
   }
   for (const field of ["userAuth", "serviceAuth"] as const) {
     const config = body[field];

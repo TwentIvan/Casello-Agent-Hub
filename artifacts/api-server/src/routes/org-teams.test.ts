@@ -32,6 +32,7 @@ import { ORG_MESSAGES } from "../lib/org/messages";
 import { encryptSecret } from "../lib/secrets";
 import { errorHandler } from "../middlewares/error-handler";
 import { writePlanVersion } from "../lib/teams/plan";
+import { moveReleaseItem } from "../lib/teams/instances";
 import type { OrgActor } from "../lib/org/types";
 
 // Squadre per organizzazione (spec organizzazioni §6.2, Task 7): una squadra la vedono chi la guida e l'admin della sua
@@ -496,6 +497,17 @@ describe("cessione della squadra", () => {
     expect(moved).toMatchObject({ userId: memberB, number: 2, status: "pending" });
     const [kept] = await db.select().from(pendingActionsTable).where(eq(pendingActionsTable.id, action!.id));
     expect(kept).toMatchObject({ userId: memberA, number: 2, status: "pending" });
+  });
+
+  it("una voce «Porta in produzione» decisa nel frattempo dalla vecchia guida non passa alla nuova", async () => {
+    const team = await makeTeam(memberA, orgA, appA);
+    const [release] = await db
+      .insert(pendingActionsTable)
+      .values({ userId: memberA, number: 1, kind: "release", teamInstanceId: team.id, argsEnc: "x", argsPublic: {}, recipient: "ivan/alfa", summary: "Porta in produzione il lavoro 1", status: "executing" })
+      .returning();
+    expect(await db.transaction((tx) => moveReleaseItem(tx, release!.id, memberB))).toBe(false);
+    const [row] = await db.select().from(pendingActionsTable).where(eq(pendingActionsTable.id, release!.id));
+    expect(row).toMatchObject({ userId: memberA, number: 1, status: "executing" });
   });
 
   it("anche l'admin cede; una nuova cessione sostituisce la precedente", async () => {

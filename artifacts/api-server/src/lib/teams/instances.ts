@@ -587,23 +587,30 @@ async function moveReleaseItems(tx: Executor, instanceId: number, userId: number
     .select({ id: pendingActionsTable.id })
     .from(pendingActionsTable)
     .where(and(eq(pendingActionsTable.teamInstanceId, instanceId), eq(pendingActionsTable.kind, "release"), eq(pendingActionsTable.status, "pending")));
-  for (const item of items) {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await tx.transaction((sp) =>
-          sp
-            .update(pendingActionsTable)
-            .set({
-              userId,
-              number: sql`(select coalesce(max(p.number), 0) + 1 from pending_actions p where p.user_id = ${userId})`,
-            })
-            .where(eq(pendingActionsTable.id, item.id)),
-        );
-        break;
-      } catch (err) {
-        if (attempt < MOVE_NUMBER_ATTEMPTS && isUniqueViolation(err)) continue;
-        throw err;
-      }
+  for (const item of items) await moveReleaseItem(tx, item.id, userId);
+}
+
+/**
+ * Passa una voce `release` a `userId` (numero successivo della sua coda) solo se è ancora `pending`: una voce che la vecchia
+ * guida ha deciso tra la lettura e l'aggiornamento resta sua. Restituisce se la voce è passata. Esportata per i test.
+ */
+export async function moveReleaseItem(tx: Executor, itemId: number, userId: number): Promise<boolean> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const moved = await tx.transaction((sp) =>
+        sp
+          .update(pendingActionsTable)
+          .set({
+            userId,
+            number: sql`(select coalesce(max(p.number), 0) + 1 from pending_actions p where p.user_id = ${userId})`,
+          })
+          .where(and(eq(pendingActionsTable.id, itemId), eq(pendingActionsTable.status, "pending")))
+          .returning({ id: pendingActionsTable.id }),
+      );
+      return moved.length > 0;
+    } catch (err) {
+      if (attempt < MOVE_NUMBER_ATTEMPTS && isUniqueViolation(err)) continue;
+      throw err;
     }
   }
 }

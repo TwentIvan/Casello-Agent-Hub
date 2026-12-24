@@ -171,7 +171,7 @@ function isAlwaysBlockedHostname(host: string): boolean {
 }
 
 /** Loopback (127/8, ::1, localhost): ammesso con il consenso solo dalla deroga dei test. */
-function isLoopback(host: string): boolean {
+export function isLoopback(host: string): boolean {
   const kind = isIP(host);
   if (kind === 4) return host.startsWith("127.");
   if (kind === 6) {
@@ -186,12 +186,12 @@ function isLoopback(host: string): boolean {
  * consenso alla rete privata ammette anche il loopback, dove ascolta il finto provider dei test. In
  * produzione la variabile è ignorata.
  */
-function testLoopbackAllowed(): boolean {
+export function testLoopbackAllowed(): boolean {
   return process.env["CASELLO_TEST_ALLOW_LOOPBACK"] === "1" && process.env["NODE_ENV"] !== "production";
 }
 
 /** Nomi che risolvono solo in rete interna: etichetta singola o suffissi riservati. */
-function isInternalHostname(host: string): boolean {
+export function isInternalHostname(host: string): boolean {
   if (!host.includes(".")) return true;
   return [".localhost", ".local", ".internal"].some((suffix) => host.endsWith(suffix));
 }

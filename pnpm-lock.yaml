@@ -199,6 +199,9 @@ importers:
       pino-http:
         specifier: ^10.5.0
         version: 10.5.0
+      undici:
+        specifier: 7.18.2
+        version: 7.18.2
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
@@ -3630,6 +3633,10 @@ packages:
   undici-types@7.24.6:
     resolution: {integrity: sha512-WRNW+sJgj5OBN4/0JpHFqtqzhpbnV0GuB+OozA9gCL7a993SmU+1JBZCzLNxYsbMfIeDL+lTsphD5jN5N+n0zg==}
 
+  undici@7.18.2:
+    resolution: {integrity: sha512-y+8YjDFzWdQlSE9N5nzKMT3g4a5UBX1HKowfdXh0uvAnTaqqwqB92Jt4UXBAeKekDs5IaDKyJFR4X1gYVCgXcw==}
+    engines: {node: '>=20.18.1'}
+
   unicorn-magic@0.3.0:
     resolution: {integrity: sha512-+QBBXBCvifc56fsbuxZQ6Sic3wqqc3WWaqxs58gvJrcOuN83HGTCwz3oS5phzU9LthRNE9VrJCFCLUgHeeFnfA==}
     engines: {node: '>=18'}
@@ -7047,6 +7054,8 @@ snapshots:
       random-bytes: 1.0.0
 
   undici-types@7.24.6: {}
+
+  undici@7.18.2: {}
 
   unicorn-magic@0.3.0: {}
 
